@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from vlm_dflash.adapters import get_adapter, supported_model_types
 from vlm_dflash.algorithms import available_algorithms
 
 MATRIX = Path(__file__).resolve().parents[1] / "docs" / "npu" / "support_matrix.json"
@@ -32,10 +33,7 @@ def test_matrix_covers_every_registered_method_and_stage():
 def test_matrix_covers_all_adapters_and_required_data_paths():
     payload = _payload()
     assert {entry["name"] for entry in payload["adapters"]} == {
-        "qwen25_vl",
-        "qwen3_vl",
-        "qwen3_5_moe",
-        "smolvlm",
+        get_adapter(model_type).info.name for model_type in supported_model_types()
     }
     stages = {entry["name"]: entry for entry in payload["stages"]}
     assert {"prepare", "regen", "capture", "offline_training", "online_training", "resume", "export"} <= set(stages)

@@ -442,6 +442,13 @@
       ]
     },
     {
+      "name": "qwen3_5",
+      "implementation": "PARTIAL",
+      "cpu_evidence": "CPU_VERIFIED",
+      "npu_evidence": "NPU_UNVERIFIED",
+      "notes": "Dense Qwen3.5 target. CPU coverage uses a tiny image-conditioned checkpoint. HF speculative evaluation requires recurrent-cache rollback."
+    },
+    {
       "name": "qwen3_5_moe",
       "implementation": "COMPLETE",
       "cpu_evidence": "CPU_VERIFIED",

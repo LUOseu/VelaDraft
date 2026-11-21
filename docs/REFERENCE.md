@@ -84,7 +84,7 @@ q/k tensors against the installed transformers implementation.
   `Qwen3VLTextRotaryEmbedding.apply_interleaved_mrope`. The draft selects this
   layout with `drafter.spatial_rope_interleaved: true`, which the contract
   validates against the target (`rope.interleaved` in `contract.json`).
-- Partial rotary + interleaved (Qwen3.5/3.6-MoE, `partial_rotary_factor: 0.25`,
+- Partial rotary + interleaved (dense Qwen3.5-4B and Qwen3.5/3.6-MoE, `partial_rotary_factor: 0.25`,
   `mrope_section: [11, 11, 10]`): only the leading `rotary_dim = head_dim *
   partial_rotary_factor` (64 of 256) channels rotate. The contract checks the
   sections against that rotary dim, the draft builds its tables at that width
@@ -96,6 +96,31 @@ q/k tensors against the installed transformers implementation.
   otherwise), and the capture stage now feeds it the processor map extended with
   text (`0`) rows for the regenerated answer; Qwen2.5-VL uses the same path so
   capture and eval build identical MRoPE positions.
+
+## Dense Qwen3.5-4B target
+
+The `qwen3_5` adapter selects `Qwen3_5ForConditionalGeneration` for dense
+targets. To check the [Qwen3.5-4B release](https://huggingface.co/Qwen/Qwen3.5-4B/tree/851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a)
+on CPU, download its configuration, tokenizer and processor files into one
+directory. This check needs no model weights:
+
+```bash
+hf download Qwen/Qwen3.5-4B --revision 851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a --include "*.json" "*.txt" "*.jinja" --local-dir qwen35-metadata
+vlm-dflash doctor --target qwen35-metadata --mask-token-id 248077 --device cpu --algorithm dflash
+```
+
+The target has 32 text layers and hidden size 2560. The command uses a
+reserved embedding row for a new VelaDraft drafter. The published
+[MMFlash 4B drafter config](https://huggingface.co/FSCCS/Qwen3.5-4B-MMFlash/blob/9998e9e6b796048adf7ace9c614f474ed3f69dbb/config.json)
+uses mask ID 248070 (`<|audio_start|>` in the target tokenizer) and the
+`DFlashDraftModel` serving format. Loading those weights would require
+separate format and mask handling. For the released pair, see the
+[upstream serving example](https://github.com/fscdc/MMFlash/tree/5b3fa3fe28f5bc6d7dfe75934a156c52b865dc8c#-quick-start).
+
+The CPU regression test uses a tiny dense model with both linear and full
+attention to check image-conditioned feature capture. HF speculative
+evaluation remains blocked because the recurrent state cannot be rolled back
+after partial draft acceptance.
 
 ## Chat-template kwargs (render protocol)
 

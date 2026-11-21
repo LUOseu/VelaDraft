@@ -94,6 +94,7 @@ Notes:
 | Qwen2.5-VL-3B-Instruct | qwen25_vl | validated | validated | validated | validated | validated |
 | Qwen3-VL-8B-Instruct | qwen3_vl | validated | validated | validated | validated | validated |
 | SmolVLM2-2.2B-Instruct | smolvlm | gpu_smoke | gpu_smoke | gpu_smoke | gpu_smoke | - |
+| Qwen3.5-4B (dense) | qwen3_5 | unverified | cpu_tested (tiny model) | unverified | blocked | - |
 | Qwen3.6-35B-A3B | qwen3_5_moe | implemented | implemented | implemented | blocked | - |
 
 Qwen2.5-VL and Qwen3-VL are validated on single-image + text with greedy
@@ -103,6 +104,11 @@ see `RELEASE_VALIDATION.md`); DFlash has the full 2K-protocol run there.
 SmolVLM2 has one recorded engineering smoke (`R-20261014-17`: single-image,
 16 train + 4 val synthetic rows, token-exact 4/4; multi-image and online mode
 untested for this family; no quality claim) - see the evidence records.
+For dense Qwen3.5, the CPU test in `tests/test_qwen35_dense_target.py`
+exercises image-conditioned feature capture using a tiny local checkpoint.
+See [the Qwen3.5-4B metadata check](docs/REFERENCE.md#dense-qwen35-4b-target)
+for the released target. The HF speculative evaluator requires cache rollback
+and rejects this hybrid target.
 Qwen3.5/3.6-MoE (`qwen3_5_moe`) is implemented and CPU-tested only: the
 contract, the partial-rotary draft (64 of 256 head channels, interleaved
 MRoPE `[11, 11, 10]`) and the dense draft width are checked against the
