@@ -100,11 +100,12 @@ def train_arm(args, cfg, contract, dataset, module, adam, clip):
                 elapsed = time.perf_counter() - update_start
                 active_wall_s += elapsed
                 step = len(rows) + 1
+                moments = optimizer_moments(adam) if args.moment_every and step % args.moment_every == 0 else {}
                 row = dict(update=step, epoch=epoch, dataset_indices=indices, sample_ids=ids,
                            logical_anchors=[a[k].tolist() for a, k in zip(*table)],
                            lengths=batch["lengths"].tolist(), full_visual_tokens=batch["image_mask"].sum(1).tolist(),
                            lr=adam.optimizer.param_groups[0]["lr"], update_wall_s=elapsed, active_wall_s=active_wall_s,
-                           **metrics, **optimizer_moments(adam))
+                           **metrics, **moments)
                 log.write(json.dumps(row, allow_nan=False) + "\n")
                 rows.append(row)
                 print(f"{args.arm} learning update {step}, active wall {active_wall_s:.3f}s", flush=True)
@@ -122,6 +123,7 @@ def train_arm(args, cfg, contract, dataset, module, adam, clip):
                    compute_wall_s=sum(row["wall_s"] for row in rows),
                    clip_frequency=statistics.mean(int(row["clipped"]) for row in rows),
                    mean_preclip_norm=statistics.mean(row["preclip_norm"] for row in rows),
+                   moment_samples=sum("vhat_mean" in row for row in rows),
                    peak_allocated_bytes=max((r["peak_allocated_bytes"] for r in rows
                                               if r["peak_allocated_bytes"] is not None), default=None))
     return summary, skipped
@@ -138,6 +140,8 @@ def main(argv=None):
     p.add_argument("--seed", type=int, default=42, help="shared data-order and logical-anchor seed")
     p.add_argument("--draw-seed", type=int, default=101, help="independent HT correction stream")
     p.add_argument("--host-threads", type=int, default=min(8, torch.get_num_threads()))
+    p.add_argument("--moment-every", type=int, default=1,
+                   help="sample all-coordinate optimizer moments every N completed updates; 0 disables")
     p.add_argument("--image-fraction", type=float, default=.5)
     p.add_argument("--anchor-fraction", type=float, default=.5)
     p.add_argument("--set", action="append", default=[])
@@ -148,6 +152,8 @@ def main(argv=None):
         p.error("--updates must be positive")
     if args.active_seconds is not None and (not math.isfinite(args.active_seconds) or args.active_seconds <= 0):
         p.error("--active-seconds must be finite and positive")
+    if args.moment_every < 0:
+        p.error("--moment-every must be nonnegative")
     if args.host_threads < 1 or not (0 < args.image_fraction <= 1 and 0 < args.anchor_fraction <= 1):
         p.error("use positive threads and fractions in (0, 1]")
     torch.set_num_threads(args.host_threads)
@@ -183,6 +189,7 @@ def main(argv=None):
                    draw_seed=args.draw_seed if args.arm == "ht" else None,
                    image_fraction=args.image_fraction, anchor_fraction=args.anchor_fraction,
                    updates_limit=args.updates, active_seconds_limit=args.active_seconds,
+                   moment_every=args.moment_every,
                    optimizer={"name": "AdamW", "schedule": "constant", "state_initialization": "fresh",
                               "master_dtype": "float32", "lr": lr, "max_grad_norm": clip,
                               **{key: adam.optimizer.defaults.get(key)

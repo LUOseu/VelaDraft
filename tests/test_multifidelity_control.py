@@ -259,3 +259,17 @@ def test_learning_budget_stops_after_completed_update(disk_control):
     assert result['summary']['stop_reason'] == 'active_seconds'
     assert result['summary']['updates_completed'] == checkpoint['step'] == 1
     assert result['summary']['active_wall_s'] >= 1e-9
+
+
+def test_learning_moment_diagnostics_can_sample_a_fixed_cadence(disk_control):
+    from scripts.train_multifidelity_control import main
+
+    paths, _ = disk_control
+    argv = list(itertools.chain.from_iterable(('--' + key, str(path)) for key, path in vars(paths).items()))
+    main(argv + ['--arm', 'full', '--updates', '3', '--lr', '.001', '--moment-every', '2'])
+    rows = [json.loads(line) for line in (paths.out / 'updates.jsonl').read_text().splitlines()]
+    assert [row['update'] for row in rows if 'vhat_mean' in row] == [2]
+    assert all('preclip_norm' in row for row in rows)
+    result = json.loads((paths.out / 'result.json').read_text())
+    assert result['moment_every'] == 2
+    assert result['summary']['moment_samples'] == 1
