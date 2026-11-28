@@ -1,4 +1,4 @@
-"""Compare cached teacher branches to literal Qwen3-VL image-and-text forwards."""
+"""Compare cached teacher branches to literal Qwen3-VL multimodal forwards."""
 
 import pytest
 import torch
@@ -100,6 +100,61 @@ def test_earlier_anchor_cannot_see_a_future_image_text_or_sibling():
     second = score_teacher_branches(model, prefill_branch_teacher(model, changed), anchors, other)
     torch.testing.assert_close(first[0], second[0], rtol=2e-5, atol=2e-6)
     assert not torch.allclose(first[1], second[1])
+
+
+@pytest.mark.parametrize("include_images", (False, True))
+@torch.no_grad()
+def test_native_video_branches_match_independent_prefixes(include_images):
+    from tests.test_shared_visual_proposer import tiny_draft
+    from tests.test_video_feature_capture import _video_row
+    from vlm_dflash.dflash.on_policy import draft_anchor_states
+    from vlm_dflash.target.branch_scoring import prefill_branch_teacher, score_teacher_branches
+    from vlm_dflash.target.sample_capture import extend_mm_token_type_ids
+
+    model = _tiny_model()
+    video = _video_row(2, answer=(8, 9, 10, 11, 12))
+    trunk = dict(video["inputs"], input_ids=video["full_ids"].unsqueeze(0))
+    trunk["mm_token_type_ids"] = extend_mm_token_type_ids(trunk["mm_token_type_ids"], trunk["input_ids"].size(1))
+    if include_images:
+        images = _two_image_trunk()
+        for key in ("input_ids", "mm_token_type_ids"):
+            trunk[key] = torch.cat((images[key], trunk[key]), dim=1)
+        for key in ("pixel_values", "image_grid_thw"):
+            trunk[key] = images[key]
+
+    ids, types = trunk["input_ids"], trunk["mm_token_type_ids"]
+    positions, _ = model.model.get_rope_index(
+        ids, types, image_grid_thw=trunk.get("image_grid_thw"), video_grid_thw=trunk["video_grid_thw"]
+    )
+    anchors = torch.tensor([ids.size(1) - 5, ids.size(1) - 5, ids.size(1) - 3])
+    proposals = torch.tensor([[13, 14, 15], [13, 14, 16], [17, 18, 19]])
+    reference = []
+    for anchor, branch in zip(anchors.tolist(), proposals, strict=True):
+        literal = dict(trunk, input_ids=torch.cat((ids[:, :anchor + 1], branch[None, :-1]), dim=1),
+                       mm_token_type_ids=extend_mm_token_type_ids(types[:, :anchor + 1], anchor + 3))
+        result = model(**literal, output_hidden_states=True, use_cache=False, logits_to_keep=1)
+        reference.append(result.hidden_states[-1][0, anchor:])
+    state = prefill_branch_teacher(model, {**trunk, "position_ids": positions})
+    torch.testing.assert_close(state.position_ids, positions)
+    assert torch.equal(state.text_mask, types[0].eq(0))
+    for mode in ("serial", "tree"):
+        scores = score_teacher_branches(model, state, anchors, proposals, mode=mode)
+        torch.testing.assert_close(scores, torch.stack(reference), rtol=2e-5, atol=2e-6)
+    draft = tiny_draft()
+    with draft.register_forward_pre_hook(
+        lambda _, args, kwargs: torch.testing.assert_close(kwargs["image_mask"], types.ne(0)),
+        with_kwargs=True,
+    ):
+        packed = draft_anchor_states(draft, model, state, ids, anchors.unique(), horizon=3, backend="vela_attn")
+    dense = draft_anchor_states(draft, model, state, ids, anchors.unique(), horizon=3, backend="sdpa")
+    torch.testing.assert_close(packed, dense, rtol=3e-5, atol=3e-5)
+    with pytest.raises(ValueError, match="text anchor"):
+        score_teacher_branches(model, state, types[0].eq(2).nonzero().flatten()[:1], proposals[:1])
+    missing_grid = {key: value for key, value in trunk.items() if key != "video_grid_thw"}
+    with pytest.raises(ValueError, match="video"):
+        prefill_branch_teacher(model, missing_grid)
+    with pytest.raises(ValueError, match="mm_token_type_ids"):
+        prefill_branch_teacher(model, {**trunk, "mm_token_type_ids": types.clamp(max=1)})
 
 
 @torch.no_grad()

@@ -40,11 +40,11 @@ class _PrefixCache(Cache):
 
 @torch.no_grad()
 def prefill_branch_teacher(model, trunk_inputs: dict) -> BranchTeacherState:
-    """Run the vision and text stacks once on a complete image/reference row.
+    """Run the vision and text stacks once on a complete multimodal reference row.
 
     Accepts Qwen3-VL processor tensors, optionally with the original [3,1,S]
     spatial positions or [4,1,S] text-plus-spatial positions. Positions are
-    computed from this request so interleaved images and text keep their native
+    computed from this request so interleaved media and text keep their native
     coordinates. Returned hidden states can also be inputs to a trainable draft.
     """
     if getattr(model.config, "model_type", None) != "qwen3_vl" or model.training:
@@ -57,11 +57,12 @@ def prefill_branch_teacher(model, trunk_inputs: dict) -> BranchTeacherState:
     rope_type = core.language_model.rotary_emb.rope_type
     if "dynamic" in rope_type or rope_type == "longrope":
         raise ValueError("Length-dependent RoPE cannot share exact cache states between different prefixes.")
-    fields = {"input_ids", "attention_mask", "mm_token_type_ids", "image_grid_thw", "pixel_values", "position_ids"}
+    fields = {"input_ids", "attention_mask", "mm_token_type_ids", "position_ids",
+              "image_grid_thw", "pixel_values", "video_grid_thw", "pixel_values_videos"}
     controls = {"output_hidden_states", "use_cache", "return_dict", "logits_to_keep"}
     unknown = set(trunk_inputs) - fields - controls
     if unknown:
-        raise ValueError(f"Unsupported packed, cached or non-image trunk inputs: {sorted(unknown)}")
+        raise ValueError(f"Unsupported packed, cached or non-native trunk inputs: {sorted(unknown)}")
     device = model.get_input_embeddings().weight.device
     args = {k: v.to(device) for k, v in trunk_inputs.items() if k in fields and v is not None}
     ids = args.get("input_ids")
@@ -71,26 +72,32 @@ def prefill_branch_teacher(model, trunk_inputs: dict) -> BranchTeacherState:
     if mask is not None and (mask.shape != ids.shape or not (mask == 1).all()):
         raise ValueError("The trunk requires an unpadded, unpacked sequence with all real keys.")
     image_mask = ids.eq(model.config.image_token_id)
+    video_mask = ids.eq(model.config.video_token_id)
     types = args.get("mm_token_type_ids", torch.zeros_like(ids))
-    if types.shape != ids.shape or not torch.equal(types, image_mask.to(types.dtype)):
-        raise ValueError("mm_token_type_ids must identify exactly the Qwen3-VL image tokens and text.")
-    has_image = bool(image_mask.any())
-    if (("pixel_values" in args) != has_image or ("image_grid_thw" in args) != has_image
-            or ids.eq(model.config.video_token_id).any()):
-        raise ValueError("Every image needs its pixels and original grid; the branch teacher accepts text and images.")
-    positions, _ = core.get_rope_index(ids, types, image_grid_thw=args.get("image_grid_thw"))
+    expected_types = image_mask.long() + 2 * video_mask.long()
+    if types.shape != ids.shape or not torch.equal(types, expected_types):
+        raise ValueError("mm_token_type_ids must match the native Qwen3-VL image, video and text positions.")
+    for modality, present, pixels in (
+        ("image", bool(image_mask.any()), "pixel_values"),
+        ("video", bool(video_mask.any()), "pixel_values_videos"),
+    ):
+        if (pixels in args) != present or (f"{modality}_grid_thw" in args) != present:
+            raise ValueError(f"Each {modality} needs its pixels and original grid, matching the token span.")
+    positions, _ = core.get_rope_index(
+        ids, types, image_grid_thw=args.get("image_grid_thw"), video_grid_thw=args.get("video_grid_thw")
+    )
     absolute = torch.arange(ids.shape[1], device=device).reshape(1, 1, -1)
     position4 = torch.cat((absolute, positions), dim=0)
     provided = args.get("position_ids")
     if provided is not None and not (torch.equal(provided, positions) or torch.equal(provided, position4)):
-        raise ValueError("Explicit positions must match the original unpacked text and image coordinates.")
+        raise ValueError("Explicit positions must match the original unpacked text and media coordinates.")
     # Supplying the positions bypasses HF's model-wide rope_deltas state.
     args["position_ids"] = position4
     output = core(**args, use_cache=True, output_hidden_states=True, return_dict=True)
     cache = output.past_key_values
     if not isinstance(cache, DynamicCache) or any(type(layer) is not DynamicLayer for layer in cache.layers):
         raise ValueError("Branch scoring requires full-attention DynamicCache layers.")
-    return BranchTeacherState(output.hidden_states, positions, cache, ~image_mask[0], model)
+    return BranchTeacherState(output.hidden_states, positions, cache, expected_types[0].eq(0), model)
 
 
 def _tree_suffix(model, state, anchors, tokens):
@@ -154,7 +161,7 @@ def score_teacher_branches(model, state: BranchTeacherState, anchors: torch.Tens
     if ((anchors < 0) | (anchors >= state.position_ids.shape[-1])).any():
         raise ValueError("An anchor is outside the original trunk.")
     if not state.text_mask[anchors].all():
-        raise ValueError("A branch needs a known text anchor outside image spans.")
+        raise ValueError("A branch needs a known text anchor outside media spans.")
     cfg = model.config
     # Generated IDs have no attached media, including any sampled image/video
     # control tokens. HF cached generation embeds them as text.

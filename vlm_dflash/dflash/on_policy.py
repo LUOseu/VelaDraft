@@ -40,7 +40,10 @@ def draft_anchor_states(draft, target, state, ids, anchors, *, horizon, backend,
         # Concatenation lifts captured inference tensors into ordinary storage.
         context_features = extract_context_feature(state.hidden_states, draft.target_layer_ids)
     target_hidden = context_features.detach()
-    image_mask = ids == target.config.image_token_id
+    visual_mask = ids.eq(target.config.image_token_id)
+    video_token_id = getattr(target.config, "video_token_id", None)
+    if video_token_id is not None:
+        visual_mask |= ids.eq(video_token_id)
     draft_positions = (anchors.unsqueeze(-1) + offsets).flatten(1)
     positions = torch.cat((torch.arange(seq, device=ids.device).view(1, -1), draft_positions), dim=-1)
     multimodal = None
@@ -48,7 +51,7 @@ def draft_anchor_states(draft, target, state, ids, anchors, *, horizon, backend,
         draft_mrope = state.position_ids.index_select(-1, anchors[0]).unsqueeze(-1) + offsets
         multimodal = torch.cat((state.position_ids, draft_mrope.flatten(2)), dim=-1)
     if backend == "vela_attn":
-        mask = build_tri_attention_spec(anchors, keep, image_mask, block, backward_mode=backward_mode,
+        mask = build_tri_attention_spec(anchors, keep, visual_mask, block, backward_mode=backward_mode,
                                         contiguous_context=contiguous_context)
     elif backend == "flex_attention":
         mask = create_dflash_block_mask(anchors, keep, seq, block, ids.device)
@@ -62,7 +65,7 @@ def draft_anchor_states(draft, target, state, ids, anchors, *, horizon, backend,
         noise_embedding=embed,
         target_hidden=target_hidden,
         attention_mask=mask,
-        image_mask=image_mask,
+        image_mask=visual_mask,
     )
     return result.reshape(anchors.numel(), block, -1)[:, first_slot : first_slot + horizon]
 
