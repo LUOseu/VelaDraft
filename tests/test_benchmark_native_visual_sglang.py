@@ -35,6 +35,25 @@ def test_parser_builds_matching_load_plans_and_rejects_missing_draft(tmp_path):
         bench.parse_args(required + ["--seed", "-1"])
 
 
+def test_native_logprob_diagnostic_is_opt_in_and_preserves_chunk_positions(tmp_path):
+    required = required_args(tmp_path)
+    args = bench.parse_args([*required, "--diagnostic-top-logprobs", "2"])
+    assert args.diagnostic_top_logprobs == 2
+    assert bench.parse_args(required).diagnostic_top_logprobs == 0
+    with pytest.raises(SystemExit):
+        bench.parse_args([*required, "--diagnostic-top-logprobs", "-1"])
+    row = {"id": "request", "tokens": [], "chunks": [], "native_meta": {}}
+    bench.record_chunk(row, {
+        "output_ids": [10, 11],
+        "meta_info": {"id": "request", "completion_tokens": 2, "output_token_logprobs_length": 2,
+                      "output_top_logprobs": [[[-0.8, 10, None]], [[-0.3, 11, None]]]},
+    }, 0.5)
+    assert row["tokens"] == [10, 11]
+    assert row["chunks"][0]["diagnostic_top_logprobs"] == {
+        "output_token_count": 2, "values": [[[-0.8, 10, None]], [[-0.3, 11, None]]],
+    }
+
+
 def test_draft_proposal_graph_is_independent_of_native_target_graph(tmp_path):
     required = required_args(tmp_path)
     target, draft = tmp_path / "target", tmp_path / "draft"

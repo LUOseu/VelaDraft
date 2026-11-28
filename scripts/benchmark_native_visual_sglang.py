@@ -173,6 +173,11 @@ def record_chunk(row, chunk, received_s):
     reason = meta.get("finish_reason")
     count = meta.get("completion_tokens")
     event = {"received_s": received_s, "token_count": 0, "native_completion_tokens": count}
+    if "output_top_logprobs" in meta:
+        event["diagnostic_top_logprobs"] = {
+            "output_token_count": meta.get("output_token_logprobs_length", count),
+            "values": deepcopy(meta["output_top_logprobs"]),
+        }
     row["chunks"].append(event)
     if reason is not None:
         event["native_finish_reason"] = reason
@@ -231,9 +236,11 @@ async def measure_request(engine, sampling, session, request_id, offered_s, orig
             raise ValueError("Native measurement expects a single image or video payload.")
         if kind == "video":
             row["native_text_parts"] = []
+        top_logprobs = request.get("diagnostic_top_logprobs", 0)
         stream = await engine.async_generate(
             prompt=request["prompt"], **{f"{kind}_data": media},
             sampling_params=sampling, rid=request_id, stream=True,
+            **({"return_logprob": True, "top_logprobs_num": top_logprobs} if top_logprobs else {}),
         )
         async with aclosing(stream) as outputs:
             async for chunk in outputs:
@@ -361,6 +368,10 @@ def run_sweep(args, report, sessions):
     }
     prepare = prepare_video_requests if is_video else prepare_visual_requests
     inputs = prepare(args.target, sessions)
+    top_logprobs = getattr(args, "diagnostic_top_logprobs", 0)
+    if top_logprobs:
+        for request in inputs:
+            request["diagnostic_top_logprobs"] = top_logprobs
     report["session_prompts_sha256"] = {
         session["id"]: hashlib.sha256(request["prompt"].encode()).hexdigest()
         for session, request in zip(sessions, inputs, strict=True)
@@ -477,6 +488,8 @@ def run(args):
         "engine_options_sha256": digest(args.engine_options) if args.engine_options is not None else None,
         "cases": [],
     }
+    if getattr(args, "diagnostic_top_logprobs", 0):
+        report["diagnostic_top_logprobs"] = args.diagnostic_top_logprobs
     if is_video:
         if expected_by_session is None:
             report["expected_native_video"] = expected
@@ -589,6 +602,8 @@ def parse_args(argv=None):
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--warmup", type=int, default=8, help="Number of untimed requests for the whole arm.")
     parser.add_argument("--new-tokens", type=int, default=32)
+    parser.add_argument("--diagnostic-top-logprobs", type=int, default=0,
+                        help="Retain native top log probabilities per output token. Zero keeps the normal serving path.")
     parser.add_argument("--speculative-tokens", type=int, help="Proposal width excluding the anchor. Defaults to the draft width.")
     parser.add_argument("--max-model-len", type=int, help="Context length. Defaults to 2048 for images and 40960 for video.")
     parser.add_argument("--max-num-seqs", type=int, default=64, help="Native scheduler limit held fixed across cases.")
@@ -601,6 +616,8 @@ def parse_args(argv=None):
     parser.add_argument("--proposal-graph-text", type=int, help=f"Text token capacity per row. Default {DEFAULT_CAPACITY}.")
     parser.add_argument("--proposal-graph-visual", type=int, help=f"Visual slot capacity per row. Default {DEFAULT_CAPACITY}.")
     args = parser.parse_args(argv)
+    if args.diagnostic_top_logprobs < 0:
+        parser.error("--diagnostic-top-logprobs must be nonnegative.")
     if args.source is not None:
         if args.images_dir is None or args.videos_dir is not None or args.video_id is not None:
             parser.error("--source uses --images-dir.")
