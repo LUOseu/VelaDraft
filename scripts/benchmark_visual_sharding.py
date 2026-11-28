@@ -73,7 +73,9 @@ def gather_kv(inputs, metadata):
     width = max(int(t) for t in lengths)
     padded = F.pad(torch.stack((vk, vv)), (0, 0, 0, width - len(positions)))
     combined = torch.cat(dist_nn.all_gather(padded), dim=2)
-    local_positions = F.pad(positions, (0, width - len(positions)), value=torch.iinfo(torch.long).max)
+    # Preserve the int64 sentinel on PyTorch releases whose pad casts via float.
+    local_positions = positions.new_full((width,), torch.iinfo(torch.long).max)
+    local_positions[:len(positions)].copy_(positions)
     gathered = [torch.empty_like(local_positions) for _ in range(WORLD)]
     dist.all_gather(gathered, local_positions)
     mask = torch.cat((torch.cat(gathered)[None] < cutoffs[:, None], local_mask), dim=-1)
