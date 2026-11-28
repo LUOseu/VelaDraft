@@ -1,0 +1,114 @@
+{
+  "padded_images": {
+    "completed": 6,
+    "max_proposal_batch": 3,
+    "target_queries": {
+      "layer": 33,
+      "mode": "attention",
+      "scored_requests": 60,
+      "stride": 32,
+      "target_query_captured_rows": [
+        32
+      ],
+      "target_query_graph_forwards": 21,
+      "target_query_padded_graph_forwards": 21
+    }
+  },
+  "video": {
+    "arms": {
+      "dual": {
+        "accept_length": 1.7222222222222223,
+        "accepted_draft_tokens": 26,
+        "e2e_p50_ms": 34289.79894705117,
+        "peak_borrowed_visual_rows": 2352,
+        "proposal_graph": {
+          "captures": 1,
+          "eager_fallbacks": 0,
+          "replays": 18,
+          "replays_by_batch": {
+            "2": 18
+          },
+          "resident_batches": [
+            2
+          ],
+          "staging_bytes": 50696408
+        },
+        "request_verification_rounds": 36,
+        "same_output_ids_as_eager": 2,
+        "target_queries": {
+          "layer": 33,
+          "mode": "attention",
+          "scored_requests": 36,
+          "stride": 32,
+          "target_query_captured_rows": [
+            8,
+            16
+          ],
+          "target_query_graph_forwards": 18,
+          "target_query_padded_graph_forwards": 0
+        },
+        "tpot_p50_ms": 259.3816569255244,
+        "ttft_p50_ms": 26248.96758235991
+      },
+      "eager": {
+        "accept_length": 1.7222222222222223,
+        "accepted_draft_tokens": 26,
+        "e2e_p50_ms": 35343.205629847944,
+        "peak_borrowed_visual_rows": 2352,
+        "proposal_graph": {
+          "captures": 0,
+          "eager_fallbacks": 0,
+          "replays": 0,
+          "replays_by_batch": {},
+          "resident_batches": [],
+          "staging_bytes": 0
+        },
+        "request_verification_rounds": 36,
+        "same_output_ids_as_eager": 2,
+        "target_queries": {
+          "layer": 33,
+          "mode": "attention",
+          "scored_requests": 36,
+          "stride": 32,
+          "target_query_captured_rows": [],
+          "target_query_graph_forwards": 0,
+          "target_query_padded_graph_forwards": 0
+        },
+        "tpot_p50_ms": 259.76515239885737,
+        "ttft_p50_ms": 27290.485905483365
+      },
+      "target": {
+        "accept_length": 1.7222222222222223,
+        "accepted_draft_tokens": 26,
+        "e2e_p50_ms": 35131.266937591136,
+        "peak_borrowed_visual_rows": 2352,
+        "proposal_graph": {
+          "captures": 0,
+          "eager_fallbacks": 0,
+          "replays": 0,
+          "replays_by_batch": {},
+          "resident_batches": [],
+          "staging_bytes": 0
+        },
+        "request_verification_rounds": 36,
+        "same_output_ids_as_eager": 2,
+        "target_queries": {
+          "layer": 33,
+          "mode": "attention",
+          "scored_requests": 36,
+          "stride": 32,
+          "target_query_captured_rows": [
+            8,
+            16
+          ],
+          "target_query_graph_forwards": 18,
+          "target_query_padded_graph_forwards": 0
+        },
+        "tpot_p50_ms": 261.01565264886426,
+        "ttft_p50_ms": 27039.781705476344
+      }
+    },
+    "native_visual_tokens_per_request": 37632,
+    "sha256": "bf2904481aa0f2d9e3465ed270ebda7a7a125a07908d509adff3c03c52fd0b70"
+  }
+}
