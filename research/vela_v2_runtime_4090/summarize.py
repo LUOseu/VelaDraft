@@ -104,6 +104,57 @@ def _paired_round_cost(folder):
     }
 
 
+def _native_vllm(folder):
+    names = {
+        "native_ar": "vllm_ar4",
+        "vela_native_projected": "vllm_projected4",
+        "vela_native_borrowed": "vllm_borrowed4",
+    }
+    available = {arm: name for arm, name in names.items() if (folder / (name + ".json.gz")).exists()}
+    if not available:
+        return None
+    if available != names:
+        return {"status": "incomplete", "available_arms": list(available)}
+
+    raw = {arm: _load(folder, name) for arm, name in names.items()}
+    reference = raw["native_ar"]
+    matched_identity = (
+        "vllm", "torch", "device", "requests", "source_sha256", "target_config_sha256", "session_images",
+    )
+    target_arguments = {k: v for k, v in reference["configuration"].items() if k != "speculative_config"}
+    samples = reference["measurements"]
+    assert samples, "Native AR archive has no measured rounds"
+    result = {"status": "complete", "arms": {}}
+    for arm, item in raw.items():
+        assert item["arm"] == arm
+        assert {k: item[k] for k in matched_identity} == {k: reference[k] for k in matched_identity}
+        assert {k: v for k, v in item["configuration"].items() if k != "speculative_config"} == target_arguments
+        assert item.get("sampling") == reference.get("sampling")
+        assert len(item["measurements"]) == len(samples)
+        failures = []
+        total_tokens = 0
+        for repeat, (base, measured) in enumerate(zip(samples, item["measurements"], strict=True)):
+            assert set(base["tokens"]) == set(measured["tokens"]) == set(reference["session_images"])
+            for request, tokens in measured["tokens"].items():
+                total_tokens += len(tokens)
+                error = _mismatch(base["tokens"][request], tokens)
+                if error is not None:
+                    failures.append({"id": request, "repeat": repeat, **error})
+        seconds = sum(case["seconds"] for case in item["measurements"])
+        assert seconds > 0
+        result["arms"][arm] = {
+            "request_runs": len(samples) * reference["requests"],
+            "exact_runs": len(samples) * reference["requests"] - len(failures),
+            "failures": failures,
+            "generated_tokens": total_tokens,
+            "wall_seconds": seconds,
+            "wall_tokens_per_second": total_tokens / seconds,
+            "native_speculative_counters": [case["speculative"] for case in item["measurements"]],
+            "workers": item["worker"],
+        }
+    return result
+
+
 def summarize(folder):
     tree = {
         name: _tree(folder, name) for name in (
@@ -124,6 +175,9 @@ def summarize(folder):
     if (folder / (paired + ".json.gz")).exists():
         visual[paired] = _live(folder, paired)
         result["paired_round_cost"] = _paired_round_cost(folder)
+    native = _native_vllm(folder)
+    if native is not None:
+        result["native_vllm"] = native
     return result
 
 

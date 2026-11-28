@@ -11,13 +11,15 @@ labels are optional. All forwards use the supplied local Qwen3-VL checkpoint.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import statistics
 import sys
 import time
 from collections import Counter
-from itertools import islice
+from dataclasses import replace
+from itertools import islice, permutations
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -29,6 +31,7 @@ from PIL import Image
 from vlm_dflash import runtime
 from vlm_dflash.config import load_config
 from vlm_dflash.contract import contract_defaults_from_config, resolve_contract
+from vlm_dflash.eval.visual_probe_audit import spearman, split_probe_images, summarize_head_audit
 from vlm_dflash.target.load import load_target
 from vlm_dflash.target.prompts import encode_prompt, render_conversation, strip_image_placeholder
 from vlm_dflash.target.sample_capture import extend_mm_token_type_ids
@@ -80,7 +83,7 @@ def _paired_kl(head, image_hidden, text_hidden, chunk):
 
 @torch.inference_mode()
 def benchmark_sample(model, processor, row, media_dir, config, *, device, sample_index, warmup, repeats,
-                     max_answer_tokens):
+                     max_answer_tokens, head_audit_config=None):
     sid = row.get("id", row.get("sample_id", sample_index))
     conversations = row.get("conversations") or []
     if len(conversations) > 2 or len(row.get("images") or []) > 1 and not isinstance(row["images"], str):
@@ -91,8 +94,14 @@ def benchmark_sample(model, processor, row, media_dir, config, *, device, sample
     if not isinstance(image_path, str) or not isinstance(question, str) or not question.strip():
         raise ValueError(f"Sample {sid} must specify an image path and question.")
     path = Path(media_dir) / image_path
+    audit_fields = {}
     with Image.open(path) as image:
-        prompt = encode_prompt(processor, question, image.convert("RGB"))
+        rgb = image.convert("RGB")
+        prompt = encode_prompt(processor, question, rgb)
+        if head_audit_config is not None:
+            digest = hashlib.sha256(f"{rgb.width}x{rgb.height}\0".encode())
+            digest.update(rgb.tobytes())
+            audit_fields["image_rgb_sha256"] = digest.hexdigest()
     expected_prompt = (row.get("regen") or {}).get("prompt_ids")
     if expected_prompt is not None and prompt["input_ids"][0].tolist() != expected_prompt:
         raise ValueError(f"Sample {sid} regenerated image prompt differs from the local processor/config.")
@@ -116,16 +125,20 @@ def benchmark_sample(model, processor, row, media_dir, config, *, device, sample
         raise ValueError(f"Sample {sid} contains no image tokens in the image-conditioned prompt.")
     mask = image_args["attention_mask"][0].bool()
     counts = Counter()
+    arms = ("off", "on") if head_audit_config is None else ("off", "on", "head_audit")
+    orders = tuple(permutations(arms))
 
     def image_forward(arm, phase):
         runtime.synchronize(device)
         start = time.perf_counter()
         record = None
-        if arm == "on":
-            probe = SinglePassVisualProbe(config, [positions], [image_positions], [mask])
+        if arm != "off":
+            probe = SinglePassVisualProbe(
+                head_audit_config if arm == "head_audit" else config, [positions], [image_positions], [mask],
+            )
             with probe.observe(model):
                 output = model(**image_args)
-            record = probe.records(model, output.hidden_states[-1])[0]
+            record = probe.records(model, output.hidden_states[-1], collect_head_mass=arm == "head_audit")[0]
         else:
             output = model(**image_args)
         runtime.synchronize(device)
@@ -135,17 +148,21 @@ def benchmark_sample(model, processor, row, media_dir, config, *, device, sample
 
     timings = []
     for i in range(warmup):
-        order = ("off", "on") if (i + sample_index) % 2 == 0 else ("on", "off")
+        order = orders[(i + sample_index) % len(orders)]
         for arm in order:
             image_forward(arm, "warmup_")
-    record = None
+    record, audit_record = None, None
     for i in range(repeats):
-        order = ["off", "on"] if (i + sample_index) % 2 == 0 else ["on", "off"]
+        order = list(orders[(i + sample_index) % len(orders)])
         pair = {"repeat": i, "order": order}
         for arm in order:
-            seconds, observed, image_final = image_forward(arm, "")
+            seconds, observed, final = image_forward(arm, "")
             pair[arm + "_seconds"] = seconds
-            if observed is not None:
+            if arm == "head_audit":
+                audit_record = observed
+            else:
+                image_final = final
+            if arm == "on":
                 record = observed
         timings.append(pair)
     image_hidden = image_final.index_select(0, positions.to(image_final.device))
@@ -153,8 +170,9 @@ def benchmark_sample(model, processor, row, media_dir, config, *, device, sample
     counts["text_reference"] += 1
     text_hidden = text_final.index_select(0, text_positions.to(text_final.device))
     kl = _paired_kl(model.lm_head, image_hidden, text_hidden, config.query_chunk_size)
+    answer_ids = answer.tolist()
     tokens = []
-    for j, token in enumerate(answer.tolist()):
+    for j, token in enumerate(answer_ids):
         mass, entropy = float(record["visual_mass"][j]), float(record["target_entropy"][j])
         if not all(map(math.isfinite, (mass, entropy, kl[j]))):
             raise ValueError(f"Nonfinite verifier measurement for sample {sid} at answer offset {j}.")
@@ -165,6 +183,9 @@ def benchmark_sample(model, processor, row, media_dir, config, *, device, sample
             "visual_topk_indices": record["visual_topk_indices"][j].tolist(),
             "visual_topk_scores": record["visual_topk_scores"][j].tolist(),
         })
+    if audit_record is not None:
+        audit_fields.update(visual_head_mass=audit_record["visual_head_mass"].tolist(),
+                            answer_ids_sha256=sha256_json(answer_ids))
     return {
         "sample_id": sid, "stratum": str(row.get("stratum") or row.get("dataset") or row.get("source") or "unspecified"),
         "image_path": str(image_path), "image_sha256": sha256_file(path), "question": question,
@@ -172,23 +193,8 @@ def benchmark_sample(model, processor, row, media_dir, config, *, device, sample
         "text_prompt_sha256": sha256_json(text_prompt["input_ids"][0].tolist()),
         "image_prompt_length": prompt["input_ids"].shape[1], "text_prompt_length": text_prompt["input_ids"].shape[1],
         "image_token_count": len(image_positions), "original_answer_length": len(source_ids), "answer_source": source,
-        "tokens": tokens, "timings": timings, "target_forwards": dict(counts),
+        "tokens": tokens, "timings": timings, "target_forwards": dict(counts), **audit_fields,
     }
-
-
-def spearman(first, second):
-    """Pearson correlation of average tied ranks. Undefined correlations serialize as null."""
-    if len(first) < 2:
-        return None
-
-    def ranks(values):
-        _, inverse, counts = np.unique(values, return_inverse=True, return_counts=True)
-        return (np.cumsum(counts) - (counts + 1) / 2)[inverse]
-
-    a, b = ranks(first), ranks(second)
-    if np.ptp(a) == 0 or np.ptp(b) == 0:
-        return None
-    return float(np.corrcoef(a, b)[0, 1])
 
 
 def _correlation(rows):
@@ -223,6 +229,28 @@ def summarize_benchmark(rows):
     }
 
 
+def _head_audit_timing(rows):
+    pairs = [pair for row in rows for pair in row["timings"]]
+    off = sum(pair["off_seconds"] for pair in pairs)
+    reference = sum(pair["on_seconds"] for pair in pairs)
+    head_audit = sum(pair["head_audit_seconds"] for pair in pairs)
+    return {
+        "timed_repeats": len(pairs), "off_seconds": off, "reference_seconds": reference,
+        "head_audit_seconds": head_audit, "reference_overhead_percent": 100 * (reference / off - 1),
+        "head_audit_overhead_percent": 100 * (head_audit / off - 1),
+        "median_head_audit_overhead_percent": statistics.median(
+            100 * (pair["head_audit_seconds"] / pair["off_seconds"] - 1) for pair in pairs
+        ),
+    }
+
+
+def _parse_layer_ids(parser, text, option):
+    try:
+        return tuple(int(layer) for layer in text.split(","))
+    except ValueError:
+        parser.error(f"{option} requires comma-separated layer indices")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-dir", required=True, type=Path)
@@ -234,7 +262,12 @@ def main():
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--dtype", choices=("bfloat16", "float16", "float32"), default="bfloat16")
     parser.add_argument("--attn-implementation", default="sdpa")
-    parser.add_argument("--layers", default="20,28", help="Comma-separated zero-based full text attention layers")
+    parser.add_argument("--layers", help="Zero-based decoder layers or 'all' for Qwen3-VL (default 20,28; all for head audit)")
+    parser.add_argument("--head-audit", action="store_true",
+                        help="Collect per-head mass and select one candidate on image-disjoint calibration data")
+    parser.add_argument("--reference-layers", default="24,32", help="Two-layer reference for --head-audit")
+    parser.add_argument("--calibration-fraction", type=float, default=0.5, help="Calibration share of images per stratum")
+    parser.add_argument("--split-seed", type=int, default=42, help="Seed for splitting images by content digest")
     parser.add_argument("--top-k", type=int, default=32)
     parser.add_argument("--query-chunk-size", type=int, default=8)
     parser.add_argument("--entropy-chunk-size", type=int,
@@ -248,6 +281,8 @@ def main():
         parser.error("repeats, max-answer-tokens and limit must be positive; warmup must be nonnegative")
     if args.entropy_chunk_size is not None and args.entropy_chunk_size < 1:
         parser.error("--entropy-chunk-size must be a positive integer")
+    if args.head_audit and not 0 < args.calibration_fraction < 1:
+        parser.error("--calibration-fraction must be strictly between zero and one")
     with args.input.open(encoding="utf-8") as fh:
         rows = list(islice((json.loads(line) for line in fh if line.strip()), args.limit))
     if not rows:
@@ -255,27 +290,42 @@ def main():
     cfg = load_config(args.config)
     cfg.setdefault("target", {}).update(dtype=args.dtype, attn_implementation=args.attn_implementation,
                                          device=args.device, local_files_only=True)
-    cfg.setdefault("capture", {})["visual_probe"] = {
-        "layer_ids": [int(i) for i in args.layers.split(",")], "top_k": args.top_k, "query_chunk_size": args.query_chunk_size,
-        "entropy_chunk_size": args.entropy_chunk_size,
-    }
     device = runtime.resolve_device(args.device, context="single-pass visual probe")
     defaults = {key: value for key, value in contract_defaults_from_config(cfg).items() if value is not None}
     contract = resolve_contract(args.model_dir, defaults=defaults)
+    layers = args.layers or ("all" if args.head_audit else "20,28")
+    if layers == "all":
+        if contract["target"]["model_type"] != "qwen3_vl":
+            parser.error("--layers all requires Qwen3-VL")
+        layer_ids = tuple(range(contract["text"]["num_target_layers"]))
+    else:
+        layer_ids = _parse_layer_ids(parser, layers, "--layers")
+    cfg.setdefault("capture", {})["visual_probe"] = {
+        "layer_ids": layer_ids, "top_k": args.top_k, "query_chunk_size": args.query_chunk_size,
+        "entropy_chunk_size": args.entropy_chunk_size,
+    }
     probe = visual_probe_from_config(cfg, contract)
+    head_audit_probe = None
+    if args.head_audit:
+        reference = _parse_layer_ids(parser, args.reference_layers, "--reference-layers")
+        if len(set(reference)) != 2 or len(reference) != 2 or not set(reference).issubset(layer_ids):
+            parser.error("--reference-layers must name two distinct layers also present in --layers")
+        head_audit_probe = probe
+        probe = replace(probe, layer_ids=reference)
     model, processor = load_target(cfg, contract)
     samples = []
     for i, row in enumerate(rows):
         result = benchmark_sample(
             model, processor, row, args.media_dir or args.input.parent, probe, device=device, sample_index=i,
             warmup=args.warmup, repeats=args.repeats, max_answer_tokens=args.max_answer_tokens,
+            head_audit_config=head_audit_probe,
         )
         samples.append(result)
         print(f"{i+1}/{len(rows)} {result['sample_id']} {len(result['tokens'])} answer tokens", flush=True)
     import transformers
 
     summary = summarize_benchmark(samples)
-    write_json(args.output, {
+    report = {
         "format": "vlm-dflash-single-pass-visual-benchmark-v1", "model_dir": str(args.model_dir.resolve()),
         "input_sha256": sha256_file(args.input), "config_sha256": sha256_file(args.config),
         "device": str(device), "device_name": torch.cuda.get_device_name(device) if device.type == "cuda" else str(device),
@@ -286,7 +336,20 @@ def main():
         "calibration": "KL(p_image || p_text) in nats, same question and forced answer prefix at each offset",
         "timing": "Synchronized host wall time per image-conditioned target forward; on includes probe setup, attention, entropy, and CPU transfer. Text calibration, rendering, and KL run outside timing.",
         "summary": summary, "samples": samples,
-    })
+    }
+    if head_audit_probe is not None:
+        split = split_probe_images(samples, calibration_fraction=args.calibration_fraction, seed=args.split_seed)
+        audit = summarize_head_audit(samples, split, layer_ids=head_audit_probe.layer_ids,
+                                     reference_layer_ids=probe.layer_ids, vocab_size=int(model.lm_head.weight.shape[0]))
+        report["head_audit"] = {
+            "format": "vlm-dflash-visual-head-audit-v1", "visual_probe": head_audit_probe.manifest(),
+            "split_seed": args.split_seed, "calibration_fraction": args.calibration_fraction,
+            "split_image_identity": "SHA256 of decoded RGB dimensions and pixels; identical contents stay together",
+            "timing": _head_audit_timing(samples), **audit,
+        }
+        print(json.dumps({"selected_candidate": audit["selected_candidate"], "heldout": audit["heldout"],
+                          "timing": report["head_audit"]["timing"]}, indent=2), flush=True)
+    write_json(args.output, report)
     print(json.dumps(summary, indent=2), flush=True)
 
 

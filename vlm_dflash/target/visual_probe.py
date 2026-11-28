@@ -116,18 +116,27 @@ def predecessor_positions(prepared: dict) -> torch.Tensor:
     return torch.arange(prompt_length - 1, max(prompt_length, length - 1))
 
 
-def summarize_visual_attention(layers, positions, image_positions, key_mask, *, top_k, query_chunk_size):
+def summarize_visual_attention(
+    layers, positions, image_positions, key_mask, *, top_k, query_chunk_size, collect_head_mass=False,
+):
     """Mean head/layer probability per original visual token, with bounded softmax rows.
 
     Each layer supplies (post-RoPE selected Q [H,R,D], all K [G,S,D], scale).
     The GQA grouping avoids expanding K to H heads. Only [chunk, images] crosses
-    devices when the verifier is sharded. The returned summaries live on the CPU.
+    devices when the verifier is sharded, along with optional per-head masses.
+    The returned summaries live on the CPU.
     """
     device = layers[0][0].device
     count = positions.numel()
     masses = torch.empty(count, dtype=torch.float32, device=device)
     scores = torch.zeros(count, top_k, dtype=torch.float32, device=device)
     indices = torch.full((count, top_k), -1, dtype=torch.int32, device=device)
+    head_masses = None
+    if collect_head_mass:
+        heads = layers[0][0].shape[0]
+        if any(query.shape[0] != heads for query, _, _ in layers):
+            raise ValueError("Auditing visual head mass requires the same number of query heads at each layer.")
+        head_masses = torch.empty(count, len(layers), heads, dtype=torch.float32, device=device)
     positions = positions.to(device=device, dtype=torch.long)
     image_positions = image_positions.to(device=device, dtype=torch.long)
     key_mask = key_mask.to(device=device, dtype=torch.bool)
@@ -136,7 +145,7 @@ def summarize_visual_attention(layers, positions, image_positions, key_mask, *, 
         stop = min(start + query_chunk_size, count)
         selected = positions[start:stop]
         visual = torch.zeros(stop - start, image_positions.numel(), dtype=torch.float32, device=device)
-        for query, key, scale in layers:
+        for layer_index, (query, key, scale) in enumerate(layers):
             heads, _, dim = query.shape
             groups, length, _ = key.shape
             q = query[:, start:stop].float().reshape(groups, heads // groups, stop - start, dim)
@@ -145,7 +154,12 @@ def summarize_visual_attention(layers, positions, image_positions, key_mask, *, 
             visible = visible & key_mask.to(key.device)
             logits.masked_fill_(~visible, -torch.inf)
             probabilities = logits.softmax(-1)
-            image_weights = probabilities.index_select(-1, image_positions.to(key.device)).mean((0, 1))
+            image_probabilities = probabilities.index_select(-1, image_positions.to(key.device))
+            image_weights = image_probabilities.mean((0, 1))
+            if head_masses is not None:
+                by_head = image_probabilities.sum(-1).reshape(heads, stop - start).T
+                head_masses[start:stop, layer_index] = by_head.to(device)
+            del image_probabilities
             visual.add_(image_weights.to(device))
         visual.div_(len(layers))
         masses[start:stop] = visual.sum(-1)
@@ -156,7 +170,10 @@ def summarize_visual_attention(layers, positions, image_positions, key_mask, *, 
         kept = visible_images.gather(1, rank)
         indices[start:stop, :width] = image_positions[rank].masked_fill(~kept, -1).int()
         scores[start:stop, :width] = visual.gather(1, rank).masked_fill(~kept, 0)
-    return {"visual_mass": masses.cpu(), "visual_topk_indices": indices.cpu(), "visual_topk_scores": scores.cpu()}
+    result = {"visual_mass": masses.cpu(), "visual_topk_indices": indices.cpu(), "visual_topk_scores": scores.cpu()}
+    if head_masses is not None:
+        result["visual_head_mass"] = head_masses.cpu()
+    return result
 
 
 @torch.inference_mode()
@@ -226,7 +243,8 @@ class SinglePassVisualProbe:
         ]
 
     @torch.inference_mode()
-    def records(self, model, final_hidden: torch.Tensor) -> list[dict]:
+    def records(self, model, final_hidden: torch.Tensor, *, collect_head_mass=False) -> list[dict]:
+        """Return capture records with optional benchmark-only mass in [query, layer, head] order."""
         try:
             if set(self.layers) != set(self.config.layer_ids):
                 raise RuntimeError("The verifier did not execute all selected visual-probe layers.")
@@ -238,6 +256,7 @@ class SinglePassVisualProbe:
                 record = summarize_visual_attention(
                     layers, positions, self.image_positions[row], self.key_masks[row],
                     top_k=self.config.top_k, query_chunk_size=self.config.query_chunk_size,
+                    collect_head_mass=collect_head_mass,
                 )
                 record.update(
                     probe_positions=positions.int(),

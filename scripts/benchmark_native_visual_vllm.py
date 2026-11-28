@@ -5,17 +5,15 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 import time
-from io import BytesIO
 from pathlib import Path
-
-from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from vlm_dflash.eval.native import digest, load_sessions, target_stop_token_ids
-from vlm_dflash.eval.native_runtime import messages_for, metric_delta, metrics
+from vlm_dflash.eval.native_runtime import (
+    configure_visual_vllm, metric_delta, metrics, prepare_visual_requests, visual_vllm_options,
+)
 
 
 def run(args):
@@ -29,37 +27,11 @@ def run(args):
         raise FileExistsError(args.output)
     sessions = load_sessions(args.source, args.images_dir, args.limit)
 
-    options = dict(
-        model=str(args.target.resolve()), dtype="bfloat16", tensor_parallel_size=1,
-        max_num_seqs=args.batch, max_model_len=args.max_model_len,
-        gpu_memory_utilization=args.gpu_memory_utilization,
-        enable_prefix_caching=False, enforce_eager=not args.target_graph,
-        async_scheduling=False,
-        attention_config={"backend": "FLASH_ATTN"}, block_size=16,
-        limit_mm_per_prompt={"image": 1, "video": 0}, mm_processor_cache_gb=0,
-        mm_processor_kwargs={"min_pixels": args.min_pixels, "max_pixels": args.max_pixels},
-        generation_config="vllm", disable_log_stats=False,
-        worker_extension_cls="vlm_dflash.serving.vllm_visual_worker.NativeVisualWorkerStats",
-    )
-    if args.draft is not None:
-        options["speculative_config"] = dict(
-            method="dflash", model=str(args.draft.resolve()),
-            num_speculative_tokens=args.speculative_tokens, draft_tensor_parallel_size=1,
-            attention_backend="FLASH_ATTN",
-        )
+    options = visual_vllm_options(args, args.batch)
     engine = LLM(**options)
-    from transformers import AutoProcessor
-
-    processor = AutoProcessor.from_pretrained(args.target)
     stop_ids = target_stop_token_ids(args.target)
     params = SamplingParams(temperature=0.0, max_tokens=args.new_tokens, stop_token_ids=stop_ids)
-    inputs = []
-    for session in sessions:
-        contents = Path(session["image"]).read_bytes()
-        with Image.open(BytesIO(contents)) as image:
-            image_input = image.convert("RGB")
-        prompt = processor.apply_chat_template(messages_for(session, 0, {}), tokenize=False, add_generation_prompt=True)
-        inputs.append({"prompt": prompt, "multi_modal_data": {"image": image_input}})
+    inputs = prepare_visual_requests(args.target, sessions)
 
     if args.warmup:
         for _ in range(args.warmup):
@@ -114,9 +86,7 @@ def main():
     args = parser.parse_args()
     if min(args.limit, args.batch, args.repeats, args.new_tokens) < 1 or args.warmup < 0:
         parser.error("request, batch, continuation and repeat sizes must be positive")
-    os.environ.setdefault("VLLM_WORKER_MULTIPROC_METHOD", "spawn")
-    os.environ["VELADRAFT_VLLM_VISUAL"] = "1" if args.draft is not None else "0"
-    os.environ["VLLM_PLUGINS"] = "vela_visual_kv" if args.draft is not None else ""
+    configure_visual_vllm(args.draft)
     run(args)
 
 

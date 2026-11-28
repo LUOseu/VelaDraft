@@ -95,6 +95,57 @@ def messages_for(session,turn,reference,system_prompt=None):
     return messages
 
 
+def configure_visual_vllm(draft):
+    """Select the native visual worker plugin before importing vLLM."""
+    os.environ.setdefault("VLLM_WORKER_MULTIPROC_METHOD", "spawn")
+    os.environ["VELADRAFT_VLLM_VISUAL"] = "1" if draft is not None else "0"
+    os.environ["VLLM_PLUGINS"] = "vela_visual_kv" if draft is not None else ""
+
+
+def visual_vllm_options(args, max_num_seqs):
+    options = dict(
+        model=str(args.target.resolve()), dtype="bfloat16", tensor_parallel_size=1,
+        max_num_seqs=max_num_seqs, max_model_len=args.max_model_len,
+        gpu_memory_utilization=args.gpu_memory_utilization,
+        enable_prefix_caching=False, enforce_eager=not args.target_graph,
+        async_scheduling=False,
+        attention_config={"backend": "FLASH_ATTN"}, block_size=16,
+        limit_mm_per_prompt={"image": 1, "video": 0}, mm_processor_cache_gb=0,
+        mm_processor_kwargs={"min_pixels": args.min_pixels, "max_pixels": args.max_pixels},
+        generation_config="vllm", disable_log_stats=False,
+        worker_extension_cls="vlm_dflash.serving.vllm_visual_worker.NativeVisualWorkerStats",
+    )
+    if args.draft is not None:
+        options["speculative_config"] = dict(
+            method="dflash", model=str(args.draft.resolve()),
+            num_speculative_tokens=args.speculative_tokens, draft_tensor_parallel_size=1,
+            attention_backend="FLASH_ATTN",
+        )
+    return options
+
+
+def prepare_visual_requests(target, sessions):
+    """Prepare the same single-turn multimodal inputs for both native runners."""
+    import hashlib
+
+    from PIL import Image
+    from transformers import AutoProcessor
+
+    processor = AutoProcessor.from_pretrained(target)
+    inputs = []
+    for session in sessions:
+        contents = Path(session["image"]).read_bytes()
+        if hashlib.sha256(contents).hexdigest() != session["image_sha256"]:
+            raise ValueError(f"Prepared image changed for session {session['id']}")
+        with Image.open(io.BytesIO(contents)) as image:
+            image_input = image.convert("RGB")
+        prompt = processor.apply_chat_template(
+            messages_for(session, 0, {}), tokenize=False, add_generation_prompt=True,
+        )
+        inputs.append({"prompt": prompt, "multi_modal_data": {"image": image_input}})
+    return inputs
+
+
 def request(llm,processor,params,torch,Image,session,turn,reference,plan):
     torch.cuda.synchronize();start=time.perf_counter_ns();wall_start=time.time_ns();image=None
     try:

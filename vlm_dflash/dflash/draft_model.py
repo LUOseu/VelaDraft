@@ -186,7 +186,8 @@ def sample(logits: torch.Tensor, temperature: float = 0.0) -> torch.Tensor:
     if temperature < 1e-5:
         return torch.argmax(logits, dim=-1)
     bsz, seq_len, vocab_size = logits.shape
-    logits = logits.view(-1, vocab_size) / temperature
+    # HF generate() converts next-token logits to float32 before sampling.
+    logits = logits.float().reshape(-1, vocab_size) / temperature
     probs = torch.softmax(logits, dim=-1)
     return torch.multinomial(probs, num_samples=1).view(bsz, seq_len)
 
@@ -2369,7 +2370,7 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
             target_hidden = verified_target_hidden[:, : acceptance_length + 1, :]
             end_timing("commit", commit_start)
             if not use_tree_verifier and stop_token_ids is not None and any(
-                stop_id in output_ids[:, num_input_tokens:] for stop_id in stop_token_ids
+                stop_id in output_ids[:, num_input_tokens : start + 1] for stop_id in stop_token_ids
             ):
                 break
             if visual_observer is not None and not packed_tree and start < loop_end and not tree_stopped:
@@ -2379,11 +2380,8 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
 
         if visual_observer is not None:
             visual_observer.discard()
-        output_ids = output_ids[:, :max_length]
-        if not use_tree_verifier:
-            output_ids = output_ids[:, output_ids[0] != self.mask_token_id]
-        else:
-            output_ids = output_ids[:, :start + 1]
+        # The draft mask ID can also be a real prompt or target-sampled token.
+        output_ids = output_ids[:, : min(max_length, start + 1)]
         if stop_token_ids is not None:
             stop_ids = torch.tensor(stop_token_ids, device=output_ids.device)
             stop_indices = torch.isin(output_ids[0][num_input_tokens:], stop_ids).nonzero(as_tuple=True)[0]
