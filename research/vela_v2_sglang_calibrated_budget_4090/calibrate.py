@@ -3,6 +3,7 @@
 from collections import Counter
 from dataclasses import replace
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -18,6 +19,9 @@ _init = NativeVerifyBudget.__init__
 _install = NativeVerifyBudget.install
 _accept = _VelaWorker._accept_block
 _sampled = Counter()
+_context_bucket = int(os.environ.get("VELA_PROFILE_CONTEXT_BUCKET_TOKENS", "512"))
+if _context_bucket < 1:
+    raise ValueError("The profiler context bucket must be positive.")
 
 
 def init(self, policy):
@@ -38,7 +42,7 @@ def install(self, worker, runner):
         if schedule is None or not batch.forward_mode.is_target_verify():
             return ordinary(batch, *args, **kwargs)
         lengths = [worker._vela_text.requests[req].prefix_len for req in schedule.reqs]
-        bound = (max(lengths) + 511) // 512 * 512
+        bound = (max(lengths) + _context_bucket - 1) // _context_bucket * _context_bucket
         size = len(lengths)
         key = (size, bound)
         if (_sampled[key] < 3 and worker._can_skip_verify_logits(schedule, schedule.sampling_info)
@@ -63,6 +67,7 @@ def install(self, worker, runner):
                 print("VELA_NATIVE_PROFILE " + json.dumps({
                     "batch": size, "context_bound": bound, "drafted_slots": size * (width - 1),
                     "target_rows": size * width, "milliseconds": start.elapsed_time(end),
+                    "context_bucket_tokens": _context_bucket, "max_prefix_tokens": max(lengths),
                 }), flush=True)
         # The official rollout still verifies the full block and supplies the
         # committed query after any diagnostic forwards populated the scratch.

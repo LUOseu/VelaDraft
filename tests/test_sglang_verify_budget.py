@@ -47,10 +47,11 @@ def test_visual_router_reads_last_committed_query_in_packed_coordinates():
 
 
 def test_calibrated_native_widths_require_exact_profile_and_use_current_features(tmp_path):
+    from dataclasses import replace
     from types import SimpleNamespace
 
     from vlm_dflash.utils import sha256_file
-    from vlm_dflash.serving._sglang_verify_budget import NativeCalibratedWidths
+    from vlm_dflash.serving._sglang_verify_budget import NativeCalibratedWidths, NativeVerifyBudget
     from vlm_dflash.serving.calibrated_verification import (
         VerificationObservation, VerifierCostProfile, fit_verification_calibration,
     )
@@ -78,6 +79,18 @@ def test_calibrated_native_widths_require_exact_profile_and_use_current_features
     assert policy.profile_for("test-gpu", [60, 513]) is None
     assert policy.widths_from_features(profile, [(0.8, 3.), (0.1, 0.)]) == (4, 1)
     assert policy.widths_from_features(profile, [(0.1, 0.), (0.8, 3.)]) == (1, 4)
+    dominated = VerifierCostProfile("test-gpu", 2, "prefix-le-512", "dominated", {0: 2., 3: 1.1, 6: 1.})
+    tied = VerifierCostProfile("test-gpu", 2, "prefix-le-512", "tied", {0: 2., 3: 1., 6: 1.})
+    assert policy.full_width_dominates(dominated)
+    assert not policy.full_width_dominates(profile)
+    assert not policy.full_width_dominates(tied)
+    shallow = fit_verification_calibration([VerificationObservation(.5, .5, 1, 0)], calibration_id="shallow")
+    assert not replace(policy, calibration=shallow).full_width_dominates(dominated)
+    budget = NativeVerifyBudget(replace(policy, profiles={("test-gpu", 2, "prefix-le-512"): dominated}))
+    budget.hardware = "test-gpu"
+    assert not budget.begin_proposal([60, 370])
+    assert budget.widths_for_batch(SimpleNamespace(block_size=4), [object(), object()]) == (4, 4)
+    assert budget.stats()["featureless_full_batches"] == 1
     args = SimpleNamespace(model_path=target, speculative_draft_model_path=draft, page_size=16)
     policy.validate_runtime(args, torch.bfloat16, "attention:32:33", "triton")
     with pytest.raises(ValueError, match="visual_route"):
@@ -121,3 +134,15 @@ def test_native_cost_fit_consumes_engine_device_name():
     profile, = policy["profiles"]
     assert profile["hardware"] == "native-gpu"
     assert profile["cost_by_total"] == [[1, .025], [7, .025]]
+    with pytest.raises(ValueError, match="reported rows"):
+        fit(report, "\n".join(rows), context_bucket_tokens=4096)
+
+
+def test_video_answer_extractor_uses_a_leading_choice_not_explanation_capitals():
+    from research.vela_v2_sglang_video_budget_4090.video_qa import extract_leading_choice
+
+    assert extract_leading_choice("A. The car is moving.") == "A"
+    assert extract_leading_choice("Answer: (D) A red object is visible.") == "D"
+    assert extract_leading_choice("B") == "B"
+    assert extract_leading_choice("A person walks across the screen.") == ""
+    assert extract_leading_choice("Because A is likely.") == ""

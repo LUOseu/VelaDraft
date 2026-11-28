@@ -19,7 +19,7 @@ def open_text(path):
     return gzip.open(path, "rt") if path.suffix == ".gz" else path.open()
 
 
-def fit(report, log):
+def fit(report, log, context_bucket_tokens=512):
     if report["status"] != "complete":
         raise ValueError("Calibration engine did not complete its workload.")
     observations = []
@@ -29,7 +29,10 @@ def fit(report, log):
             observations.append(VerificationObservation(**json.loads(line.split("VELA_NATIVE_OBSERVATION ", 1)[1])))
         elif "VELA_NATIVE_PROFILE " in line:
             row = json.loads(line.split("VELA_NATIVE_PROFILE ", 1)[1])
-            if row["target_rows"] != row["batch"] + row["drafted_slots"]:
+            prefix = row.get("max_prefix_tokens", row["context_bound"])
+            if (row["target_rows"] != row["batch"] + row["drafted_slots"]
+                    or row.get("context_bucket_tokens", 512) != context_bucket_tokens
+                    or row["context_bound"] != (prefix + context_bucket_tokens - 1) // context_bucket_tokens * context_bucket_tokens):
                 raise ValueError("A native cost sample did not use its reported rows.")
             costs[row["batch"], row["context_bound"]][row["drafted_slots"]].append(row["milliseconds"] / 1e3)
     if not observations or not costs:
@@ -52,10 +55,10 @@ def fit(report, log):
             profiles.append(profile.to_payload())
     if not profiles:
         raise ValueError("The cost study did not repeatedly observe a compatible verifier shape.")
-    return {
+    result = {
         "format": "sglang-native-width-policy-v1", "block_size": block,
-        "context_bucket_tokens": 512, "calibration": calibration.to_payload(), "profiles": profiles,
-        "calibration_images_sha256": report["session_images"], "profile_log_sha256": digest,
+        "context_bucket_tokens": context_bucket_tokens, "calibration": calibration.to_payload(), "profiles": profiles,
+        "profile_log_sha256": digest,
         "runtime_identity": {
             **{key: report[key] for key in ("target_config_sha256", "draft_config_sha256", "draft_checkpoint_sha256")},
             "dtype": report["configuration"]["dtype"], "page_size": report["configuration"]["page_size"],
@@ -63,6 +66,13 @@ def fit(report, log):
             "visual_route_backend": report["environment"]["VELA_SGLANG_VISUAL_ROUTE_BACKEND"],
         },
     }
+    if "session_images" in report:
+        result["calibration_images_sha256"] = report["session_images"]
+    else:
+        result["calibration_videos_sha256"] = {
+            row["video_id"]: row["video_sha256"] for row in report["video_mme_questions"].values()
+        }
+    return result
 
 
 if __name__ == "__main__":

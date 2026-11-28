@@ -108,6 +108,13 @@ class NativeCalibratedWidths:
         )
         return tuple(width + 1 for width in selection.allocation.widths)
 
+    def full_width_dominates(self, profile):
+        width = self.block_size - 1
+        full = profile.batch_size * width
+        costs = profile.cost_by_total
+        return (len(self.calibration.pooled.at_risk) >= width and full in costs
+                and all(costs[full] < seconds for slots, seconds in costs.items() if slots < full))
+
 
 def verification_policy(widths, policy_path):
     if policy_path is None:
@@ -179,7 +186,7 @@ class NativeVerifyBudget:
         self.policy = policy
         self.capture_features = isinstance(policy, NativeCalibratedWidths)
         self.hardware = None
-        self.calibrated_batches = self.unprofiled_batches = 0
+        self.calibrated_batches = self.unprofiled_batches = self.featureless_full_batches = 0
         self.profile_histogram = Counter()
         self.clear()
         self.compacted_batches = self.mixed_batches = self.fallback_batches = 0
@@ -190,6 +197,7 @@ class NativeVerifyBudget:
         self.layout = self.logits = None
         self.last_widths = None
         self.profile = None
+        self.direct_full_width = False
         self.active_features = False
         self.first_slot_margins = None
 
@@ -209,7 +217,10 @@ class NativeVerifyBudget:
             return False
         if isinstance(self.policy, NativeCalibratedWidths):
             self.profile = self.policy.profile_for(self.hardware, lengths)
-            self.active_features = self.profile is not None
+            # A strictly cheaper full profile wins for any nonnegative prefix
+            # survival. Leave ties to the allocator and its shorter-width rule.
+            self.direct_full_width = self.profile is not None and self.policy.full_width_dominates(self.profile)
+            self.active_features = self.profile is not None and not self.direct_full_width
         else:
             self.active_features = True
         return self.active_features
@@ -224,6 +235,11 @@ class NativeVerifyBudget:
         if isinstance(self.policy, VerificationWidths):
             visual = [len(worker._vela_text.requests[req].visual_positions) for req in requests]
             return self.policy.widths(visual, block)
+        if self.direct_full_width:
+            self.calibrated_batches += 1
+            self.featureless_full_batches += 1
+            self.profile_histogram[self.profile.measurement_id] += 1
+            return (block,) * len(requests)
         features = self.features(worker._vela_router) if self.profile is not None else None
         if features is not None:
             try:
@@ -244,6 +260,7 @@ class NativeVerifyBudget:
             "rectangular_rows": self.rectangular_rows,
             "draft_width_histogram": dict(self.width_histogram),
             "calibrated_batches": self.calibrated_batches, "unprofiled_batches": self.unprofiled_batches,
+            "featureless_full_batches": self.featureless_full_batches,
             "profile_histogram": dict(self.profile_histogram),
         }
 
