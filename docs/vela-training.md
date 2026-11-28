@@ -69,6 +69,8 @@ For offline features, compare `train.offline_feature_mmap=true` and DataLoader w
 
 `train.offline_anchor_counts=true` derives the compact anchor shape from the CPU loss mask in offline fixed-anchor DFlash controlled CE without regrouping. The sampler draws on the training device. `train.check_loss_at_update=true` checks all accumulated microbatch losses before AdamW when accumulation is greater than one. Both switches default to false. [4090 training comparisons](../research/vela_v2_scale_4090/REPORT.md)
 
+`train.compile_draft_layers=true` opt-in compiles DFlash decoder layers with dynamic shapes on CUDA FlexAttention. Attention counters run outside the compiled graphs. Measure cold start, steady updates and available memory on the target workload. The exact-resume plan records this switch because compiled BF16 arithmetic can change per-step predictions and gradients. [Layer compilation comparison](../research/vela_v2_scale_4090/REPORT.md#草稿器层编译)
+
 `drafter.vela_grouped_forward=true` packs Q heads with a shared target K/V head into the forward tile when using `drafter.attention_backend=vela_attn`. Exact attention can also use `drafter.vela_backward=kv_owner`. Compare these with the kernel sweep and the complete optimizer window. [Training benchmark](../scripts/benchmark_v2_training.py) · [Attention benchmark](../scripts/benchmark_tri_attention.py)
 
 ## Visual context parallel training

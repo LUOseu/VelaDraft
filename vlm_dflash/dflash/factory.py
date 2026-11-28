@@ -8,6 +8,8 @@ carried by explicit ``spatial_rope_*`` DFlash settings instead).
 
 from __future__ import annotations
 
+from types import MethodType
+
 import torch
 from torch import nn
 
@@ -185,6 +187,24 @@ def build_trainer_module(
         visual_sink_tokens=drafter.get("visual_sink_tokens"),
         **(module_kwargs or {}),
     )
+    train = cfg.get("train") or {}
+    if train.get("compile_draft_layers"):
+        from ..runtime import device_type
+        from .chunked_attention import AttentionRuntimeStats
+
+        if (
+            device_type(train.get("device", "cuda:0")) != "cuda"
+            or type(module) is not DFlashTrainerModule
+            or module.attention_backend != "flex_attention"
+        ):
+            raise ValueError("train.compile_draft_layers requires DFlash with CUDA FlexAttention.")
+        # Share a single callable across layers so Dynamo need not guard on
+        # either the counters or a distinct Python wrapper for each layer.
+        record_eager = torch.compiler.disable(AttentionRuntimeStats.record)
+        for layer in draft.layers:
+            stats = layer.self_attn.attention_runtime_stats
+            stats.record = MethodType(record_eager, stats)
+            layer.compile(dynamic=True)
     return module
 
 

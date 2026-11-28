@@ -223,6 +223,45 @@ def test_default_forward_preserves_existing_anchor_overrides(monkeypatch):
     assert len(out["history"]) == 1
 
 
+def test_cuda_layer_compile_keeps_checkpoint_names_and_statistics(monkeypatch):
+    from vlm_dflash.dflash.chunked_attention import AttentionRuntimeStats
+    from vlm_dflash.dflash.factory import build_trainer_module
+    from vlm_dflash.training_plan import training_plan_digest
+
+    tiny = _tiny_module()
+    calls, disabled = [], []
+    monkeypatch.setattr(torch.nn.Module, "compile", lambda layer, **kwargs: calls.append((layer, kwargs)))
+
+    def outside_graph(fn):
+        disabled.append(fn)
+
+        def wrapped(*args, **kwargs):
+            return fn(*args, **kwargs)
+
+        return wrapped
+
+    monkeypatch.setattr(torch.compiler, "disable", outside_graph)
+    cfg = {"drafter": {"mask_token_id": 255, "block_size": 8}, "train": {"device": "cuda:0"}}
+    config = tiny.draft_model.config
+    config._attn_implementation = "flex_attention"
+    eager = build_trainer_module(config, _CONTRACT, cfg, tiny.embed_tokens.weight)
+    assert not calls and not disabled
+    baseline_plan = training_plan_digest(cfg, "dflash")
+    cfg["train"]["compile_draft_layers"] = True
+    compiled = build_trainer_module(config, _CONTRACT, cfg, tiny.embed_tokens.weight)
+    assert calls == [(layer, {"dynamic": True}) for layer in compiled.draft_model.layers]
+    assert disabled == [AttentionRuntimeStats.record]
+    wrappers = set()
+    for layer in compiled.draft_model.layers:
+        stats = layer.self_attn.attention_runtime_stats
+        wrappers.add(stats.record.__func__)
+        stats.record({"effective_backend": "flex_attention"})
+        assert stats.snapshot()["completed_attention_calls"] == 1
+    assert len(wrappers) == 1
+    assert list(compiled.draft_model.state_dict()) == list(eager.draft_model.state_dict())
+    assert training_plan_digest(cfg, "dflash") != baseline_plan
+
+
 def test_feature_replay_reproduces_the_recorded_updates(tmp_path):
     states = {}
     _run(_cfg(), sink=lambda state: states.setdefault(state["step"], state))
