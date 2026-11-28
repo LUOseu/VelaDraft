@@ -35,6 +35,23 @@ def test_parser_builds_matching_load_plans_and_rejects_missing_draft(tmp_path):
         bench.parse_args(required + ["--seed", "-1"])
 
 
+def test_draft_proposal_graph_is_independent_of_native_target_graph(tmp_path):
+    required = required_args(tmp_path)
+    target, draft = tmp_path / "target", tmp_path / "draft"
+    target.mkdir()
+    draft.mkdir()
+    (draft / "config.json").write_text(json.dumps({"block_size": 8, "vela_serve": {"visual_target_layer_ids": [1]}}))
+    flags = ["--proposal-graph-batches", "1", "2", "--proposal-graph-text", "32", "--proposal-graph-visual", "1024"]
+    with pytest.raises(SystemExit):
+        bench.parse_args(required + flags)
+    args = bench.parse_args(required + ["--arm", "borrowed", "--draft", str(draft), *flags])
+    options, env = bench.engine_configuration(args)
+    assert options["disable_decode_cuda_graph"]
+    assert env["VELA_SGLANG_PROPOSAL_GRAPH_BATCHES"] == "1,2"
+    assert env["VELA_SGLANG_PROPOSAL_GRAPH_TEXT"] == "32"
+    assert env["VELA_SGLANG_PROPOSAL_GRAPH_VISUAL"] == "1024"
+
+
 def test_native_video_config_preserves_geometry_and_one_media_input(tmp_path):
     target = tmp_path / "target"
     target.mkdir()

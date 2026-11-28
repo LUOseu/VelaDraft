@@ -326,6 +326,95 @@ def test_native_worker_handoff_uses_proposal_and_stock_verify_result(native_work
     assert bridge._runtime_state(internal_state, scheduler, None).internal_state == {"native_value": 42}
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires NVIDIA CUDA Graph")
+def test_native_proposal_graph_rebinds_rows_and_growing_text(native_worker, monkeypatch):
+    worker = native_worker
+    monkeypatch.setenv("VELA_SGLANG_PROPOSAL_GRAPH_BATCHES", "2")
+    monkeypatch.setenv("VELA_SGLANG_PROPOSAL_GRAPH_TEXT", "6")
+    monkeypatch.setenv("VELA_SGLANG_PROPOSAL_GRAPH_VISUAL", "4")
+    device, dtype = "cuda", torch.float32
+
+    class DraftWithInPlaceResidual(_Draft):
+        def __call__(self, input_ids, positions, forward_batch, input_embeds):
+            result = super().__call__(input_ids, positions, forward_batch, input_embeds)
+            input_embeds.add_(10)
+            result.hidden_states = result.hidden_states + positions[:, None] * 0.02
+            return result
+
+    worker.draft_model = DraftWithInPlaceResidual()
+    worker.model_runner = _target_runner(device=device, dtype=dtype)
+    worker._vela_configure((0,))
+    worker.alloc_memory_pool(req_to_token_pool=worker.model_runner.req_to_token_pool)
+    cache = worker._vela_text
+    vision, text = _vision_request(3), _Request(1, 2)
+
+    def hidden(rows):
+        return _hidden(rows, device=device, dtype=dtype)
+
+    cache.prefill(
+        _batch([vision, text], [6, 2], prefixes=[0, 0], device=device),
+        hidden([0, 98, 99, 3, 4, 5, 10, 11]), 8,
+    )
+
+    def compare(requests, lengths):
+        batch = _batch(requests, lengths, device=device)
+        rows = len(requests) * 3
+        inputs = NS(
+            positions=torch.tensor(lengths, device=device)[:, None] + torch.arange(3, device=device),
+            input_ids=torch.zeros(rows, device=device, dtype=torch.long),
+            input_embeds=hidden([0.2, 0.3, 0.4, 0.6, 0.7, 0.8][:rows]).contiguous(),
+        )
+        round_ = cache.proposal(worker.model_runner, batch, (0,), 3)
+        worker._vela_round = round_
+        expected = worker.draft_model(
+            inputs.input_ids, (inputs.positions + round_.rope_deltas).flatten(), inputs, inputs.input_embeds.clone(),
+        ).hidden_states.clone()
+        worker._vela_batch = batch
+        actual = worker._vela_forward(inputs).logits_output.hidden_states
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+        return actual.clone()
+
+    before = compare([vision, text], [6, 2])
+    cache.commit([vision, text], hidden([6, 7, 91, 12, 92, 93]), torch.tensor([2, 1], device=device), 3)
+    table = worker.model_runner.req_to_token_pool.req_to_token
+    table[3, 1:3] = torch.tensor([18, 19], device=device)
+    after = compare([text, vision], [3, 8])
+    assert not torch.equal(before, after)
+    stats = worker.vela_runtime_stats["proposal_graph"]
+    assert (stats["captures"], stats["replays"], stats["eager_fallbacks"]) == (1, 2, 0)
+
+    worker.model_runner = _target_runner(device=device, dtype=dtype)
+    compare([text, vision], [3, 8])
+    assert worker.vela_runtime_stats["proposal_graph"]["captures"] == 2
+    cache.commit([vision, text], hidden([8, 91, 92, 13, 93, 94]), torch.tensor([1, 1], device=device), 3)
+    compare([vision, text], [9, 4])
+    stats = worker.vela_runtime_stats["proposal_graph"]
+    assert (stats["replays"], stats["eager_fallbacks"]) == (3, 1)
+    cache.release_finished(vision.rid)
+    reused_row = _Request(3, 2)
+    cache.prefill(_batch([reused_row], [2], prefixes=[0], device=device), hidden([31, 32]), 2)
+    compare([reused_row, text], [2, 4])
+    compare([text], [4])
+    stats = worker.vela_runtime_stats["proposal_graph"]
+    assert (stats["captures"], stats["replays"], stats["eager_fallbacks"]) == (2, 4, 2)
+    worker.clear_cache_pool()
+    stats = worker.vela_runtime_stats["proposal_graph"]
+    assert stats["resident_batches"] == [] and stats["staging_bytes"] == 0
+
+
+def test_proposal_graph_policy_requires_positive_unique_batch_sizes():
+    from vlm_dflash.serving._sglang_proposal_graph import ProposalGraphConfig
+
+    assert ProposalGraphConfig.from_environment({}) is None
+    args = {"VELA_SGLANG_PROPOSAL_GRAPH_BATCHES": "2,1", "VELA_SGLANG_PROPOSAL_GRAPH_TEXT": "32"}
+    graph = ProposalGraphConfig.from_environment(args)
+    assert graph.batch_sizes == (1, 2) and graph.text_capacity == 32
+    with pytest.raises(ValueError, match="VELA_SGLANG_PROPOSAL_GRAPH_BATCHES"):
+        ProposalGraphConfig.from_environment({**args, "VELA_SGLANG_PROPOSAL_GRAPH_BATCHES": "2,2"})
+    with pytest.raises(ValueError, match="VELA_SGLANG_PROPOSAL_GRAPH_TEXT"):
+        ProposalGraphConfig.from_environment({**args, "VELA_SGLANG_PROPOSAL_GRAPH_TEXT": "-1"})
+
+
 def test_native_request_pool_release_drops_text_before_another_forward(native_worker):
     worker = native_worker
     pool = worker.model_runner.req_to_token_pool

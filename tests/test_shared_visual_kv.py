@@ -121,6 +121,42 @@ def test_cuda_graph_reuses_target_pages_and_accepts_new_visual_lists(dtype):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires NVIDIA CUDA and Triton")
+def test_cuda_graph_replay_preserves_the_effective_visual_and_local_widths():
+    pytest.importorskip("triton")
+    from vlm_dflash.serving.shared_visual_kv import shared_visual_kv_attention
+
+    _, q, _, _, _, _ = case("cuda", torch.bfloat16)
+    rng = torch.Generator(device=q.device).manual_seed(729)
+    store = torch.randn((32, 2, 4, 2, 32), device=q.device, dtype=q.dtype, generator=rng)
+    lk, lv = (torch.randn((3, 3, 75, 32), device=q.device, dtype=q.dtype, generator=rng) for _ in range(2))
+    slots = torch.arange(75, device=q.device).repeat(3, 1)
+    slots[1, 14:] = -1
+    vis = torch.ones((3, 3, 75), dtype=torch.bool, device=q.device)
+    vis[1, 1] = False
+    pk, pv = store[:, 0], store[:, 1]
+    widths = torch.tensor([65, 67], device=q.device, dtype=torch.int32)
+
+    def run():
+        return shared_visual_kv_attention(
+            q, pk, pv, slots, lk, lv, local_visibility=vis, active_widths=widths,
+        )
+
+    run()
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        output = run()
+    for visual, local in ((65, 67), (17, 31), (0, 1)):
+        widths.copy_(torch.tensor([visual, local], device=q.device))
+        slots[:, visual:] = 999  # Capacity outside the active width is irrelevant.
+        graph.replay()
+        expected = shared_visual_kv_attention(
+            q, pk, pv, slots[:, :visual], lk[:, :, :local], lv[:, :, :local],
+            local_visibility=vis[:, :, :local],
+        )
+        torch.testing.assert_close(output, expected, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires NVIDIA CUDA and Triton")
 def test_cuda_decode_multi_tile_gqa_without_tensor_page_gather():
     pytest.importorskip("triton")
     from torch.utils._python_dispatch import TorchDispatchMode

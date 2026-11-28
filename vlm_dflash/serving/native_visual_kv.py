@@ -32,6 +32,7 @@ class NativeVisualRound:
     pages: tuple[tuple[torch.Tensor, torch.Tensor], ...]
     slots: torch.Tensor
     local_visibility: torch.Tensor | None = None
+    active_widths: torch.Tensor | None = None
     materialize_reference: ClassVar[bool] = False
 
     def attend(
@@ -57,6 +58,7 @@ class NativeVisualRound:
             local_value,
             local_visibility=self.local_visibility if local_visibility is None else local_visibility,
             scale=scale,
+            active_widths=self.active_widths,
         )
 
 

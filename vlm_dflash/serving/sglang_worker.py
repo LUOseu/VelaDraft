@@ -11,6 +11,7 @@ from weakref import WeakKeyDictionary, WeakMethod, WeakSet, ref
 
 import torch
 
+from ._sglang_proposal_graph import ProposalGraph, ProposalGraphConfig, attend_packed_local, page_storage_signature
 from .native_visual_kv import NativeVisualRound, borrow_sglang_visual_round
 
 SGLANG_PIN = "0.5.23"
@@ -89,9 +90,6 @@ class _ProposalRound:
     def attend(self, layer_index, q, k, v, attention):
         batch_size = len(self.requests)
         block_size = self.block_size
-        query = q.reshape(
-            batch_size, block_size, attention.num_heads, attention.head_dim
-        )
         local = k.new_zeros(
             (
                 batch_size,
@@ -114,14 +112,7 @@ class _ProposalRound:
                     dim=1,
                     out=local[row, :, : request.text_tokens],
                 )
-        attended = self.borrowed.attend(
-            layer_index,
-            query.transpose(1, 2),
-            local[:, 0].transpose(1, 2),
-            local[:, 1].transpose(1, 2),
-            attention.scaling,
-        )
-        return attended.transpose(1, 2).reshape_as(q)
+        return attend_packed_local(self.borrowed, layer_index, q, local, attention)
 
 
 class _AcceptedTextKV:
@@ -530,6 +521,12 @@ class _VelaWorker:
         self._vela_peak_visual = None
         self._vela_peak_text = 0
         self._vela_target_alias = None
+        self._vela_graph_config = ProposalGraphConfig.from_environment(os.environ)
+        self._vela_graphs = {}
+        self._vela_graph_pages = None
+        self._vela_graph_captures = 0
+        self._vela_graph_replays = {}
+        self._vela_graph_eager = 0
         self.draft_model_runner.forward = self._vela_forward
         for idx, layer in enumerate(self.draft_model.layers):
             layer.self_attn.attn.forward = partial(
@@ -576,7 +573,8 @@ class _VelaWorker:
         self._use_fused_kv_materialize = False
 
     def init_cuda_graphs(self):
-        # The request-sized text chunks stay eager. The target captures normally.
+        # The target captures normally. Borrowed proposals bind their finalized
+        # target pool on the first eligible live batch.
         pass
 
     @property
@@ -585,6 +583,8 @@ class _VelaWorker:
 
     def clear_cache_pool(self):
         self._vela_text.requests.clear()
+        self._vela_graphs.clear()
+        self._vela_graph_pages = None
 
     def note_request_finished(self, *, rid, natural_stop):
         self._vela_text.release_finished(rid)
@@ -610,6 +610,14 @@ class _VelaWorker:
             "peak_proposal_text_tokens": self._vela_peak_text,
             "borrowed_pages_alias_target_storage": self._vela_target_alias,
             "stock_draft_kv_pool_allocated": self.draft_model_runner.token_to_kv_pool is not None,
+            "proposal_graph": {
+                "captures": self._vela_graph_captures,
+                "replays": sum(self._vela_graph_replays.values()),
+                "replays_by_batch": dict(self._vela_graph_replays),
+                "eager_fallbacks": self._vela_graph_eager,
+                "resident_batches": sorted(self._vela_graphs),
+                "staging_bytes": sum(entry.staging_bytes for entry in self._vela_graphs.values()),
+            },
         }
 
     def forward_batch_generation(
@@ -659,16 +667,10 @@ class _VelaWorker:
         round_ = self._vela_text.proposal(
             self.model_runner, batch, self._vela_layers, block_size
         )
-        self._vela_round = round_
         positions = (
             forward_batch.positions.reshape(-1, block_size) + round_.rope_deltas
         ).flatten()
-        logits_output = self.draft_model(
-            input_ids=forward_batch.input_ids,
-            positions=positions,
-            forward_batch=forward_batch,
-            input_embeds=forward_batch.input_embeds,
-        )
+        logits_output = self._vela_propose(round_, forward_batch, positions)
         text_count = sum(request.text_tokens for request in round_.requests)
         self._vela_proposals += 1
         self._vela_max_batch = max(self._vela_max_batch, len(round_.requests))
@@ -695,6 +697,35 @@ class _VelaWorker:
                     self.vela_cache_usage,
                 )
         return _runner_output(logits_output)
+
+    def _vela_propose(self, proposal, forward_batch, positions):
+        config = self._vela_graph_config
+        if config is not None:
+            storage = page_storage_signature(proposal.borrowed.pages)
+            if storage != self._vela_graph_pages:
+                self._vela_graphs.clear()
+                self._vela_graph_pages = storage
+            if config.fits(proposal):
+                embeds = forward_batch.input_embeds
+                batch_size = len(proposal.requests)
+                entry = self._vela_graphs.get(batch_size)
+                new_capture = entry is None
+                if new_capture:
+                    entry = ProposalGraph(config, proposal, embeds, positions, self.draft_model)
+                entry.stage(proposal, embeds, positions)
+                self._vela_round = entry
+                output = entry.run(self.draft_model)
+                if new_capture:
+                    self._vela_graphs[batch_size] = entry
+                    self._vela_graph_captures += 1
+                self._vela_graph_replays[batch_size] = self._vela_graph_replays.get(batch_size, 0) + 1
+                return output
+            self._vela_graph_eager += 1
+        self._vela_round = proposal
+        return self.draft_model(
+            input_ids=forward_batch.input_ids, positions=positions, forward_batch=forward_batch,
+            input_embeds=forward_batch.input_embeds,
+        )
 
     def _vela_attention(self, layer_index, attention, q, k, v, forward_batch):
         return self._vela_round.attend(layer_index, q, k, v, attention)

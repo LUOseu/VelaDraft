@@ -26,6 +26,7 @@ from vlm_dflash.eval.native_video import (
     audit_video_tokenization, expected_video_geometry, grade_video_case, prepare_video_requests,
 )
 from vlm_dflash.eval.video_mme import load_video_mme
+from vlm_dflash.serving._sglang_proposal_graph import BATCHES_ENV, DEFAULT_CAPACITY, TEXT_ENV, VISUAL_ENV
 
 FORMAT = "veladraft-native-visual-sglang-load-v1"
 VIDEO_FORMAT = "veladraft-native-video-sglang-load-v1"
@@ -123,8 +124,12 @@ def engine_configuration(args):
             raise ValueError(f"Use the benchmark flags for controlled options: {', '.join(conflicts)}")
         options.update(overrides)
     capture = os.environ.get(CAPTURE_ENV, "1") if args.arm == "projected" else None
+    graph_batches = getattr(args, "proposal_graph_batches", None)
     return options, {
         "SGLANG_PLUGINS": "velaserve", LAYER_ENV: layers, CAPTURE_ENV: capture, "SGLANG_SIMULATE_ACC_LEN": "-1",
+        BATCHES_ENV: ",".join(map(str, graph_batches)) if graph_batches else None,
+        TEXT_ENV: str(args.proposal_graph_text or DEFAULT_CAPACITY) if graph_batches else None,
+        VISUAL_ENV: str(args.proposal_graph_visual or DEFAULT_CAPACITY) if graph_batches else None,
     }
 
 
@@ -452,6 +457,12 @@ def run(args):
     if args.arm == "borrowed" or environment[CAPTURE_ENV] == "1":
         worker = Path(__file__).resolve().parents[1] / "vlm_dflash/serving/sglang_worker.py"
         report["plugin_source_sha256"] = digest(worker)
+        if args.arm == "borrowed":
+            report["borrowed_runtime_sources_sha256"] = {
+                name: digest(worker.with_name(name)) for name in (
+                    "_sglang_proposal_graph.py", "native_visual_kv.py", "shared_visual_kv.py", "_shared_visual_kv_triton.py",
+                )
+            }
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("x") as output:
         json.dump(report, output, indent=2, allow_nan=False)
@@ -517,6 +528,10 @@ def parse_args(argv=None):
     parser.add_argument("--max-pixels", type=int, default=501760)
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.6, help="SGLang static memory fraction.")
     parser.add_argument("--target-graph", action="store_true", help="Allow native CUDA graphs. Defaults to eager.")
+    parser.add_argument("--proposal-graph-batches", type=int, nargs="+",
+                        help="Exact borrowed draft batch sizes to capture, independent of target graphs.")
+    parser.add_argument("--proposal-graph-text", type=int, help=f"Text token capacity per row. Default {DEFAULT_CAPACITY}.")
+    parser.add_argument("--proposal-graph-visual", type=int, help=f"Visual slot capacity per row. Default {DEFAULT_CAPACITY}.")
     args = parser.parse_args(argv)
     if args.source is not None:
         if args.images_dir is None or args.videos_dir is not None or args.video_id is not None:
@@ -541,6 +556,16 @@ def parse_args(argv=None):
         parser.error("AR uses no draft. Projected and borrowed arms require --draft.")
     if args.visual_target_layers and args.arm != "borrowed":
         parser.error("--visual-target-layers requires the borrowed arm")
+    capacities = (args.proposal_graph_text, args.proposal_graph_visual)
+    if any(value is not None and value < 1 for value in capacities):
+        parser.error("Proposal graph token capacities must be positive")
+    if not args.proposal_graph_batches and any(value is not None for value in capacities):
+        parser.error("Proposal graph token capacities require --proposal-graph-batches")
+    if args.proposal_graph_batches and (
+        args.arm != "borrowed" or len(set(args.proposal_graph_batches)) != len(args.proposal_graph_batches)
+        or any(value < 1 or value > args.max_num_seqs for value in args.proposal_graph_batches)
+    ):
+        parser.error("Proposal graphs require the borrowed arm and unique batch sizes within --max-num-seqs")
     if min(args.limit if args.limit is not None else 1, args.requests, args.repeats, args.new_tokens,
            args.max_model_len, args.max_num_seqs,
            args.min_pixels) < 1 or not 0 < args.gpu_memory_utilization <= 1:

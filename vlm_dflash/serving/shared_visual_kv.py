@@ -48,7 +48,7 @@ def _reference(q, key_pages, value_pages, slots, local_k, local_v, visibility, s
 
 
 def shared_visual_kv_attention(query, key_pages, value_pages, visual_slot_ids, local_key, local_value, *,
-                               local_visibility=None, scale=None, out=None):
+                               local_visibility=None, scale=None, out=None, active_widths=None):
     """Inference primitive returning [B,Hq,Q,D].
 
     ``key_pages`` and ``value_pages`` are the target's live [pages,page_size,Hv,D]
@@ -67,6 +67,8 @@ def shared_visual_kv_attention(query, key_pages, value_pages, visual_slot_ids, l
     the fixed-shape metadata on the device and zeros a malformed request. Warm up
     before capture, retain all input storage, and update slot/mask buffers in place.
     Optional contiguous ``out`` uses caller-owned memory and must not alias inputs.
+    CUDA ``active_widths`` supplies the shared [visual, local] lengths in a
+    device tensor when those axes have fixed storage capacity.
     """
     q, pk, pv, slots, lk, lv = query, key_pages, value_pages, visual_slot_ids, local_key, local_value
     if q.ndim != 4 or pk.ndim != 4 or lk.ndim != 4 or pk.shape != pv.shape or lk.shape != lv.shape:
@@ -83,6 +85,11 @@ def shared_visual_kv_attention(query, key_pages, value_pages, visual_slot_ids, l
                                          or local_visibility.shape != (batch, nq, nlocal)):
         raise ValueError("local_visibility must be Boolean [B,Q,L]")
     inputs = (q, pk, pv, lk, lv, slots) + ((local_visibility,) if local_visibility is not None else ())
+    if active_widths is not None:
+        if (not q.is_cuda or active_widths.shape != (2,) or active_widths.dtype != torch.int32
+                or not active_widths.is_contiguous()):
+            raise ValueError("active_widths must be a contiguous CUDA int32 [2] tensor")
+        inputs += (active_widths,)
     if any(t.device != q.device for t in inputs) or any(t.dtype != q.dtype for t in (pk, pv, lk, lv)):
         raise ValueError("query and KV must share dtype; all inputs must share device")
     if q.device.type not in ("cpu", "cuda") or not q.is_floating_point():
@@ -103,19 +110,25 @@ def shared_visual_kv_attention(query, key_pages, value_pages, visual_slot_ids, l
             raise ValueError("out must be contiguous, non-gradient storage with query's shape, dtype and device")
         if out.numel() and any(t.numel() and out.untyped_storage().data_ptr() == t.untyped_storage().data_ptr() for t in inputs):
             raise ValueError("out must not alias the target pages, local KV, queries or metadata")
-    valid = _valid_requests(slots, pages * page_size)
+    if active_widths is None:
+        valid = _valid_requests(slots, pages * page_size)
+    else:
+        visual_width, local_width = active_widths.unbind()
+        valid = _valid_requests(slots.masked_fill(torch.arange(slots.size(1), device=q.device) >= visual_width, -1),
+                                pages * page_size)
+        valid &= (visual_width >= 0) & (visual_width <= slots.size(1)) & (local_width >= 0) & (local_width <= nlocal)
     capturing = False
     if q.is_cuda:
         with torch.cuda.device(q.device):
             capturing = torch.cuda.is_current_stream_capturing()
     if not capturing and not bool(valid.all()):
-        raise ValueError("visual slot IDs must be unique, in range or -1 padding")
+        raise ValueError("visual slot IDs must be unique, in range or -1 padding and active widths must fit capacity")
     if not out.numel():
         return out
     if q.is_cuda:
         from ._shared_visual_kv_triton import paged_forward
 
-        paged_forward(q, pk, pv, slots, lk, lv, local_visibility, valid, float(scale), out)
+        paged_forward(q, pk, pv, slots, lk, lv, local_visibility, valid, float(scale), out, active_widths)
     else:
         out.copy_(_reference(q, pk, pv, slots, lk, lv, local_visibility, float(scale)))
     return out
