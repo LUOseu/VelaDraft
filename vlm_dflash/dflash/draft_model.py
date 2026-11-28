@@ -54,6 +54,7 @@ from transformers.models.qwen3.modeling_qwen3 import (
 
 from ..rope_layout import mrope_section_error, partial_rotary_dim
 from .. import runtime
+from ..adapters.qwen3_vl import qwen3_vl_visual_token_mask
 from ..serving.proposal_tree import ProposalTree, ProposalTreeConfig, build_proposal_tree
 from .chunked_attention import AttentionRuntimeStats, npu_fusion_chunked_attention, sdpa_chunked_attention
 from .mask import DFlashMaskSpec, VisualShardSpec
@@ -1515,18 +1516,18 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
             capture_verification_margins: Add the offered top-two margins to
                 each acceptance event for verifier calibration.
             borrowed_visual_layers: Optional source layer per draft layer for
-                Qwen3-VL target image KV in inference mode. The draft cache
+                Qwen3-VL target image and video KV in inference mode. The draft cache
                 keeps only text.
-            borrowed_visual_positions: Optional fixed logical image positions in
+            borrowed_visual_positions: Optional fixed logical visual positions in
                 the prompt. With visual round observation the default is its
-                live route. Otherwise borrowing defaults to all image positions.
+                live route. Otherwise borrowing uses all visual positions.
             proposal_tree: Opt-in greedy Qwen3-VL verifier with a bounded tree of
                 DFlash or DFlash2 candidates. The target scores the tree in one
                 packed call, or traverses it token by token in sequential mode.
             visual_round_config: Observe the latest committed query from each
                 greedy Qwen3-VL verifier round. The first round uses
                 the final prompt query. Stats include the absolute query position,
-                visual mass and the suggested logical image route for each round.
+                visual mass and the suggested logical visual route for each round.
             visual_verification_policy: Width policy receiving draft top-two
                 margins, eligible width and the prior committed query's visual
                 attention mass. Requires visual_round_config.
@@ -1593,11 +1594,11 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
                 raise ValueError("borrowed visual KV requires plain Qwen3-VL DFlash with a bidirectional block")
             if torch.is_grad_enabled():
                 raise ValueError("borrowed visual KV generation requires torch.inference_mode() or torch.no_grad()")
-            image_rows = input_ids[0].eq(int(target.config.image_token_id))
-            prompt_text_rows = (~image_rows).nonzero(as_tuple=True)[0]
+            visual_rows = qwen3_vl_visual_token_mask(input_ids[0], target.config)
+            prompt_text_rows = (~visual_rows).nonzero(as_tuple=True)[0]
             visual_row_count = input_ids.size(1) - prompt_text_rows.numel()
             if not use_live_visual_route:
-                visual_slots = _visual_slots(image_rows, input_ids.size(1), borrowed_visual_positions)
+                visual_slots = _visual_slots(visual_rows, input_ids.size(1), borrowed_visual_positions)
         choose_width = verification_policy is not None or visual_verification_policy is not None
         measure_margins = choose_width or capture_verification_margins
         if measure_margins and (
@@ -1667,9 +1668,9 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
             ):
                 raise ValueError("Visual round observation requires one prompt and a matching 2-D key mask.")
             if not borrow_visual:
-                image_rows = input_ids[0].eq(int(target.config.image_token_id))
+                visual_rows = qwen3_vl_visual_token_mask(input_ids[0], target.config)
             visual_observer = VisualRoundObserver(
-                target, visual_round_config, image_rows, prompt_mask[0] if prompt_mask is not None else None,
+                target, visual_round_config, visual_rows, prompt_mask[0] if prompt_mask is not None else None,
             )
         draft_tokens = 0
         accepted_tokens = 0

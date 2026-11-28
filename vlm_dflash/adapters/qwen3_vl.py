@@ -9,7 +9,14 @@ are resolved from the target config at runtime (Qwen3-VL defaults to
 
 from __future__ import annotations
 
+import torch
+
 from .base import AdapterInfo, VLMAdapter, observe_hf_text_attention
+
+
+def qwen3_vl_visual_token_mask(input_ids: torch.Tensor, config) -> torch.Tensor:
+    """Find native image and video placeholders on the original token axis."""
+    return input_ids.eq(config.image_token_id) | input_ids.eq(config.video_token_id)
 
 
 class Qwen3VLAdapter(VLMAdapter):
@@ -18,6 +25,7 @@ class Qwen3VLAdapter(VLMAdapter):
         family="qwen-vl",
         model_types=("qwen3_vl",),
         model_class="Qwen3VLForConditionalGeneration",
+        forward_input_keys=(*AdapterInfo.forward_input_keys, "pixel_values_videos", "video_grid_thw"),
         notes=(
             "Same staged-capture interface as Qwen2.5-VL (compute_3d_position_ids + "
             "mm_token_type_ids). Verify the resolved mask token id and mrope sections "

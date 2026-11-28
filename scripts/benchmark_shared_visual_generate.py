@@ -86,7 +86,7 @@ def heldout_panel(dataset_run: Path, limit: int):
 
 @torch.inference_mode()
 def measure_rollout(model, draft, adapter, prompt, *, max_new_tokens, stop_ids, visual_tokens,
-                    borrowed_layers=None, borrowed_positions=None):
+                    borrowed_layers=None, borrowed_positions=None, visual_round_config=None):
     inputs = prompt["inputs"]
     input_ids = inputs["input_ids"]
     device = input_ids.device
@@ -96,6 +96,8 @@ def measure_rollout(model, draft, adapter, prompt, *, max_new_tokens, stop_ids, 
         extra["borrowed_visual_layers"] = borrowed_layers
         if borrowed_positions is not None:
             extra["borrowed_visual_positions"] = borrowed_positions
+    if visual_round_config is not None:
+        extra["visual_round_config"] = visual_round_config
     cache_rows = []
 
     def observe_cache(_module, _args, kwargs, _out):

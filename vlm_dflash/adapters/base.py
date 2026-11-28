@@ -420,6 +420,7 @@ class VLMAdapter:
         mm_token_type_ids: torch.Tensor | None = None,
         inputs_embeds: torch.Tensor | None = None,
         past_key_values=None,
+        video_grid_thw: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Call the target's MRoPE position builder and normalize the batch-1 output.
 
@@ -430,7 +431,7 @@ class VLMAdapter:
             model,
             input_ids=input_ids,
             image_grid_thw=image_grid_thw,
-            video_grid_thw=None,
+            video_grid_thw=video_grid_thw,
             inputs_embeds=inputs_embeds,
             attention_mask=attention_mask,
             past_key_values=past_key_values,
@@ -484,17 +485,12 @@ class VLMAdapter:
         consumes it too.
         """
         forward_kwargs: dict = {}
-        pixel_values = [item["inputs"].get("pixel_values") for item in prepared_list]
-        grids = [item["inputs"].get("image_grid_thw") for item in prepared_list]
-        for key, values in (("pixel_values", pixel_values), ("image_grid_thw", grids)):
+        for key in ("pixel_values", "image_grid_thw", "pixel_values_videos", "video_grid_thw"):
+            values = [item["inputs"].get(key) for item in prepared_list]
             present = [value is not None for value in values]
             if any(present) and not all(present):
                 raise ValueError(f"Batch capture mixes rows with and without {key}; split the batch.")
             if all(present):
-                forward_kwargs[key] = torch.cat(values, dim=0).to(device)
-        for key in ("pixel_values_videos", "video_grid_thw"):
-            values = [item["inputs"].get(key) for item in prepared_list]
-            if all(value is not None for value in values):
                 forward_kwargs[key] = torch.cat(values, dim=0).to(device)
         return forward_kwargs
 

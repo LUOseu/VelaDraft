@@ -138,6 +138,10 @@ class FeatureDataset(Dataset):
     def __init__(self, features_dir: str | Path, *, mmap: bool = False):
         self.store = FeatureStore(features_dir, mmap=mmap)
         self.image_token_id = None
+        declared = self.store.manifest.get("visual_token_ids", [])
+        if not isinstance(declared, list) or any(type(value) is not int or value < 0 for value in declared):
+            raise ValueError("Feature manifest visual_token_ids must be a list of nonnegative integer token IDs.")
+        self.visual_token_ids = tuple(declared)
 
     def __len__(self) -> int:
         return len(self.store)
@@ -152,6 +156,8 @@ class FeatureDataset(Dataset):
             "image_span": tuple(record["image_span"]),
             "sample_id": record["sample_id"],
         }
+        if self.visual_token_ids:
+            item["visual_token_ids"] = self.visual_token_ids
         # Capture-v2 stores additionally carry the target's final hidden state
         # (the teacher signal for distillation trainers). Old stores return None.
         if record.get("final_hidden") is not None:
@@ -197,7 +203,16 @@ def collate_features(batch: list[dict], image_token_id: int) -> dict:
         position3[:, row, :length] = item["position3"]
         if has_final_hidden:
             final_hidden[row, :length] = item["final_hidden"]
+    # The historical training key represents visual positions, including video
+    # placeholders declared by the store. Padding has no source modality.
     image_mask = input_ids == image_token_id
+    for row, item in enumerate(batch):
+        additional_ids = item.get("visual_token_ids")
+        if additional_ids:
+            tokens = input_ids[row, :lengths[row]]
+            image_mask[row, :lengths[row]] |= torch.isin(tokens, tokens.new_tensor(additional_ids))
+        if image_token_id == 0:
+            image_mask[row, lengths[row]:] = False
     collated = {
         "input_ids": input_ids,
         "loss_mask": loss_mask,

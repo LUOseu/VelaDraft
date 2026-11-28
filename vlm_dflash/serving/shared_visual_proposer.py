@@ -1,4 +1,4 @@
-"""HF DFlash proposals over native Qwen3-VL image K/V."""
+"""HF DFlash proposals over native Qwen3-VL visual K/V."""
 from __future__ import annotations
 
 import math
@@ -39,10 +39,10 @@ class _BorrowedVisualRound:
         return F.scaled_dot_product_attention(q, k, v, scale=scale, enable_gqa=q.size(1) != common_heads)
 
 
-def _visual_slots(image, anchor, selected):
+def _visual_slots(visual_rows, anchor, selected):
     if selected is None:
-        return image[:anchor].nonzero().reshape(1, -1)
-    slots = torch.as_tensor(selected, device=image.device)
+        return visual_rows[:anchor].nonzero().reshape(1, -1)
+    slots = torch.as_tensor(selected, device=visual_rows.device)
     if slots.numel() == 0:
         slots = slots.long()
     if slots.ndim == 1:
@@ -52,8 +52,8 @@ def _visual_slots(image, anchor, selected):
     if ((slots < -1) | (slots >= anchor)).any():
         raise ValueError("visual slots must be -1 or strictly before this anchor")
     active = slots[slots >= 0].long()
-    if active.unique().numel() != active.numel() or not image.index_select(0, active).all():
-        raise ValueError("visual slots must be distinct image rows of this request")
+    if active.unique().numel() != active.numel() or not visual_rows.index_select(0, active).all():
+        raise ValueError("visual slots must be distinct visual rows of this request")
     return slots
 
 
@@ -113,8 +113,12 @@ def draft_with_borrowed_visual_kv(draft, target, state, input_ids, anchor, targe
         raise ValueError("expected matching native MRoPE, text mask and original [1,S] token IDs")
     device = state.position_ids.device
     ids = input_ids.to(device)
-    if not torch.equal(ids[0] == target.config.image_token_id, ~state.text_mask):
-        raise ValueError("the supplied token row and verifier state have different image positions")
+    # BranchTeacherState comes from the image/text prefill, so the modality
+    # itself must match even when the placeholder uses the same position.
+    image_rows = ids[0].eq(target.config.image_token_id)
+    video_rows = ids[0].eq(target.config.video_token_id)
+    if (image_rows.ne(~state.text_mask) | video_rows).any():
+        raise ValueError("the supplied token row and verifier state have different visual positions or modalities")
     anchor = operator.index(anchor)
     if not 0 <= anchor < seq or not state.text_mask[anchor]:
         raise ValueError("the anchor must be a known text token inside this verifier request")

@@ -8,6 +8,7 @@ import json
 import math
 import os
 import sys
+import time
 from pathlib import Path
 
 import torch
@@ -16,6 +17,7 @@ from torch import nn
 from transformers import Qwen3Config
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from vlm_dflash import runtime
 from vlm_dflash.dflash.draft_model import Qwen3DFlashDraftModel
 from vlm_dflash.dflash.factory import load_checkpoint
 from vlm_dflash.dflash.features import FeatureDataset, capture_layer_layout, offline_feature_digest, select_capture_layers
@@ -124,7 +126,7 @@ def _offline_inputs(args, device):
     )
     draft = draft.to(device=device, dtype=torch.float32).train()
     capture_layers, _ = capture_layer_layout(data.store.manifest, contract["text"]["hidden_size"])
-    visual_ids = tuple({int(contract["tokens"]["image_token_id"]), *args.visual_token_id})
+    visual_ids = tuple(sorted({int(contract["tokens"]["image_token_id"]), *data.visual_token_ids, *args.visual_token_id}))
     return (draft, embed, head), data, meta, capture_layers, visual_ids
 
 
@@ -155,6 +157,49 @@ def _visual_sharded_checkpoint(meta, weights, *, steps, anchors, loss_decay_gamm
     }
 
 
+def _profile_rank_update(batch, step, block_size, device, sample_id, started, train_started, finished):
+    peak_allocated = torch.cuda.max_memory_allocated(device) if device.type == "cuda" else None
+    peak_reserved = torch.cuda.max_memory_reserved(device) if device.type == "cuda" else None
+    sequence_tokens = batch.input_ids.numel()
+    labels = batch.anchors[:, None] + torch.arange(1, block_size, device=device)
+    valid = (labels < sequence_tokens) & (batch.loss_mask[labels.clamp(max=sequence_tokens - 1)] > 0)
+    return {
+        "sample_id": sample_id,
+        "sequence_tokens": sequence_tokens,
+        "visual_rows": batch.visual_positions.numel(),
+        "anchor_blocks": batch.anchors.numel(),
+        "supervised_slots": int(valid.sum().item()),
+        "loss_weight": float(step.loss_weight),
+        "input_seconds": train_started - started,
+        "train_step_seconds": finished - train_started,
+        "update_seconds": finished - started,
+        "peak_allocated_bytes": peak_allocated,
+        "peak_reserved_bytes": peak_reserved,
+    }
+
+
+def _summarize_update_profiles(rank_profiles):
+    updates = []
+    for step_number, ranks in enumerate(zip(*rank_profiles, strict=True), start=1):
+        reference = ranks[0]
+        update = {key: reference[key] for key in ("sample_id", "sequence_tokens", "loss_weight")}
+        update.update(step=step_number)
+        for key in ("visual_rows", "anchor_blocks", "supervised_slots"):
+            update[key] = sum(rank[key] for rank in ranks)
+        for key in ("input_seconds", "train_step_seconds", "update_seconds"):
+            update[key] = max(rank[key] for rank in ranks)
+        for key in ("peak_allocated_bytes", "peak_reserved_bytes"):
+            update[f"{key}_per_rank"] = [rank[key] for rank in ranks]
+        updates.append(update)
+    return {
+        "timing_scope": "Maximum per-rank device-synchronized wall time for each phase. "
+        "For offline inputs, input time includes mapped reads and materialization; "
+        "synthetic inputs reuse the prebuilt rank-local batch.",
+        "memory_scope": "CUDA allocator peaks over input materialization and training for each update.",
+        "updates": updates,
+    }
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--backend", choices=("gloo", "nccl"), default="gloo")
@@ -171,6 +216,10 @@ def main(argv=None):
                         help="additional image or video placeholder ID used by the capture")
     parser.add_argument("--learning-rate", type=float, help="override 2e-5 for capture, or 1e-3 for synthetic input")
     parser.add_argument("--out", type=Path, help="fresh output directory for the summary and warm-start weights")
+    parser.add_argument("--profile-phases", action="store_true",
+                        help="record device-synchronized input, training, and allocator peaks for each update")
+    parser.add_argument("--no-save-weights", action="store_true",
+                        help="report the run and its input fingerprints without serializing updated weights")
     args = parser.parse_args(argv)
     if (
         args.visual_rows < 0
@@ -243,8 +292,16 @@ def main(argv=None):
         initial_weight = trained_weight.detach().clone()
         losses = []
         records = []
+        rank_profile = []
         cursor = 0
+        if args.profile_phases:
+            dist.barrier(device_ids=[device.index] if device.type == "cuda" else None)
         for _ in range(args.steps):
+            if args.profile_phases:
+                runtime.synchronize(device)
+                if device.type == "cuda":
+                    torch.cuda.reset_peak_memory_stats(device)
+                started = time.perf_counter()
             if offline:
                 for _ in range(len(data)):
                     record = data[cursor % len(data)]
@@ -259,6 +316,9 @@ def main(argv=None):
                         break
                 if batch is None:
                     raise ValueError("offline capture has no reference with eligible supervised anchors")
+            if args.profile_phases:
+                runtime.synchronize(device)
+                train_started = time.perf_counter()
             step = visual_sharded_train_step(
                 draft,
                 batch,
@@ -269,17 +329,26 @@ def main(argv=None):
                 ce_chunk_rows=args.ce_chunk_rows,
                 loss_decay_gamma=loss_decay_gamma,
             )
+            if args.profile_phases:
+                runtime.synchronize(device)
+                rank_profile.append(_profile_rank_update(
+                    batch, step, draft.block_size, device, records[-1] if offline else None,
+                    started, train_started, time.perf_counter(),
+                ))
             losses.append(float(step.loss))
         updated = not torch.equal(initial_weight, trained_weight)
-        if not updated or not all(map(math.isfinite, losses)):
+        if not updated or not torch.isfinite(trained_weight).all() or not all(map(math.isfinite, losses)):
             raise RuntimeError(
-                "Expected finite training losses and a change to the draft weights."
+                "Expected finite training losses and a finite change to the draft weights."
             )
         owned = batch.anchors.new_tensor(
             [batch.visual_positions.numel(), batch.anchors.numel()]
         )
         all_owned = [torch.empty_like(owned) for _ in range(world)]
         dist.all_gather(all_owned, owned)
+        if args.profile_phases:
+            rank_profiles = [None] * world
+            dist.all_gather_object(rank_profiles, rank_profile)
         if rank == 0:
             counts = [value.tolist() for value in all_owned]
             summary = {
@@ -293,10 +362,24 @@ def main(argv=None):
                 "input": "offline" if offline else "synthetic",
                 "sample_ids": records,
             }
-            if args.out is not None:
-                if offline:
+            if args.profile_phases:
+                summary["profile"] = _summarize_update_profiles(rank_profiles)
+                summary["profile"]["execution"] = {
+                    "context_parallel_ranks": world,
+                    "steps": args.steps,
+                    "anchors": args.anchors,
+                    "visual_chunk_rows": args.visual_chunk_rows,
+                    "ce_chunk_rows": args.ce_chunk_rows,
+                    "learning_rate": rate,
+                    "seed": args.seed,
+                }
+            if offline:
+                summary["visual_token_ids"] = list(visual_ids)
+                if args.out is not None or args.no_save_weights:
                     summary["feature_digest"] = offline_feature_digest(args.features)
                     summary["initial_checkpoint_sha256"] = sha256_file(args.checkpoint)
+            if args.out is not None:
+                if offline and not args.no_save_weights:
                     final = args.out / "ckpt_final.pt"
                     temp = final.with_suffix(".tmp")
                     checkpoint = _visual_sharded_checkpoint(

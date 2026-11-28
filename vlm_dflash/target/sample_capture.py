@@ -34,7 +34,9 @@ def storage_dtype(name: str) -> torch.dtype:
     return mapping[name]
 
 
-def compute_multimodal_positions(model, input_ids, attention_mask, image_grid_thw, mm_token_type_ids=None):
+def compute_multimodal_positions(
+    model, input_ids, attention_mask, image_grid_thw, mm_token_type_ids=None, *, video_grid_thw=None,
+):
     """Delegate to the target family adapter's MRoPE position builder."""
     from ..adapters import adapter_for_model
 
@@ -44,6 +46,7 @@ def compute_multimodal_positions(model, input_ids, attention_mask, image_grid_th
         attention_mask=attention_mask,
         image_grid_thw=image_grid_thw,
         mm_token_type_ids=mm_token_type_ids,
+        **({"video_grid_thw": video_grid_thw} if video_grid_thw is not None else {}),
     )
 
 
@@ -81,6 +84,85 @@ def locate_image_spans(input_ids: torch.Tensor, image_token_id: int) -> list[tup
     from ..adapters.base import locate_image_token_spans
 
     return locate_image_token_spans(input_ids, image_token_id)
+
+
+def _video_capture_metadata(model, prepared_list, image_token_id, merge_size) -> list[dict] | None:
+    """Validate each native Qwen3-VL video row before invoking the target."""
+    if not any(
+        item["inputs"].get(key) is not None
+        for item in prepared_list
+        for key in ("pixel_values_videos", "video_grid_thw")
+    ):
+        return None
+    if model.config.model_type != "qwen3_vl":
+        raise ValueError("Native video capture currently requires a Qwen3-VL target.")
+
+    token_id = model.config.video_token_id
+    target_merge = model.config.vision_config.spatial_merge_size
+    if merge_size is not None and merge_size != target_merge:
+        raise ValueError(f"Video merge_size must match target spatial_merge_size ({target_merge}).")
+
+    records = []
+    for item in prepared_list:
+        inputs, ids = item["inputs"], item["full_ids"]
+        pixels, grid = inputs.get("pixel_values_videos"), inputs.get("video_grid_thw")
+        if (
+            inputs.get("pixel_values") is not None
+            or inputs.get("image_grid_thw") is not None
+            or ids.eq(image_token_id).any()
+            or pixels is None and grid is None
+        ):
+            raise ValueError("Batch capture requires homogeneous video-only rows for native video.")
+        if pixels is None or grid is None:
+            raise ValueError("Video capture requires both pixel_values_videos and video_grid_thw.")
+        if grid.ndim != 2 or grid.shape[1] != 3 or not grid.numel():
+            raise ValueError("video_grid_thw must have nonempty shape [videos, 3].")
+
+        frame_lengths = []
+        per_video = []
+        for time, height, width in grid.tolist():
+            if (
+                any(type(value) is not int or value <= 0 for value in (time, height, width))
+                or height % target_merge
+                or width % target_merge
+            ):
+                raise ValueError("video_grid_thw must contain positive integer grids aligned to spatial_merge_size.")
+            frame_tokens = height * width // target_merge**2
+            frame_lengths.extend([frame_tokens] * time)
+            per_video.append(time * frame_tokens)
+
+        video_mask = ids.eq(token_id)
+        actual = int(video_mask.sum())
+        expected = sum(per_video)
+        if actual != expected:
+            raise ValueError(f"Video token count mismatch: found {actual}, expected {expected} from video_grid_thw.")
+        if pixels.ndim != 2 or pixels.shape[0] != expected * target_merge**2:
+            raise ValueError("pixel_values_videos patch count does not match video_grid_thw.")
+        spans = locate_image_spans(ids, token_id)
+        if [stop - start + 1 for start, stop in spans] != frame_lengths:
+            raise ValueError("Video token spans do not match the temporal groups of video_grid_thw.")
+
+        token_types = inputs.get("mm_token_type_ids")
+        if (
+            token_types is None
+            or token_types.ndim != 2
+            or token_types.shape[0] != 1
+            or not torch.equal(
+                extend_mm_token_type_ids(token_types.to(ids.device), ids.numel())[0], 2 * video_mask,
+            )
+        ):
+            raise ValueError("Video capture requires processor mm_token_type_ids aligned with the video tokens.")
+        records.append({
+            "image_span": spans[0],  # Legacy feature-store field for the first visual span.
+            "n_image_tokens": 0,
+            "n_image_tokens_expected": None,
+            "video_spans": spans,
+            "n_videos": len(per_video),
+            "n_video_tokens": actual,
+            "n_video_tokens_expected": expected,
+            "video_token_counts_expected": per_video,
+        })
+    return records
 
 
 def extract_target_head(model, contract: dict):
@@ -131,6 +213,7 @@ def forward_and_capture_batch(
     positions never reach a record. Mathematically each row runs the same
     teacher-forced forward as :func:`forward_and_capture` does alone.
     """
+    video_records = _video_capture_metadata(model, prepared_list, image_token_id, merge_size)
     device = next(model.parameters()).device
     lengths = [int(item["full_ids"].numel()) for item in prepared_list]
     max_length = max(lengths)
@@ -182,9 +265,10 @@ def forward_and_capture_batch(
     if visual_probe is None:
         output = model(**forward_kwargs)
     else:
+        visual_token_id = model.config.video_token_id if video_records is not None else image_token_id
         probe = SinglePassVisualProbe(
             visual_probe, [predecessor_positions(item) for item in prepared_list],
-            [item["full_ids"].eq(image_token_id).nonzero().flatten() for item in prepared_list],
+            [item["full_ids"].eq(visual_token_id).nonzero().flatten() for item in prepared_list],
             [attention_mask[row, :length].bool() for row, length in enumerate(lengths)],
         )
         with probe.observe(model):
@@ -208,38 +292,44 @@ def forward_and_capture_batch(
         row_inputs = input_ids[row_index : row_index + 1, :length]
         row_mask = attention_mask[row_index : row_index + 1, :length]
         grid = item["inputs"].get("image_grid_thw")
+        video_kwargs = (
+            {"video_grid_thw": item["inputs"]["video_grid_thw"].to(device)}
+            if video_records is not None else {}
+        )
         positions = compute_multimodal_positions(
             model,
             row_inputs,
             row_mask,
             grid.to(device) if grid is not None else None,
             mm_token_type_ids=extended_mm[row_index],
+            **video_kwargs,
         )
-        row_ids = item["full_ids"].cpu()
-        spans = adapter.image_token_spans(row_ids, image_token_id, tokenizer=tokenizer)
-        if not item.get("allow_multi_span") and len(spans) != 1:
-            raise ValueError("Image tokens are not contiguous; v0.1 requires a single leading image.")
-        # Grid families: image_grid_thw counts patches and every merge_size^2
-        # patches become one token; tile families report tiles x fixed length.
-        # The count is always of ``image_token_id`` itself: a bridged family
-        # span may also contain its structure/whitespace markers.
-        expected_per_image = adapter.expected_image_token_counts(
-            item["inputs"], merge_size=merge_size, model_config=model.config
-        )
-        span_count = int(sum((row_ids[start : end + 1] == image_token_id).sum() for start, end in spans))
-        expected = sum(expected_per_image) if expected_per_image is not None else None
         record = {
             "input_ids": item["full_ids"].to(torch.int32),
             "hidden": fused.to(dtype).cpu(),
             "position3": positions.to(torch.int32).cpu(),
-            "image_span": spans[0],
-            "n_image_tokens": span_count,
-            "n_image_tokens_expected": expected,
         }
-        if item.get("allow_multi_span"):
-            record["image_spans"] = [tuple(span) for span in spans]
-            record["n_images"] = len(grid) if grid is not None else len(spans)
-            record["image_token_counts_expected"] = expected_per_image
+        if video_records is not None:
+            record.update(video_records[row_index])
+        else:
+            row_ids = item["full_ids"].cpu()
+            spans = adapter.image_token_spans(row_ids, image_token_id, tokenizer=tokenizer)
+            if not item.get("allow_multi_span") and len(spans) != 1:
+                raise ValueError("Image tokens are not contiguous; v0.1 requires a single leading image.")
+            # The count excludes any structure or whitespace bridged by the adapter.
+            expected_per_image = adapter.expected_image_token_counts(
+                item["inputs"], merge_size=merge_size, model_config=model.config
+            )
+            span_count = int(sum((row_ids[start : end + 1] == image_token_id).sum() for start, end in spans))
+            record.update(
+                image_span=spans[0],
+                n_image_tokens=span_count,
+                n_image_tokens_expected=sum(expected_per_image) if expected_per_image is not None else None,
+            )
+            if item.get("allow_multi_span"):
+                record["image_spans"] = [tuple(span) for span in spans]
+                record["n_images"] = len(grid) if grid is not None else len(spans)
+                record["image_token_counts_expected"] = expected_per_image
         if final_hidden is not None:
             record["final_hidden"] = final_hidden
         if probe_records is not None:
@@ -274,6 +364,9 @@ def forward_and_capture(
     ``allow_multi_span`` admits several contiguous image-token runs (multi-image
     / multi-turn rows); the record then also carries ``image_spans``,
     ``n_images`` and the per-image expected token counts.
+
+    Native Qwen3-VL video-only inputs carry timestamp-separated ``video_spans``
+    and video-token counts. Each span uses its original sequence positions.
     """
     prepared = {
         "inputs": inputs,
