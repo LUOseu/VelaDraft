@@ -165,6 +165,16 @@ def test_graph_budget_prices_capture_then_only_uses_measured_available_paths():
     with pytest.raises(ValueError, match="Triton"):
         eager_budget.validate_attention(fake_flash)
 
+    full_eager = replace(eager, cost_by_total={0: 3., 2: 3., 6: 2.})
+    new_policy = replace(policy, profiles={("gpu", 2, "prefix-le-512"): full_eager}, capture_horizon=1)
+    state_budget = NativeVerifyBudget(new_policy, cfg)
+    state_budget.hardware = "gpu"
+    assert not state_budget.begin_proposal([50, 80], pool)
+    assert state_budget.widths_for_batch(SimpleNamespace(block_size=4), [object(), object()]) == (4, 4)
+    state_budget.graphs.pool = pool
+    state_budget.graphs.entries[(2, 4)] = SimpleNamespace(graph=object())
+    assert state_budget.begin_proposal([50, 80], pool)
+
 
 def test_visual_mass_uses_full_causal_normalizer_and_per_head_aggregation():
     from vlm_dflash.serving._sglang_visual_route import visual_probability_mass

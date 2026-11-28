@@ -294,6 +294,7 @@ class NativeVerifyBudget:
         self.calibrated_batches = self.unprofiled_batches = self.featureless_full_batches = 0
         self.profile_histogram = Counter()
         self.graph_budget_modes = Counter()
+        self._graph_full_width = {}
         self.clear()
         self.compacted_batches = self.mixed_batches = self.fallback_batches = 0
         self.target_rows = self.rectangular_rows = 0
@@ -341,6 +342,15 @@ class NativeVerifyBudget:
             self.direct_full_width = self.profile is not None and (
                 self.profile.hardware, self.profile.batch_size, self.profile.context_bucket
             ) in self.featureless_profiles
+            if self.profile is not None and self.graphs is not None and not self.direct_full_width:
+                # A cold or full cache can make the deployed costs more
+                # conservative than the optimistic hot profile. The shortcut
+                # must follow those actual costs when they imply full width.
+                key = (self.profile.hardware, self.profile.batch_size, self.profile.context_bucket,
+                       tuple(self.profile.cost_by_total.items()))
+                if key not in self._graph_full_width:
+                    self._graph_full_width[key] = self.policy.full_width_feature_invariant(self.profile)
+                self.direct_full_width = self._graph_full_width[key]
             self.active_features = self.profile is not None and not self.direct_full_width
         else:
             self.active_features = True
