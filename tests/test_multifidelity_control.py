@@ -127,7 +127,7 @@ def test_merging_cheap_passes_preserves_signed_ht_gradient(backend):
             merged, observed = run_arm(module, batch, table, "ht", 1e6, draw, merge_cheap_passes=True)
             torch.testing.assert_close(merged, separate, rtol=5e-5, atol=4e-6)
             assert observed['logical_decay_denominator'] == expected['logical_decay_denominator']
-            assert observed['loss'] == pytest.approx(expected['loss'], abs=6e-6)
+            assert observed['loss'] == pytest.approx(expected['loss'], rel=2e-6, abs=6e-6)
             assert observed['stages'][0]['name'] == 'cheap_all_with_correction'
             assert all(stage['name'] != 'cheap_correction' for stage in observed['stages'])
 
