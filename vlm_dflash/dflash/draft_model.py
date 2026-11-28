@@ -474,7 +474,7 @@ class Qwen3DFlashAttention(nn.Module):
             attn_output = visual_sharded_attention(
                 q[0], attention_mask.cutoffs, k[0, :, :visual_rows], v[0, :, :visual_rows],
                 attention_mask.visual_positions, k[0, :, visual_rows:], v[0, :, visual_rows:],
-                attention_mask.local_visibility, chunk_rows=attention_mask.chunk_rows,
+                attention_mask.local_visibility, group=attention_mask.group, chunk_rows=attention_mask.chunk_rows,
             )
             attn_output = attn_output.transpose(0, 1).unsqueeze(0).contiguous()
             attn_weights = None

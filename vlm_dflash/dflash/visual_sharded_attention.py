@@ -56,6 +56,10 @@ class _GatheredQueries(torch.autograd.Function):
         local = chunks[ctx.rank]
         if dist.get_backend(ctx.group) == "nccl":
             grad = dist_nn.reduce_scatter(torch.empty_like(local), chunks, group=ctx.group)
+        elif ctx.group is not None:
+            # The Gloo all-to-all emulation assumes global source ranks.
+            # Reduce within the subgroup and take the local owner's slice.
+            grad = dist_nn.all_reduce(gradients, group=ctx.group)[ctx.rank]
         else:
             # This is the same all-to-all SUM used by the differentiable
             # all_gather on backends without native reduce-scatter.

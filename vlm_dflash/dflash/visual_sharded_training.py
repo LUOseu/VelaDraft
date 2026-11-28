@@ -100,7 +100,7 @@ def _validate_batch(draft: Qwen3DFlashDraftModel, batch: VisualShardedBatch) -> 
         )
 
 
-def _sharded_forward(draft, batch, embed_tokens, positions, visual_chunk_rows):
+def _sharded_forward(draft, batch, embed_tokens, positions, visual_chunk_rows, context_group=None):
     context_positions = torch.cat((batch.visual_positions, batch.text_positions))
     context = torch.cat((batch.visual_hidden, batch.text_hidden)).unsqueeze(0)
     noise_ids = torch.full_like(positions, draft.mask_token_id)
@@ -119,6 +119,7 @@ def _sharded_forward(draft, batch, embed_tokens, positions, visual_chunk_rows):
         cutoffs,
         torch.cat((text_visible, noise_visible), dim=-1),
         visual_chunk_rows,
+        context_group,
     )
 
     mrope = None
@@ -148,17 +149,18 @@ def visual_sharded_train_step(
     loss_decay_gamma: float | None = 7.0,
     visual_chunk_rows: int = 256,
     ce_chunk_rows: int = 128,
+    context_group: dist.ProcessGroup | None = None,
 ) -> VisualShardedStep:
     """Run one globally normalized DFlash CE update across the default process group.
 
-    A group processes the same reference on every rank in lockstep. Callers
-    supply identical plain draft replicas, frozen target heads and optimizer
-    states. Local objectives use the global decay-weight denominator. The
-    attention backward sends visual contributions to their owners. After it
-    finishes, summing the replicated parameter gradients once produces the
-    gradient for the full reference. DDP, FSDP, and gradient accumulation
-    are outside this step's contract. Every rank participates even when it
-    owns no supervised tokens or no query blocks.
+    Each context group processes one reference in lockstep. By default the
+    context group is the whole training world. All ranks supply identical
+    plain draft replicas, frozen target heads and optimizer states. After
+    attention returns visual contributions to their owners within each group,
+    the default process group sums parameter gradients once. All reference
+    sequences use one global decay-weight denominator. Every rank participates
+    even when it owns no supervised tokens or no query blocks. DDP, FSDP and
+    gradient accumulation are outside this step's contract.
     """
     if not dist.is_available() or not dist.is_initialized():
         raise RuntimeError(
@@ -240,7 +242,7 @@ def visual_sharded_train_step(
     denominator = loss_weight + 1e-6
 
     optimizer.zero_grad(set_to_none=True)
-    hidden = _sharded_forward(draft, batch, embed_tokens, positions, visual_chunk_rows)
+    hidden = _sharded_forward(draft, batch, embed_tokens, positions, visual_chunk_rows, context_group)
     hidden = hidden.view(
         batch.anchors.numel(), draft.block_size, draft.config.hidden_size
     )[:, 1:]

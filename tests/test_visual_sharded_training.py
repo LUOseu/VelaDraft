@@ -210,6 +210,71 @@ def test_visual_sharded_model_gradients_and_adamw_updates_match_dense_training(
     )
 
 
+def _two_context_groups_training(rank, rendezvous):
+    from vlm_dflash.dflash.visual_sharded_training import VisualShardedBatch, visual_sharded_train_step
+
+    torch.set_num_threads(1)
+    dist.init_process_group("gloo", init_method=rendezvous, rank=rank, world_size=4,
+                            timeout=timedelta(seconds=60))
+    try:
+        first = dist.new_group([0, 1])
+        second = dist.new_group([2, 3])
+        context_group = first if rank < 2 else second
+        torch.manual_seed(17)
+        cfg = Qwen3Config(vocab_size=41, hidden_size=32, intermediate_size=48, num_hidden_layers=1,
+                          num_attention_heads=4, num_key_value_heads=2, head_dim=8, num_target_layers=1,
+                          block_size=4, dflash_config={"mask_token_id": 40, "target_layer_ids": [0]})
+        cfg._attn_implementation = "sdpa"
+        draft = Qwen3DFlashDraftModel(cfg).train()
+        dense = deepcopy(draft)
+        embed = torch.nn.Embedding(41, 32).requires_grad_(False)
+        head = torch.nn.Linear(32, 41, bias=False).requires_grad_(False)
+        trainer = DFlashTrainerModule(dense, head, embed, 40, block_size=4, attention_backend="sdpa")
+        opt = torch.optim.AdamW(draft.parameters(), lr=.002, eps=1e-5)
+        dense_opt = torch.optim.AdamW(dense.parameters(), lr=.002, eps=1e-5)
+
+        for step in range(2):
+            objectives = []
+            local = None
+            for sample in range(2):
+                leaves = torch.Generator().manual_seed(101 + 8 * step + sample)
+                ids = torch.randint(0, 40, (14 + sample,), generator=leaves)
+                hidden = torch.randn(len(ids), 32, generator=leaves)
+                positions = torch.arange(len(ids))
+                text = positions[::3]
+                visual = positions[~torch.isin(positions, text)]
+                anchors = torch.tensor([5, 9] if sample == 0 else [11])
+                loss_mask = torch.full((len(ids),), 1. if sample == 0 else .25)
+                expected = trainer(input_ids=ids[None], loss_mask=loss_mask[None], hidden_states=hidden[None],
+                                   anchor_table=(anchors[None], torch.ones_like(anchors[None]).bool()))
+                objectives.append((expected.loss, expected.loss_weight))
+                if sample == rank // 2:
+                    owned = visual[rank % 2::2]
+                    local = VisualShardedBatch(ids, loss_mask, anchors[rank % 2::2], owned,
+                                               hidden[owned], text, hidden[text])
+            numerator = sum(loss * (weight + 1e-6) for loss, weight in objectives)
+            weight = sum(weight for _, weight in objectives)
+            expected_loss = numerator / (weight + 1e-6)
+            dense_opt.zero_grad(set_to_none=True)
+            expected_loss.backward()
+            dense_opt.step()
+            actual = visual_sharded_train_step(draft, local, opt, embed_tokens=embed, lm_head=head,
+                                               context_group=context_group, loss_decay_gamma=None,
+                                               visual_chunk_rows=3, ce_chunk_rows=3)
+            torch.testing.assert_close(actual.loss, expected_loss, rtol=2e-5, atol=3e-6)
+            torch.testing.assert_close(actual.loss_weight, weight)
+            for got, ref in zip(draft.parameters(), dense.parameters(), strict=True):
+                torch.testing.assert_close(got.grad, ref.grad, rtol=1e-4, atol=3e-6)
+                torch.testing.assert_close(got, ref, rtol=1e-4, atol=3e-6)
+    finally:
+        dist.destroy_process_group()
+
+
+@pytest.mark.skipif(not dist.is_available() or not dist.is_gloo_available(), reason="Requires Gloo")
+def test_independent_context_groups_use_global_token_weighted_adamw(tmp_path):
+    mp.spawn(_two_context_groups_training, args=((tmp_path / "rendezvous").as_uri(),), nprocs=4, join=True)
+
+
 def test_offline_visual_shard_selects_owned_rows_before_layer_reorder():
     from scripts.train_visual_sharded import _capture_record_shard
 

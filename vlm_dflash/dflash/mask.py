@@ -278,13 +278,14 @@ class VisualShardSpec:
 
     Visual positions and query cutoffs use the original unsharded sequence
     coordinates. Local visibility has one row per query and one column per
-    text/noise key. All ranks in the default process group share one request.
+    text/noise key. All ranks in the context group share one request.
     """
 
     visual_positions: torch.Tensor
     cutoffs: torch.Tensor
     local_visibility: torch.Tensor
     chunk_rows: int = 256
+    group: torch.distributed.ProcessGroup | None = None
 
 
 @dataclass(frozen=True)

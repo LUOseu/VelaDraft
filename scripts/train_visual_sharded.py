@@ -33,7 +33,7 @@ def _rank_interval(size, rank, world):
     return size * rank // world, size * (rank + 1) // world
 
 
-def _synthetic_shard(args, draft, rank, world, device):
+def _synthetic_shard(args, draft, rank, world, device, sample_index=0):
     block_size = draft.block_size
     offsets = torch.arange(block_size, device=device)
     block_index = torch.arange(args.anchors, device=device)
@@ -49,11 +49,12 @@ def _synthetic_shard(args, draft, rank, world, device):
     positions = torch.arange(args.visual_rows + text_positions.numel(), device=device)
     loss_mask = torch.zeros_like(positions, dtype=torch.bool)
     loss_mask[text_positions] = True
-    text_rng = torch.Generator(device=device).manual_seed(args.seed + 1)
-    visual_rng = torch.Generator(device=device).manual_seed(args.seed + 2 + rank)
+    seed = args.seed + sample_index * (world + 2)
+    text_rng = torch.Generator(device=device).manual_seed(seed + 1)
+    visual_rng = torch.Generator(device=device).manual_seed(seed + 2 + rank)
     start, stop = _rank_interval(args.anchors, rank, world)
     return VisualShardedBatch(
-        input_ids=positions.remainder(draft.mask_token_id),
+        input_ids=(positions + sample_index).remainder(draft.mask_token_id),
         loss_mask=loss_mask,
         anchors=anchors[start:stop],
         visual_positions=visual_positions,
@@ -76,11 +77,15 @@ def _synthetic_shard(args, draft, rank, world, device):
     )
 
 
+def _candidate_anchors(mask, block_size):
+    extent = min(max(1, mask.numel() - block_size + 1), max(0, mask.numel() - 1))
+    return ((mask[:extent] > 0.5) & (mask[1:extent + 1] > 0.5)).nonzero().flatten()
+
+
 def _capture_record_shard(record, *, visual_token_ids, capture_layers, draft_layers, anchor_count,
                           block_size, seed, rank, world, device):
     ids, mask = record["input_ids"], record["loss_mask"]
-    extent = min(max(1, ids.numel() - block_size + 1), ids.numel() - 1)
-    candidates = ((mask[:extent] > 0.5) & (mask[1:extent + 1] > 0.5)).nonzero().flatten()
+    candidates = _candidate_anchors(mask, block_size)
     if not candidates.numel():
         return None
     order = torch.randperm(len(candidates), generator=torch.Generator().manual_seed(seed))
@@ -131,7 +136,8 @@ def _offline_inputs(args, device):
 
 
 def _visual_sharded_checkpoint(meta, weights, *, steps, anchors, loss_decay_gamma, capture_layers,
-                               head_mode, feature_digest, checkpoint_sha256, context_parallel_size):
+                               head_mode, feature_digest, checkpoint_sha256, context_parallel_size,
+                               data_parallel_size=1):
     inference_fields = (
         "format", "algorithm", "draft_config", "identity", "attention_backend",
         "target_layer_ids", "block_size", "mask_token_id",
@@ -153,6 +159,7 @@ def _visual_sharded_checkpoint(meta, weights, *, steps, anchors, loss_decay_gamm
         "training_attention_backend": "visual_sharded",
         "draft_dtype": "float32",
         "visual_context_parallel_size": context_parallel_size,
+        "visual_data_parallel_size": data_parallel_size,
         "source_checkpoint": {"sha256": checkpoint_sha256, **parent},
     }
 
@@ -178,12 +185,18 @@ def _profile_rank_update(batch, step, block_size, device, sample_id, started, tr
     }
 
 
-def _summarize_update_profiles(rank_profiles):
+def _summarize_update_profiles(rank_profiles, context_size=None):
+    context_size = context_size or len(rank_profiles)
     updates = []
     for step_number, ranks in enumerate(zip(*rank_profiles, strict=True), start=1):
-        reference = ranks[0]
-        update = {key: reference[key] for key in ("sample_id", "sequence_tokens", "loss_weight")}
-        update.update(step=step_number)
+        samples = []
+        for start in range(0, len(ranks), context_size):
+            fields = {key: ranks[start][key] for key in ("sample_id", "sequence_tokens")}
+            if any(r[key] != value for r in ranks[start:start + context_size] for key, value in fields.items()):
+                raise RuntimeError("Context ranks did not load the same reference.")
+            samples.append(fields)
+        update = {"step": step_number, "loss_weight": ranks[0]["loss_weight"]}
+        update.update(samples[0] if len(samples) == 1 else {"samples": samples})
         for key in ("visual_rows", "anchor_blocks", "supervised_slots"):
             update[key] = sum(rank[key] for rank in ranks)
         for key in ("input_seconds", "train_step_seconds", "update_seconds"):
@@ -200,9 +213,24 @@ def _summarize_update_profiles(rank_profiles):
     }
 
 
+def _context_group(rank, world, context_size):
+    if context_size == world:
+        return None
+    group = None
+    for start in range(0, world, context_size):
+        ranks = range(start, start + context_size)
+        handle = dist.new_group(ranks=list(ranks))
+        if rank in ranks:
+            group = handle
+    return group
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--backend", choices=("gloo", "nccl"), default="gloo")
+    parser.add_argument("--cpu-threads", type=int, default=1, help="PyTorch compute threads per Gloo rank")
+    parser.add_argument("--context-parallel-size", type=int,
+                        help="ranks per reference sequence, defaulting to the entire training world")
     parser.add_argument("--visual-rows", type=int, default=129)
     parser.add_argument("--anchors", type=int, default=3)
     parser.add_argument("--steps", type=int, default=2)
@@ -223,10 +251,11 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if (
         args.visual_rows < 0
-        or min(args.anchors, args.steps, args.visual_chunk_rows, args.ce_chunk_rows) < 1
+        or (args.context_parallel_size is not None and args.context_parallel_size < 1)
+        or min(args.anchors, args.steps, args.visual_chunk_rows, args.ce_chunk_rows, args.cpu_threads) < 1
     ):
         parser.error(
-            "visual rows must be nonnegative and anchors, steps, and chunk sizes must be positive"
+            "visual rows must be nonnegative and anchors, steps, chunk sizes, and threads must be positive"
         )
     if "RANK" not in os.environ:
         parser.error("launch this script with torchrun --standalone --nproc-per-node=2")
@@ -248,12 +277,18 @@ def main(argv=None):
     else:
         if not dist.is_gloo_available():
             parser.error("this PyTorch build does not include Gloo")
-        torch.set_num_threads(1)
+        torch.set_num_threads(args.cpu_threads)
         device = torch.device("cpu")
 
     dist.init_process_group(args.backend)
     try:
         rank, world = dist.get_rank(), dist.get_world_size()
+        context_size = args.context_parallel_size or world
+        if world % context_size:
+            raise ValueError(f"Context size {context_size} must divide the training world size {world}.")
+        context_group = _context_group(rank, world, context_size)
+        context_rank, data_rank = rank % context_size, rank // context_size
+        data_size = world // context_size
         if rank == 0 and args.out is not None:
             args.out.mkdir(parents=True, exist_ok=False)
         torch.manual_seed(args.seed)
@@ -281,11 +316,16 @@ def main(argv=None):
             (draft, embed, head), data, meta, capture_layers, visual_ids = _offline_inputs(args, device)
             if not len(data):
                 raise ValueError("offline capture is empty")
+            if data_size > 1:
+                eligible = [index for index in range(len(data))
+                            if _candidate_anchors(data[index]["loss_mask"], draft.block_size).numel()]
+                if len(eligible) < data_size:
+                    raise ValueError("The feature store needs one eligible record per data-parallel group.")
         else:
             draft = Qwen3DFlashDraftModel(config).to(device).train()
             embed = nn.Embedding(config.vocab_size, config.hidden_size, device=device).requires_grad_(False)
             head = nn.Linear(config.hidden_size, config.vocab_size, bias=False, device=device).requires_grad_(False)
-            batch = _synthetic_shard(args, draft, rank, world, device)
+            batch = _synthetic_shard(args, draft, context_rank, context_size, device, sample_index=data_rank)
         optimizer = torch.optim.AdamW(draft.parameters(), lr=rate, weight_decay=0.0)
         loss_decay_gamma = meta.get("loss_decay_gamma", 7.0) if offline else 7.0
         trained_weight = draft.layers[0].self_attn.o_proj.weight
@@ -296,19 +336,25 @@ def main(argv=None):
         cursor = 0
         if args.profile_phases:
             dist.barrier(device_ids=[device.index] if device.type == "cuda" else None)
-        for _ in range(args.steps):
+        for update in range(args.steps):
             if args.profile_phases:
                 runtime.synchronize(device)
                 if device.type == "cuda":
                     torch.cuda.reset_peak_memory_stats(device)
                 started = time.perf_counter()
             if offline:
-                for _ in range(len(data)):
-                    record = data[cursor % len(data)]
+                if data_size > 1:
+                    cursor = update * data_size + data_rank
+                    indices = (eligible[cursor % len(eligible)],)
+                else:
+                    first = cursor
+                    indices = ((first + offset) % len(data) for offset in range(len(data)))
+                for index in indices:
+                    record = data[index]
                     batch = _capture_record_shard(
                         record, visual_token_ids=visual_ids, capture_layers=capture_layers,
                         draft_layers=draft.target_layer_ids, anchor_count=args.anchors, block_size=draft.block_size,
-                        seed=args.seed + cursor, rank=rank, world=world, device=device,
+                        seed=args.seed + cursor, rank=context_rank, world=context_size, device=device,
                     )
                     cursor += 1
                     if batch is not None:
@@ -328,11 +374,13 @@ def main(argv=None):
                 visual_chunk_rows=args.visual_chunk_rows,
                 ce_chunk_rows=args.ce_chunk_rows,
                 loss_decay_gamma=loss_decay_gamma,
+                context_group=context_group,
             )
             if args.profile_phases:
                 runtime.synchronize(device)
                 rank_profile.append(_profile_rank_update(
-                    batch, step, draft.block_size, device, records[-1] if offline else None,
+                    batch, step, draft.block_size, device,
+                    records[-1] if offline else (f"synthetic-{data_rank}" if data_size > 1 else None),
                     started, train_started, time.perf_counter(),
                 ))
             losses.append(float(step.loss))
@@ -349,6 +397,9 @@ def main(argv=None):
         if args.profile_phases:
             rank_profiles = [None] * world
             dist.all_gather_object(rank_profiles, rank_profile)
+        if data_size > 1 and offline:
+            rank_records = [None] * world
+            dist.all_gather_object(rank_records, records)
         if rank == 0:
             counts = [value.tolist() for value in all_owned]
             summary = {
@@ -361,11 +412,16 @@ def main(argv=None):
                 "updated_draft": updated,
                 "input": "offline" if offline else "synthetic",
                 "sample_ids": records,
+                "context_parallel_size": context_size,
+                "data_parallel_size": data_size,
             }
+            if data_size > 1 and offline:
+                summary["sample_ids_per_data_group"] = rank_records[::context_size]
             if args.profile_phases:
-                summary["profile"] = _summarize_update_profiles(rank_profiles)
+                summary["profile"] = _summarize_update_profiles(rank_profiles, context_size)
                 summary["profile"]["execution"] = {
-                    "context_parallel_ranks": world,
+                    "context_parallel_ranks": context_size,
+                    "data_parallel_groups": data_size,
                     "steps": args.steps,
                     "anchors": args.anchors,
                     "visual_chunk_rows": args.visual_chunk_rows,
@@ -387,7 +443,7 @@ def main(argv=None):
                         loss_decay_gamma=loss_decay_gamma, capture_layers=capture_layers,
                         head_mode="tied_embedding" if head.weight is embed.weight else "target_lm_head",
                         feature_digest=summary["feature_digest"], checkpoint_sha256=summary["initial_checkpoint_sha256"],
-                        context_parallel_size=world,
+                        context_parallel_size=context_size, data_parallel_size=data_size,
                     )
                     torch.save(checkpoint, temp)
                     temp.replace(final)
