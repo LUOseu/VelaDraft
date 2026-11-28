@@ -155,9 +155,10 @@ def _native_vllm(folder):
     return result
 
 
-def _native_vllm_load(folder):
-    names = {"native_ar": "vllm_load_ar4", "vela_native_projected": "vllm_load_projected4",
-             "vela_native_borrowed": "vllm_load_borrowed4"}
+def _native_vllm_load(folder, names=None):
+    if names is None:
+        names = {"native_ar": "vllm_load_ar4", "vela_native_projected": "vllm_load_projected4",
+                 "vela_native_borrowed": "vllm_load_borrowed4"}
     available = {arm: _load(folder, name) for arm, name in names.items() if (folder / (name + ".json.gz")).exists()}
     if not available:
         return None
@@ -168,7 +169,7 @@ def _native_vllm_load(folder):
     matched = ("vllm", "vllm_source_sha256", "torch", "cuda", "device", "scheduler_configuration",
                "source_sha256", "target_config_sha256", "session_images",
                "sampling", "workload_seed", "workloads", "requests_per_case", "warmup_requests", "repeats")
-    result = {"status": "complete", "arms": {}}
+    result = {"status": "complete", "device": reference["device"], "arms": {}}
     for arm, item in available.items():
         assert item["arm"] == arm
         assert all(item[k] == reference[k] for k in matched)
@@ -193,13 +194,143 @@ def _native_vllm_load(folder):
             seconds = max(row["terminal_s"] for row in case["requests"])
             summary = case["summary"]
             assert summary["completed"] == len(completed) and summary["completed_output_tokens"] == tokens
+            scheduler = case["scheduler"]
+            worker = case["worker_after"]
+            draft = worker["draft"] or {}
             cases.append({
                 "workload": case["workload"], "repeat": case["repeat"], "offered": len(expected),
                 "completed": len(completed), "exact_runs": len(expected) - len(failures), "failures": failures,
                 "output_tokens_per_second": tokens / seconds, "ttft_p99_ms": summary["ttft_ms"]["p99"],
-                "tpot_p99_ms": summary["tpot_ms"]["p99"], "scheduled_observed": summary["engine_scheduled_observed"],
+                "tpot_p99_ms": summary["tpot_ms"]["p99"], "e2e_p99_ms": summary["e2e_ms"]["p99"],
+                "scheduled_observed": summary["engine_scheduled_observed"], "completed_output_tokens": tokens,
+                "allocated_target_kv_blocks": worker["native_kv_blocks"],
+                "peak_private_visual_rows_at_proposal_boundary_to_date":
+                    draft.get("peak_private_visual_rows_at_proposal_boundary"),
+                "max_reported_running_requests": scheduler["max_reported_running_requests"],
+                "max_reported_waiting_requests": scheduler["max_reported_waiting_requests"],
+                "max_reported_kv_cache_usage_fraction": scheduler["max_reported_kv_cache_usage_fraction"],
+                "preemption_events": scheduler["preemption_events"],
+                "speculative": scheduler["speculative"],
             })
         result["arms"][arm] = cases
+    return result
+
+
+def _decision_at(replay, index):
+    if index >= len(replay["tokens"]):
+        return None
+    scores = [row for row in replay["logprobs"][index] if row["logprob"] is not None][:2]
+    return {
+        "generated_token_id": replay["tokens"][index], "top_two": scores,
+        "margin_nats": scores[0]["logprob"] - scores[1]["logprob"] if len(scores) == 2 else None,
+    }
+
+
+def _native_logprob_replay(folder, prefix="vllm_replay", names=("ar", "projected", "borrowed", "adapted")):
+    available = {arm: _load(folder, f"{prefix}_{arm}") for arm in names
+                 if (folder / f"{prefix}_{arm}.json.gz").exists()}
+    if not available:
+        return None
+    if set(available) != set(names):
+        return {"status": "incomplete", "available_arms": list(available)}
+    reference = available["ar"]
+    previous_ar = _load(folder, "vllm_ar4")["measurements"][0]["tokens"]
+    previous_borrowed = _load(folder, "vllm_borrowed4")["measurements"][0]["tokens"]
+    previous = [(key, error) for key, sequence in previous_ar.items()
+                if (error := _mismatch(sequence, previous_borrowed[key])) is not None]
+    result = {"status": "complete", "arms": {}, "archived_differences": []}
+    if (folder / f"{prefix}_controls.json.gz").exists():
+        result["runtime_controls"] = _load(folder, f"{prefix}_controls")
+    for arm, item in available.items():
+        assert all(item[key] == reference[key] for key in (
+            "vllm", "torch", "device", "source_sha256", "target_config_sha256", "session_images", "requests"
+        ))
+        assert list(item["session_images"]) == list(reference["session_images"])
+        assert {k: v for k, v in item["configuration"].items() if k != "speculative_config"} == reference["configuration"]
+        traces = item["logprob_replay"]
+        assert traces["requested_top_k"] == reference["logprob_replay"]["requested_top_k"]
+        timed = []
+        for base, trial in zip(reference["measurements"], item["measurements"], strict=True):
+            assert set(trial["tokens"]) == set(base["tokens"]) == set(item["session_images"])
+            timed.append({
+                "token_exact_requests": sum(base["tokens"][k] == v for k, v in trial["tokens"].items()),
+                "seconds": trial["seconds"], "speculative": trial["speculative"],
+            })
+        comparisons = {}
+        for mode in ("batched", "single_request"):
+            baseline = reference["logprob_replay"][mode]
+            assert set(traces[mode]) == set(baseline) == set(item["session_images"])
+            differences = []
+            for key, trace in traces[mode].items():
+                expected = baseline[key]
+                assert trace["prompt_token_ids"] == expected["prompt_token_ids"]
+                if (error := _mismatch(expected["tokens"], trace["tokens"])) is not None:
+                    index = error["index"]
+                    differences.append({"id": key, **error, "ar_decision": _decision_at(expected, index),
+                                        "observed_decision": _decision_at(trace, index)})
+            comparisons[mode] = {"token_exact_requests": len(baseline) - len(differences),
+                                 "first_differences": differences}
+        result["arms"][arm] = {"timed": timed, "logprob_replay": comparisons, "worker": item["worker"]}
+    for key, error in previous:
+        index = error["index"]
+        readouts = {}
+        for arm, item in available.items():
+            readouts[arm] = {}
+            for mode in ("batched", "single_request"):
+                trace = item["logprob_replay"][mode][key]
+                readouts[arm][mode] = {"same_generated_prefix": trace["tokens"][:index] == previous_ar[key][:index],
+                                       "decision": _decision_at(trace, index)}
+        result["archived_differences"].append({"id": key, **error, "replay": readouts})
+    return result
+
+
+def _native_draft_head_batch(folder):
+    names = [f"{rep}-{width}" for rep in ("projected", "borrowed") for width in (1, 16)]
+    available = {arm: _load(folder, f"vllm_head_batch_{arm}") for arm in names
+                 if (folder / f"vllm_head_batch_{arm}.json.gz").exists()}
+    if not available:
+        return None
+    if set(available) != set(names) or any(run["status"] != "complete" for run in available.values()):
+        return {"status": "incomplete", "arm_status": {arm: run["status"] for arm, run in available.items()}}
+    result = {"status": "complete", "arms": {}}
+    for rep in ("projected", "borrowed"):
+        baseline = available[f"{rep}-1"]
+        for width in (1, 16):
+            arm = f"{rep}-{width}"
+            item = available[arm]
+            assert item["arm"] == baseline["arm"] == f"vela_native_{rep}"
+            assert all(item[key] == baseline[key] for key in (
+                "vllm", "vllm_source_sha256", "torch", "device", "cuda", "source_sha256", "target_config_sha256",
+                "draft_checkpoint_sha256", "session_images", "workload_seed", "workloads", "sampling", "scheduler_configuration"
+            ))
+            assert {k: v for k, v in item["configuration"].items() if k != "speculative_config"} == (
+                {k: v for k, v in baseline["configuration"].items() if k != "speculative_config"}
+            )
+            cases = []
+            for control, case in zip(baseline["cases"], item["cases"], strict=True):
+                assert case["workload"] == control["workload"] and case["repeat"] == control["repeat"]
+                expected = {row["id"]: row for row in control["requests"]}
+                same = 0
+                for row in case["requests"]:
+                    other = expected[row["id"]]
+                    assert row["session_id"] == other["session_id"]
+                    same += row["status"] == other["status"] == "completed" and row["tokens"] == other["tokens"]
+                before = case["worker_before"]["draft"]
+                after = case["worker_after"]["draft"]
+                assert before["draft_head_batch_size"] == after["draft_head_batch_size"] == width
+                summary = case["summary"]
+                cases.append({
+                    "workload": case["workload"], "completed": summary["completed"],
+                    "token_exact_vs_unbatched": same, "output_tokens_per_second": summary["output_tokens_per_second"],
+                    "completed_output_tokens": summary["completed_output_tokens"],
+                    "proposal_requests": after["proposal_requests"] - before["proposal_requests"],
+                    "draft_head_calls": after["draft_head_calls"] - before["draft_head_calls"],
+                    "draft_head_max_rows_per_call_to_date": after["draft_head_max_rows_per_call"],
+                    "allocated_target_kv_blocks": case["worker_after"]["native_kv_blocks"],
+                    "peak_private_visual_rows_to_date": after["peak_private_visual_rows_at_proposal_boundary"],
+                    "ttft_p99_ms": summary["ttft_ms"]["p99"], "tpot_p99_ms": summary["tpot_ms"]["p99"],
+                })
+            result["arms"][arm] = cases
     return result
 
 
@@ -229,7 +360,29 @@ def summarize(folder):
     load = _native_vllm_load(folder)
     if load is not None:
         result["native_vllm_load"] = load
-    for name in ("vllm_review_cpu", "vllm_review_cuda"):
+    sweep = _native_vllm_load(folder, {
+        "native_ar": "vllm_load_sweep_ar", "vela_native_projected": "vllm_load_sweep_projected",
+        "vela_native_borrowed": "vllm_load_sweep_borrowed",
+    })
+    if sweep is not None:
+        result["native_vllm_load_sweep"] = sweep
+    replay = _native_logprob_replay(folder)
+    if replay is not None:
+        result["native_logprob_replay"] = replay
+    head_batch = _native_draft_head_batch(folder)
+    if head_batch is not None:
+        result["native_draft_head_batch"] = head_batch
+    invariant_replay = _native_logprob_replay(folder, "vllm_invariant_replay", ("ar", "borrowed"))
+    if invariant_replay is not None:
+        result["native_batch_invariance_replay"] = invariant_replay
+    invariant_load = _native_vllm_load(folder, {
+        "native_ar": "vllm_invariant_load_ar64", "vela_native_projected": "vllm_invariant_load_projected64",
+        "vela_native_borrowed": "vllm_invariant_load_borrowed64",
+    })
+    if invariant_load is not None:
+        invariant_load["runtime_controls"] = _load(folder, "vllm_invariant_load_controls")
+        result["native_batch_invariance_load"] = invariant_load
+    for name in ("vllm_review_cpu", "vllm_review_cuda", "vela_continuation_cpu", "vllm_head_batch_cuda"):
         if (folder / (name + ".xml.gz")).is_file():
             result["qa"][name] = _qa(folder, name)
     return result

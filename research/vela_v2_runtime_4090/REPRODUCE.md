@@ -48,6 +48,16 @@ The three-arm 4090 batch smoke used vLLM 0.22.1 with `VLLM_USE_FLASHINFER_SAMPLE
 
 For the streaming smoke, use the same images, model paths and sampler environment with `scripts/benchmark_native_visual_vllm_load.py`. Pass `--limit 4 --requests 4 --concurrency 1 2 --max-num-seqs 2 --new-tokens 32 --warmup 2 --repeats 1 --poisson-rps --burst-size 0 --min-pixels 65536 --max-pixels 1048576`. Run each arm in a fresh process with a separate output path. The batch and streaming cases each use their own native AR token reference.
 
+For the larger streaming sweep, use `--limit 16 --requests 64 --concurrency 1 8 16 32 64 --max-num-seqs 64 --new-tokens 32 --warmup 8 --repeats 1 --poisson-rps 8 --burst-size 32 --burst-interval 1 --min-pixels 65536 --max-pixels 1048576 --timeout 120`. The same scheduler configuration applies to all cases. The reported maximum observed running count depends on the workload and configured concurrency limit.
+
+Revisit the four-image batch divergence by adding `--repeats 3 --trace-logprobs 5` to the batch smoke recipe. The runner emits two untimed decision replays per arm. The single-request replay submits one request per call and retains the arm's original verifier. For the adapted arm, build another borrowed dispatch using the released DFlash weights continued for 64 on-policy TV updates with `--borrowed-visual-layers 1 17 33 --borrowed-visual-budget 128`. Bind the same layer IDs and visual budget in the dispatch. [Training recipe](../vela_v2_scale_4090/REPRODUCE.md#borrowed-kv-rollout-and-adaptation)
+
+Use the four-image replay command with `VLLM_BATCH_INVARIANT=1` and `--repeats 2` to reproduce the batch-invariance control. Keep the eager engine configuration and PyTorch-native sampler in both AR and borrowed processes. [Upstream option](https://docs.vllm.ai/en/v0.22.1/features/batch_invariance/)
+
+For the head batching comparison, prepare projected and borrowed dispatches with `--draft-head-batch-size 16` and retain the original dispatches at size 1. Use the larger streaming sweep command with `--concurrency 16 64 --poisson-rps --burst-size 0` for all four processes. All other settings match the larger sweep. Record native blocks and the deltas in `draft_head_calls` across each case.
+
+For the concurrency-64 invariance comparison, enable `VLLM_BATCH_INVARIANT=1` for all processes and use the larger streaming command with `--concurrency 64 --poisson-rps --burst-size 0`. Use the two head-batched dispatches for the speculative arms. Use a single GPU job lock and wait for the preceding engine process to release its allocations before starting another engine.
+
 The operator and handoff tests run separately from the engine. The CUDA records here cover both worker fixtures, device cache ranges, projected and borrowed proposal geometry, the HF verifiers, visual readout, and sharded-training parity. [Final CUDA XML](raw/native_v2_final_cuda.xml.gz)
 
 ## Recompute the archived summaries

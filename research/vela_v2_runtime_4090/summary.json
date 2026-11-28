@@ -440,6 +440,20 @@
       "errors": 0,
       "skipped": 0,
       "passed": 20
+    },
+    "vela_continuation_cpu": {
+      "tests": 1393,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 38,
+      "passed": 1355
+    },
+    "vllm_head_batch_cuda": {
+      "tests": 26,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "passed": 26
     }
   },
   "paired_round_cost": {
@@ -679,6 +693,11 @@
   },
   "native_vllm_load": {
     "status": "complete",
+    "device": {
+      "name": "NVIDIA GeForce RTX 4090",
+      "uuid": "37c4b650-d4b0-fdee-dd0c-a9c8879aa72d",
+      "total_memory_bytes": 50866487296
+    },
     "arms": {
       "native_ar": [
         {
@@ -695,7 +714,18 @@
           "output_tokens_per_second": 50.199254268767035,
           "ttft_p99_ms": 79.73805958405137,
           "tpot_p99_ms": 18.52139309529335,
-          "scheduled_observed": 4
+          "e2e_p99_ms": 653.8795699924231,
+          "scheduled_observed": 4,
+          "completed_output_tokens": 128,
+          "allocated_target_kv_blocks": 5090,
+          "peak_private_visual_rows_at_proposal_boundary_to_date": null,
+          "max_reported_running_requests": 1,
+          "max_reported_waiting_requests": 0,
+          "max_reported_kv_cache_usage_fraction": 0.004323049715071692,
+          "preemption_events": 0,
+          "speculative": {
+            "status": "unavailable"
+          }
         },
         {
           "workload": {
@@ -711,7 +741,18 @@
           "output_tokens_per_second": 91.92524411538416,
           "ttft_p99_ms": 111.91435426473618,
           "tpot_p99_ms": 20.632626952663543,
-          "scheduled_observed": 4
+          "e2e_p99_ms": 715.4443226009607,
+          "scheduled_observed": 4,
+          "completed_output_tokens": 128,
+          "allocated_target_kv_blocks": 5090,
+          "peak_private_visual_rows_at_proposal_boundary_to_date": null,
+          "max_reported_running_requests": 2,
+          "max_reported_waiting_requests": 0,
+          "max_reported_kv_cache_usage_fraction": 0.00687757909215958,
+          "preemption_events": 0,
+          "speculative": {
+            "status": "unavailable"
+          }
         }
       ],
       "vela_native_projected": [
@@ -729,7 +770,24 @@
           "output_tokens_per_second": 89.23001193331949,
           "ttft_p99_ms": 87.84837951883674,
           "tpot_p99_ms": 10.537741789894719,
-          "scheduled_observed": 4
+          "e2e_p99_ms": 414.2284422926605,
+          "scheduled_observed": 4,
+          "completed_output_tokens": 128,
+          "allocated_target_kv_blocks": 4505,
+          "peak_private_visual_rows_at_proposal_boundary_to_date": 444,
+          "max_reported_running_requests": 1,
+          "max_reported_waiting_requests": 0,
+          "max_reported_kv_cache_usage_fraction": 0.005106571936056792,
+          "preemption_events": 0,
+          "speculative": {
+            "status": "complete",
+            "rounds": 46,
+            "proposed": 322,
+            "accepted": 78,
+            "accepted_draft_tokens_per_round": 1.6956521739130435,
+            "accepted_draft_fraction": 0.2422360248447205,
+            "definition": "accepted draft tokens only; no synthetic +1 bonus"
+          }
         },
         {
           "workload": {
@@ -745,7 +803,24 @@
           "output_tokens_per_second": 138.04812921956125,
           "ttft_p99_ms": 128.8416163623333,
           "tpot_p99_ms": 13.8959070583505,
-          "scheduled_observed": 4
+          "e2e_p99_ms": 519.5369459874928,
+          "scheduled_observed": 4,
+          "completed_output_tokens": 128,
+          "allocated_target_kv_blocks": 4505,
+          "peak_private_visual_rows_at_proposal_boundary_to_date": 444,
+          "max_reported_running_requests": 2,
+          "max_reported_waiting_requests": 0,
+          "max_reported_kv_cache_usage_fraction": 0.007992895204262829,
+          "preemption_events": 0,
+          "speculative": {
+            "status": "complete",
+            "rounds": 46,
+            "proposed": 322,
+            "accepted": 78,
+            "accepted_draft_tokens_per_round": 1.6956521739130435,
+            "accepted_draft_fraction": 0.2422360248447205,
+            "definition": "accepted draft tokens only; no synthetic +1 bonus"
+          }
         }
       ],
       "vela_native_borrowed": [
@@ -763,7 +838,24 @@
           "output_tokens_per_second": 80.00033864894812,
           "ttft_p99_ms": 86.01244870573282,
           "tpot_p99_ms": 12.476319455571712,
-          "scheduled_observed": 4
+          "e2e_p99_ms": 458.67763340473175,
+          "scheduled_observed": 4,
+          "completed_output_tokens": 128,
+          "allocated_target_kv_blocks": 4505,
+          "peak_private_visual_rows_at_proposal_boundary_to_date": 0,
+          "max_reported_running_requests": 1,
+          "max_reported_waiting_requests": 0,
+          "max_reported_kv_cache_usage_fraction": 0.005106571936056792,
+          "preemption_events": 0,
+          "speculative": {
+            "status": "complete",
+            "rounds": 51,
+            "proposed": 357,
+            "accepted": 73,
+            "accepted_draft_tokens_per_round": 1.4313725490196079,
+            "accepted_draft_fraction": 0.20448179271708683,
+            "definition": "accepted draft tokens only; no synthetic +1 bonus"
+          }
         },
         {
           "workload": {
@@ -779,9 +871,4781 @@
           "output_tokens_per_second": 121.5580774555677,
           "ttft_p99_ms": 130.42937126010656,
           "tpot_p99_ms": 14.356042431487191,
-          "scheduled_observed": 4
+          "e2e_p99_ms": 542.9668531566858,
+          "scheduled_observed": 4,
+          "completed_output_tokens": 128,
+          "allocated_target_kv_blocks": 4505,
+          "peak_private_visual_rows_at_proposal_boundary_to_date": 0,
+          "max_reported_running_requests": 2,
+          "max_reported_waiting_requests": 0,
+          "max_reported_kv_cache_usage_fraction": 0.007992895204262829,
+          "preemption_events": 0,
+          "speculative": {
+            "status": "complete",
+            "rounds": 50,
+            "proposed": 350,
+            "accepted": 74,
+            "accepted_draft_tokens_per_round": 1.48,
+            "accepted_draft_fraction": 0.21142857142857144,
+            "definition": "accepted draft tokens only; no synthetic +1 bonus"
+          }
         }
       ]
+    }
+  },
+  "native_vllm_load_sweep": {
+    "status": "complete",
+    "device": {
+      "name": "NVIDIA GeForce RTX 4090",
+      "uuid": "37c4b650-d4b0-fdee-dd0c-a9c8879aa72d",
+      "total_memory_bytes": 50866487296
+    },
+    "arms": {
+      "native_ar": [
+        {
+          "workload": {
+            "id": "concurrency-1",
+            "mode": "closed",
+            "concurrency": 1
+          },
+          "repeat": 0,
+          "offered": 64,
+          "completed": 64,
+          "exact_runs": 64,
+          "failures": [],
+          "output_tokens_per_second": 49.352998327034314,
+          "ttft_p99_ms": 135.90843345969887,
+          "tpot_p99_ms": 19.42401803429088,
+          "e2e_p99_ms": 720.6038794480262,
+          "scheduled_observed": 64,
+          "completed_output_tokens": 2048,
+          "allocated_target_kv_blocks": 4515,
+          "peak_private_visual_rows_at_proposal_boundary_to_date": null,
+          "max_reported_running_requests": 1,
+          "max_reported_waiting_requests": 0,
+          "max_reported_kv_cache_usage_fraction": 0.006424457244129322,
+          "preemption_events": 0,
+          "speculative": {
+            "status": "unavailable"
+          }
+        },
+        {
+          "workload": {
+            "id": "concurrency-8",
+            "mode": "closed",
+            "concurrency": 8
+          },
+          "repeat": 0,
+          "offered": 64,
+          "completed": 64,
+          "exact_runs": 64,
+          "failures": [],
+          "output_tokens_per_second": 272.21274437243943,
+          "ttft_p99_ms": 344.51782513409853,
+          "tpot_p99_ms": 28.622441002798656,
+          "e2e_p99_ms": 983.1992889009416,
+          "scheduled_observed": 64,
+          "completed_output_tokens": 2048,
+          "allocated_target_kv_blocks": 4515,
+          "peak_private_visual_rows_at_proposal_boundary_to_date": null,
+          "max_reported_running_requests": 8,
+          "max_reported_waiting_requests": 0,
+          "max_reported_kv_cache_usage_fraction": 0.036552946389011964,
+          "preemption_events": 0,
+          "speculative": {
+            "status": "unavailable"
+          }
+        },
+        {
+          "workload": {
+            "id": "concurrency-16",
+            "mode": "closed",
+            "concurrency": 16
+          },
+          "repeat": 0,
+          "offered": 64,
+          "completed": 64,
+          "exact_runs": 64,
+          "failures": [],
+          "output_tokens_per_second": 425.2950905472025,
+          "ttft_p99_ms": 566.6173419356346,
+          "tpot_p99_ms": 34.82288096340433,
+          "e2e_p99_ms": 1275.1328678242862,
+          "scheduled_observed": 64,
+          "completed_output_tokens": 2048,
+          "allocated_target_kv_blocks": 4515,
+          "peak_private_visual_rows_at_proposal_boundary_to_date": null,
+          "max_reported_running_requests": 16,
+          "max_reported_waiting_requests": 0,
+          "max_reported_kv_cache_usage_fraction": 0.06446610544971199,
+          "preemption_events": 0,
+          "speculative": {
+            "status": "unavailable"
+          }
+        },
+        {
+          "workload": {
+            "id": "concurrency-32",
+            "mode": "closed",
+            "concurrency": 32
+          },
+          "repeat": 0,
+          "offered": 64,
+          "completed": 64,
+          "exact_runs": 64,
+          "failures": [],
+          "output_tokens_per_second": 570.4064780424798,
+          "ttft_p99_ms": 1110.2969522215426,
+          "tpot_p99_ms": 49.89751168136154,
+          "e2e_p99_ms": 1859.0384208224714,
+          "scheduled_observed": 64,
+          "completed_output_tokens": 2048,
+          "allocated_target_kv_blocks": 4515,
+          "peak_private_visual_rows_at_proposal_boundary_to_date": null,
+          "max_reported_running_requests": 32,
+          "max_reported_waiting_requests": 0,
+          "max_reported_kv_cache_usage_fraction": 0.12893221089942397,
+          "preemption_events": 0,
+          "speculative": {
+            "status": "unavailable"
+          }
+        },
+        {
+          "workload": {
+            "id": "concurrency-64",
+            "mode": "closed",
+            "concurrency": 64
+          },
+          "repeat": 0,
+          "offered": 64,
+          "completed": 64,
+          "exact_runs": 64,
+          "failures": [],
+          "output_tokens_per_second": 698.4973054930291,
+          "ttft_p99_ms": 2137.879511769861,
+          "tpot_p99_ms": 79.81892352983836,
+          "e2e_p99_ms": 2931.1248796619475,
+          "scheduled_observed": 64,
+          "completed_output_tokens": 2048,
+          "allocated_target_kv_blocks": 4515,
+          "peak_private_visual_rows_at_proposal_boundary_to_date": null,
+          "max_reported_running_requests": 64,
+          "max_reported_waiting_requests": 16,
+          "max_reported_kv_cache_usage_fraction": 0.25786442179884805,
+          "preemption_events": 0,
+          "speculative": {
+            "status": "unavailable"
+          }
+        },
+        {
+          "workload": {
+            "id": "poisson-8.0",
+            "mode": "poisson",
+            "rate": 8.0,
+            "offsets_s": [
+              0.1275075359093501,
+              0.13067364078969246,
+              0.17087664879906317,
+              0.20244992200782735,
+              0.3691490061088377,
+              0.5102956322086618,
+              0.7887066446525843,
+              0.800075695228405,
+              0.8685814651529664,
+              0.8723627373038862,
+              0.9032023242988643,
+              0.9911917652821335,
+              0.9945535657421719,
+              1.022265024387632,
+              1.1534515245404533,
+              1.2518676813207534,
+              1.2829959836916065,
+              1.3942220719793268,
+              1.601439333757214,
+              1.6022543298264973,
+              1.8071250625878161,
+              1.9568488052095017,
+              2.008835691021824,
+              2.029958974532733,
+              2.423899305587521,
+              2.4751954218226566,
+              2.4873620032401513,
+              2.5000768388646053,
+              2.7351460565687478,
+              2.8508522399382494,
+              3.0565684823639065,
+              3.22011103616969,
+              3.316156339173461,
+              3.7681832373847137,
+              3.827642572740837,
+              3.9280241659266477,
+              4.149081788999835,
+              4.2695438146406905,
+              4.516841306558617,
+              4.624493299227223,
+              4.7769094957582015,
+              4.782772938290313,
+              4.815102809583708,
+              4.8578063917311685,
+              4.868200832038542,
+              4.901325316587542,
+              4.914634545901476,
+              4.955346243397513,
+              5.081563102839324,
+              5.138296356579338,
+              5.196086700360894,
+              5.225474014917611,
+              5.26429643006011,
+              5.609190529228301,
+              5.739718608566536,
+              5.857141462066069,
+              5.880604260235959,
+              6.043867317325007,
+              6.066168842425999,
+              6.125813575762793,
+              6.695639371818051,
+              6.823345694375581,
+              6.925104703146514,
+              7.069349551813437
+            ]
+          },
+          "repeat": 0,
+          "offered": 64,
+          "completed": 64,
+          "exact_runs": 64,
+          "failures": [],
+          "output_tokens_per_second": 264.08101340302267,
+          "ttft_p99_ms": 180.62813002616167,
+          "tpot_p99_ms": 36.20020486354347,
+          "e2e_p99_ms": 1224.4221784546971,
+          "scheduled_observed": 64,
+          "completed_output_tokens": 2048,
+          "allocated_target_kv_blocks": 4515,
+          "peak_private_visual_rows_at_proposal_boundary_to_date": null,
+          "max_reported_running_requests": 16,
+          "max_reported_waiting_requests": 0,
+          "max_reported_kv_cache_usage_fraction": 0.06313690739920252,
+          "preemption_events": 0,
+          "speculative": {
+            "status": "unavailable"
+          }
+        },
+        {
+          "workload": {
+            "id": "burst-32",
+            "mode": "burst",
+            "size": 32,
+            "interval_s": 1.0,
+            "offsets_s": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0
+            ]
+          },
+          "repeat": 0,
+          "offered": 64,
+          "completed": 64,
+          "exact_runs": 64,
+          "failures": [],
+          "output_tokens_per_second": 692.5465266911931,
+          "ttft_p99_ms": 1196.0369508899748,
+          "tpot_p99_ms": 82.62630749433751,
+          "e2e_p99_ms": 2912.6629191823304,
+          "scheduled_observed": 64,
+          "completed_output_tokens": 2048,
+          "allocated_target_kv_blocks": 4515,
+          "peak_private_visual_rows_at_proposal_boundary_to_date": null,
+          "max_reported_running_requests": 64,
+          "max_reported_waiting_requests": 0,
+          "max_reported_kv_cache_usage_fraction": 0.2565352237483385,
+          "preemption_events": 0,
+          "speculative": {
+            "status": "unavailable"
+          }
+        }
+      ],
+      "vela_native_projected": [
+        {
+          "workload": {
+            "id": "concurrency-1",
+            "mode": "closed",
+            "concurrency": 1
+          },
+          "repeat": 0,
+          "offered": 64,
+          "completed": 64,
+          "exact_runs": 48,
+          "failures": [
+            {
+              "id": "concurrency-1-r0-000003",
+              "session_id": "coco-train-133680",
+              "index": 10,
+              "target": 1790,
+              "draft": 29388
+            },
+            {
+              "id": "concurrency-1-r0-000006",
+              "session_id": "coco-train-52087",
+              "index": 30,
+              "target": 21215,
+              "draft": 1
+            },
+            {
+              "id": "concurrency-1-r0-000011",
+              "session_id": "chartqa-train-130",
+              "index": 3,
+              "target": 9487,
+              "draft": 3897
+            },
+            {
+              "id": "concurrency-1-r0-000013",
+              "session_id": "coco-train-202658",
+              "index": 6,
+              "target": 14400,
+              "draft": 10078
+            },
+            {
+              "id": "concurrency-1-r0-000019",
+              "session_id": "coco-train-133680",
+              "index": 10,
+              "target": 1790,
+              "draft": 29388
+            },
+            {
+              "id": "concurrency-1-r0-000022",
+              "session_id": "coco-train-52087",
+              "index": 30,
+              "target": 21215,
+              "draft": 1
+            },
+            {
+              "id": "concurrency-1-r0-000027",
+              "session_id": "chartqa-train-130",
+              "index": 3,
+              "target": 9487,
+              "draft": 3897
+            },
+            {
+              "id": "concurrency-1-r0-000029",
+              "session_id": "coco-train-202658",
+              "index": 6,
+              "target": 14400,
+              "draft": 10078
+            },
+            {
+              "id": "concurrency-1-r0-000035",
+              "session_id": "coco-train-133680",
+              "index": 10,
+              "target": 1790,
+              "draft": 29388
+            },
+            {
+              "id": "concurrency-1-r0-000038",
+              "session_id": "coco-train-52087",
+              "index": 30,
+              "target": 21215,
+              "draft": 1
+            },
+            {
+              "id": "concurrency-1-r0-000043",
+              "session_id": "chartqa-train-130",
+              "index": 3,
+              "target": 9487,
+              "draft": 3897
+            },
+            {
+              "id": "concurrency-1-r0-000045",
+              "session_id": "coco-train-202658",
+              "index": 6,
+              "target": 14400,
+              "draft": 10078
+            },
+            {
+              "id": "concurrency-1-r0-000051",
+              "session_id": "coco-train-133680",
+              "index": 10,
+              "target": 1790,
+              "draft": 29388
+            },
+            {
+              "id": "concurrency-1-r0-000054",
+              "session_id": "coco-train-52087",
+              "index": 30,
+              "target": 21215,
+              "draft": 1
+            },
+            {
+              "id": "concurrency-1-r0-000059",
+              "session_id": "chartqa-train-130",
+              "index": 3,
+              "target": 9487,
+              "draft": 3897
+            },
+            {
+              "id": "concurrency-1-r0-000061",
+              "session_id": "coco-train-202658",
+              "index": 6,
+              "target": 14400,
+              "draft": 10078
+            }
+          ],
+          "output_tokens_per_second": 84.62172408210411,
+          "ttft_p99_ms": 156.9830388389524,
+          "tpot_p99_ms": 13.967311171394202,
+          "e2e_p99_ms": 519.8137682303786,
+          "scheduled_observed": 64,
+          "completed_output_tokens": 2048,
+          "allocated_target_kv_blocks": 3738,
+          "peak_private_visual_rows_at_proposal_boundary_to_date": 2185,
+          "max_reported_running_requests": 1,
+          "max_reported_waiting_requests": 0,
+          "max_reported_kv_cache_usage_fraction": 0.007760235483007749,
+          "preemption_events": 0,
+          "speculative": {
+            "status": "complete",
+            "rounds": 748,
+            "proposed": 5236,
+            "accepted": 1296,
+            "accepted_draft_tokens_per_round": 1.732620320855615,
+            "accepted_draft_fraction": 0.2475171886936593,
+            "definition": "accepted draft tokens only; no synthetic +1 bonus"
+          }
+        },
+        {
+          "workload": {
+            "id": "concurrency-8",
+            "mode": "closed",
+            "concurrency": 8
+          },
+          "repeat": 0,
+          "offered": 64,
+          "completed": 64,
+          "exact_runs": 38,
+          "failures": [
+            {
+              "id": "concurrency-8-r0-000003",
+              "session_id": "coco-train-133680",
+              "index": 15,
+              "target": 323,
+              "draft": 34986
+            },
+            {
+              "id": "concurrency-8-r0-000004",
+              "session_id": "coco-train-459912",
+              "index": 9,
+              "target": 264,
+              "draft": 458
+            },
+            {
+              "id": "concurrency-8-r0-000010",
+              "session_id": "coco-train-560591",
+              "index": 30,
+              "target": 2613,
+              "draft": 6623
+            },
+            {
+              "id": "concurrency-8-r0-000011",
+              "session_id": "chartqa-train-130",
+              "index": 3,
+              "target": 3897,
+              "draft": 9487
+            },
+            {
+              "id": "concurrency-8-r0-000013",
+              "session_id": "coco-train-202658",
+              "index": 19,
+              "target": 304,
+              "draft": 389
+            },
+            {
+              "id": "concurrency-8-r0-000017",
+              "session_id": "coco-train-141172",
+              "index": 0,
+              "target": 32,
+              "draft": 1986
+            },
+            {
+              "id": "concurrency-8-r0-000018",
+              "session_id": "coco-train-505386",
+              "index": 7,
+              "target": 10078,
+              "draft": 23925
+            },
+            {
+              "id": "concurrency-8-r0-000019",
+              "session_id": "coco-train-133680",
+              "index": 10,
+              "target": 29388,
+              "draft": 1790
+            },
+            {
+              "id": "concurrency-8-r0-000020",
+              "session_id": "coco-train-459912",
+              "index": 21,
+              "target": 11499,
+              "draft": 42235
+            },
+            {
+              "id": "concurrency-8-r0-000022",
+              "session_id": "coco-train-52087",
+              "index": 5,
+              "target": 6176,
+              "draft": 96301
+            },
+            {
+              "id": "concurrency-8-r0-000028",
+              "session_id": "chartqa-train-10",
+              "index": 11,
+              "target": 369,
+              "draft": 389
+            },
+            {
+              "id": "concurrency-8-r0-000030",
+              "session_id": "chartqa-train-270",
+              "index": 23,
+              "target": 11,
+              "draft": 389
+            },
+            {
+              "id": "concurrency-8-r0-000032",
+              "session_id": "coco-train-507362",
+              "index": 11,
+              "target": 3729,
+              "draft": 11
+            },
+            {
+              "id": "concurrency-8-r0-000033",
+              "session_id": "coco-train-141172",
+              "index": 10,
+              "target": 700,
+              "draft": 1526
+            },
+            {
+              "id": "concurrency-8-r0-000035",
+              "session_id": "coco-train-133680",
+              "index": 2,
+              "target": 12233,
+              "draft": 304
+            },
+            {
+              "id": "concurrency-8-r0-000036",
+              "session_id": "coco-train-459912",
+              "index": 9,
+              "target": 264,
+              "draft": 458
+            },
+            {
+              "id": "concurrency-8-r0-000038",
+              "session_id": "coco-train-52087",
+              "index": 2,
+              "target": 374,
+              "draft": 304
+            },
+            {
+              "id": "concurrency-8-r0-000040",
+              "session_id": "coco-train-232223",
+              "index": 1,
+              "target": 47394,
+              "draft": 24860
+            },
+            {
+              "id": "concurrency-8-r0-000042",
+              "session_id": "coco-train-560591",
+              "index": 30,
+              "target": 2613,
+              "draft": 6623
+            },
+            {
+              "id": "concurrency-8-r0-000044",
+              "session_id": "chartqa-train-10",
+              "index": 11,
+              "target": 369,
+              "draft": 389
+            },
+            {
+              "id": "concurrency-8-r0-000052",
+              "session_id": "coco-train-459912",
+              "index": 21,
+              "target": 11499,
+              "draft": 42235
+            },
+            {
+              "id": "concurrency-8-r0-000054",
+              "session_id": "coco-train-52087",
+              "index": 5,
+              "target": 6176,
+              "draft": 96301
+            },
+            {
+              "id": "concurrency-8-r0-000056",
+              "session_id": "coco-train-232223",
+              "index": 1,
+              "target": 47394,
+              "draft": 24860
+            },
+            {
+              "id": "concurrency-8-r0-000059",
+              "session_id": "chartqa-train-130",
+              "index": 3,
+              "target": 9487,
+              "draft": 3897
+            },
+            {
+              "id": "concurrency-8-r0-000060",
+              "session_id": "chartqa-train-10",
+              "index": 11,
+              "target": 369,
+              "draft": 389
+            },
+            {
+              "id": "concurrency-8-r0-000061",
+              "session_id": "coco-train-202658",
+              "index": 19,
+              "target": 304,
+              "draft": 389
+            }
+          ],
+          "output_tokens_per_second": 236.1837003818315,
+          "ttft_p99_ms": 391.3791982829571,
+          "tpot_p99_ms": 46.058310055203975,
+          "e2e_p99_ms": 1581.1481175944207,
+          "scheduled_observed": 64,
+          "completed_output_tokens": 2048,
+          "allocated_target_kv_blocks": 3738,
+          "peak_private_visual_rows_at_proposal_boundary_to_date": 2185,
+          "max_reported_running_requests": 8,
+          "max_reported_waiting_requests": 0,
+          "max_reported_kv_cache_usage_fraction": 0.04468825260904474,
+          "preemption_events": 0,
+          "speculative": {
+            "status": "complete",
+            "rounds": 739,
+            "proposed": 5173,
+            "accepted": 1294,
+            "accepted_draft_tokens_per_round": 1.7510148849797023,
+            "accepted_draft_fraction": 0.2501449835685289,
+            "definition": "accepted draft tokens only; no synthetic +1 bonus"
+          }
+        },
+        {
+          "workload": {
+            "id": "concurrency-16",
+            "mode": "closed",
+            "concurrency": 16
+          },
+          "repeat": 0,
+          "offered": 64,
+          "completed": 64,
+          "exact_runs": 39,
+          "failures": [
+            {
+              "id": "concurrency-16-r0-000002",
+              "session_id": "coco-train-505386",
+              "index": 7,
+              "target": 10078,
+              "draft": 23925
+            },
+            {
+              "id": "concurrency-16-r0-000004",
+              "session_id": "coco-train-459912",
+              "index": 21,
+              "target": 11499,
+              "draft": 42235
+            },
+            {
+              "id": "concurrency-16-r0-000008",
+              "session_id": "coco-train-232223",
+              "index": 1,
+              "target": 47394,
+              "draft": 24860
+            },
+            {
+              "id": "concurrency-16-r0-000011",
+              "session_id": "chartqa-train-130",
+              "index": 3,
+              "target": 9487,
+              "draft": 3897
+            },
+            {
+              "id": "concurrency-16-r0-000012",
+              "session_id": "chartqa-train-10",
+              "index": 11,
+              "target": 369,
+              "draft": 389
+            },
+            {
+              "id": "concurrency-16-r0-000014",
+              "session_id": "chartqa-train-270",
+              "index": 3,
+              "target": 3897,
+              "draft": 1555
+            },
+            {
+              "id": "concurrency-16-r0-000016",
+              "session_id": "coco-train-507362",
+              "index": 11,
+              "target": 3729,
+              "draft": 11
+            },
+            {
+              "id": "concurrency-16-r0-000018",
+              "session_id": "coco-train-505386",
+              "index": 1,
+              "target": 374,
+              "draft": 3691
+            },
+            {
+              "id": "concurrency-16-r0-000022",
+              "session_id": "coco-train-52087",
+              "index": 5,
+              "target": 6176,
+              "draft": 96301
+            },
+            {
+              "id": "concurrency-16-r0-000024",
+              "session_id": "coco-train-232223",
+              "index": 1,
+              "target": 24860,
+              "draft": 47394
+            },
+            {
+              "id": "concurrency-16-r0-000026",
+              "session_id": "coco-train-560591",
+              "index": 11,
+              "target": 30188,
+              "draft": 34228
+            },
+            {
+              "id": "concurrency-16-r0-000027",
+              "session_id": "chartqa-train-130",
+              "index": 3,
+              "target": 9487,
+              "draft": 3897
+            },
+            {
+              "id": "concurrency-16-r0-000028",
+              "session_id": "chartqa-train-10",
+              "index": 11,
+              "target": 389,
+              "draft": 369
+            },
+            {
+              "id": "concurrency-16-r0-000029",
+              "session_id": "coco-train-202658",
+              "index": 4,
+              "target": 4158,
+              "draft": 18595
+            },
+            {
+              "id": "concurrency-16-r0-000033",
+              "session_id": "coco-train-141172",
+              "index": 0,
+              "target": 32,
+              "draft": 1986
+            },
+            {
+              "id": "concurrency-16-r0-000035",
+              "session_id": "coco-train-133680",
+              "index": 2,
+              "target": 12233,
+              "draft": 304
+            },
+            {
+              "id": "concurrency-16-r0-000036",
+              "session_id": "coco-train-459912",
+              "index": 18,
+              "target": 10199,
+              "draft": 96517
+            },
+            {
+              "id": "concurrency-16-r0-000038",
+              "session_id": "coco-train-52087",
+              "index": 2,
+              "target": 374,
+              "draft": 304
+            },
+            {
+              "id": "concurrency-16-r0-000044",
+              "session_id": "chartqa-train-10",
+              "index": 11,
+              "target": 389,
+              "draft": 369
+            },
+            {
+              "id": "concurrency-16-r0-000049",
+              "session_id": "coco-train-141172",
+              "index": 12,
+              "target": 6006,
+              "draft": 8251
+            },
+            {
+              "id": "concurrency-16-r0-000051",
+              "session_id": "coco-train-133680",
+              "index": 2,
+              "target": 12233,
+              "draft": 304
+            },
+            {
+              "id": "concurrency-16-r0-000052",
+              "session_id": "coco-train-459912",
+              "index": 18,
+              "target": 10199,
+              "draft": 96517
+            },
+            {
+              "id": "concurrency-16-r0-000054",
+              "session_id": "coco-train-52087",
+              "index": 2,
+              "target": 374,
+              "draft": 304
+            },
+            {
+              "id": "concurrency-16-r0-000056",
+              "session_id": "coco-train-232223",
+              "index": 14,
+              "target": 17006,
+              "draft": 22798
+            },
+            {
+              "id": "concurrency-16-r0-000061",
+              "session_id": "coco-train-202658",
+              "index": 4,
+              "target": 18595,
+              "draft": 4158
+            }
+          ],
+          "output_tokens_per_second": 268.42497287763393,
+          "ttft_p99_ms": 744.446125254035,
+          "tpot_p99_ms": 79.61747047341159,
+          "e2e_p99_ms": 2807.0709360018373,
+          "scheduled_observed": 64,
+          "completed_output_tokens": 2048,
+          "allocated_target_kv_blocks": 3738,
+          "peak_private_visual_rows_at_proposal_boundary_to_date": 4035,
+          "max_reported_running_requests": 16,
+          "max_reported_waiting_requests": 0,
+          "max_reported_kv_cache_usage_fraction": 0.07920792079207917,
+          "preemption_events": 0,
+          "speculative": {
+            "status": "complete",
+            "rounds": 732,
+            "proposed": 5124,
+            "accepted": 1306,
+            "accepted_draft_tokens_per_round": 1.784153005464481,
+            "accepted_draft_fraction": 0.25487900078064013,
+            "definition": "accepted draft tokens only; no synthetic +1 bonus"
+          }
+        },
+        {
+          "workload": {
+            "id": "concurrency-32",
+            "mode": "closed",
+            "concurrency": 32
+          },
+          "repeat": 0,
+          "offered": 64,
+          "completed": 64,
+          "exact_runs": 37,
+          "failures": [
+            {
+              "id": "concurrency-32-r0-000000",
+              "session_id": "coco-train-507362",
+              "index": 11,
+              "target": 3729,
+              "draft": 11
+            },
+            {
+              "id": "concurrency-32-r0-000001",
+              "session_id": "coco-train-141172",
+              "index": 10,
+              "target": 700,
+              "draft": 1526
+            },
+            {
+              "id": "concurrency-32-r0-000003",
+              "session_id": "coco-train-133680",
+              "index": 2,
+              "target": 12233,
+              "draft": 304
+            },
+            {
+              "id": "concurrency-32-r0-000004",
+              "session_id": "coco-train-459912",
+              "index": 9,
+              "target": 264,
+              "draft": 458
+            },
+            {
+              "id": "concurrency-32-r0-000006",
+              "session_id": "coco-train-52087",
+              "index": 2,
+              "target": 374,
+              "draft": 304
+            },
+            {
+              "id": "concurrency-32-r0-000008",
+              "session_id": "coco-train-232223",
+              "index": 1,
+              "target": 24860,
+              "draft": 47394
+            },
+            {
+              "id": "concurrency-32-r0-000009",
+              "session_id": "coco-train-203564",
+              "index": 28,
+              "target": 21810,
+              "draft": 16445
+            },
+            {
+              "id": "concurrency-32-r0-000017",
+              "session_id": "coco-train-141172",
+              "index": 19,
+              "target": 9104,
+              "draft": 9906
+            },
+            {
+              "id": "concurrency-32-r0-000018",
+              "session_id": "coco-train-505386",
+              "index": 7,
+              "target": 10078,
+              "draft": 23925
+            },
+            {
+              "id": "concurrency-32-r0-000022",
+              "session_id": "coco-train-52087",
+              "index": 13,
+              "target": 279,
+              "draft": 3015
+            },
+            {
+              "id": "concurrency-32-r0-000032",
+              "session_id": "coco-train-507362",
+              "index": 28,
+              "target": 32976,
+              "draft": 29214
+            },
+            {
+              "id": "concurrency-32-r0-000033",
+              "session_id": "coco-train-141172",
+              "index": 12,
+              "target": 6006,
+              "draft": 8251
+            },
+            {
+              "id": "concurrency-32-r0-000034",
+              "session_id": "coco-train-505386",
+              "index": 7,
+              "target": 23925,
+              "draft": 10078
+            },
+            {
+              "id": "concurrency-32-r0-000035",
+              "session_id": "coco-train-133680",
+              "index": 2,
+              "target": 12233,
+              "draft": 304
+            },
+            {
+              "id": "concurrency-32-r0-000036",
+              "session_id": "coco-train-459912",
+              "index": 21,
+              "target": 42235,
+              "draft": 11499
+            },
+            {
+              "id": "concurrency-32-r0-000041",
+              "session_id": "coco-train-203564",
+              "index": 23,
+              "target": 26931,
+              "draft": 11
+            },
+            {
+              "id": "concurrency-32-r0-000042",
+              "session_id": "coco-train-560591",
+              "index": 30,
+              "target": 2613,
+              "draft": 6623
+            },
+            {
+              "id": "concurrency-32-r0-000044",
+              "session_id": "chartqa-train-10",
+              "index": 11,
+              "target": 369,
+              "draft": 389
+            },
+            {
+              "id": "concurrency-32-r0-000045",
+              "session_id": "coco-train-202658",
+              "index": 27,
+              "target": 12785,
+              "draft": 22978
+            },
+            {
+              "id": "concurrency-32-r0-000048",
+              "session_id": "coco-train-507362",
+              "index": 6,
+              "target": 10300,
+              "draft": 3729
+            },
+            {
+              "id": "concurrency-32-r0-000049",
+              "session_id": "coco-train-141172",
+              "index": 2,
+              "target": 9777,
+              "draft": 323
+            },
+            {
+              "id": "concurrency-32-r0-000051",
+              "session_id": "coco-train-133680",
+              "index": 10,
+              "target": 29388,
+              "draft": 1790
+            },
+            {
+              "id": "concurrency-32-r0-000052",
+              "session_id": "coco-train-459912",
+              "index": 21,
+              "target": 42235,
+              "draft": 11499
+            },
+            {
+              "id": "concurrency-32-r0-000054",
+              "session_id": "coco-train-52087",
+              "index": 5,
+              "target": 96301,
+              "draft": 6176
+            },
+            {
+              "id": "concurrency-32-r0-000056",
+              "session_id": "coco-train-232223",
+              "index": 30,
+              "target": 17502,
+              "draft": 37652
+            },
+            {
+              "id": "concurrency-32-r0-000057",
+              "session_id": "coco-train-203564",
+              "index": 23,
+              "target": 26931,
+              "draft": 11
+            },
+            {
+              "id": "concurrency-32-r0-000061",
+              "session_id": "coco-train-202658",
+              "index": 27,
+              "target": 12785,
+              "draft": 22978
+            }
+          ],
+          "output_tokens_per_second": 278.5446742586536,
+          "ttft_p99_ms": 1342.373473867774,
+          "tpot_p99_ms": 145.9639003884888,
+          "e2e_p99_ms": 5567.365131080151,
+          "scheduled_observed": 64,
+          "completed_output_tokens": 2048,
+          "allocated_target_kv_blocks": 3738,
+          "peak_private_visual_rows_at_proposal_boundary_to_date": 7834,
+          "max_reported_running_requests": 32,
+          "max_reported_waiting_requests": 0,
+          "max_reported_kv_cache_usage_fraction": 0.15734546427615737,
+          "preemption_events": 0,
+          "speculative": {
+            "status": "complete",
+            "rounds": 737,
+            "proposed": 5159,
+            "accepted": 1308,
+            "accepted_draft_tokens_per_round": 1.7747625508819538,
+            "accepted_draft_fraction": 0.25353750726885055,
+            "definition": "accepted draft tokens only; no synthetic +1 bonus"
+          }
+        },
+        {
+          "workload": {
+            "id": "concurrency-64",
+            "mode": "closed",
+            "concurrency": 64
+          },
+          "repeat": 0,
+          "offered": 64,
+          "completed": 64,
+          "exact_runs": 38,
+          "failures": [
+            {
+              "id": "concurrency-64-r0-000000",
+              "session_id": "coco-train-507362",
+              "index": 11,
+              "target": 3729,
+              "draft": 11
+            },
+            {
+              "id": "concurrency-64-r0-000001",
+              "session_id": "coco-train-141172",
+              "index": 12,
+              "target": 6006,
+              "draft": 8251
+            },
+            {
+              "id": "concurrency-64-r0-000004",
+              "session_id": "coco-train-459912",
+              "index": 21,
+              "target": 11499,
+              "draft": 42235
+            },
+            {
+              "id": "concurrency-64-r0-000006",
+              "session_id": "coco-train-52087",
+              "index": 5,
+              "target": 6176,
+              "draft": 96301
+            },
+            {
+              "id": "concurrency-64-r0-000008",
+              "session_id": "coco-train-232223",
+              "index": 1,
+              "target": 47394,
+              "draft": 24860
+            },
+            {
+              "id": "concurrency-64-r0-000009",
+              "session_id": "coco-train-203564",
+              "index": 17,
+              "target": 3691,
+              "draft": 3460
+            },
+            {
+              "id": "concurrency-64-r0-000010",
+              "session_id": "coco-train-560591",
+              "index": 11,
+              "target": 30188,
+              "draft": 34228
+            },
+            {
+              "id": "concurrency-64-r0-000020",
+              "session_id": "coco-train-459912",
+              "index": 28,
+              "target": 8592,
+              "draft": 6109
+            },
+            {
+              "id": "concurrency-64-r0-000026",
+              "session_id": "coco-train-560591",
+              "index": 11,
+              "target": 30188,
+              "draft": 34228
+            },
+            {
+              "id": "concurrency-64-r0-000036",
+              "session_id": "coco-train-459912",
+              "index": 28,
+              "target": 8592,
+              "draft": 6109
+            },
+            {
+              "id": "concurrency-64-r0-000041",
+              "session_id": "coco-train-203564",
+              "index": 28,
+              "target": 21810,
+              "draft": 16445
+            },
+            {
+              "id": "concurrency-64-r0-000042",
+              "session_id": "coco-train-560591",
+              "index": 30,
+              "target": 6623,
+              "draft": 2613
+            },
+            {
+              "id": "concurrency-64-r0-000044",
+              "session_id": "chartqa-train-10",
+              "index": 11,
+              "target": 389,
+              "draft": 369
+            },
+            {
+              "id": "concurrency-64-r0-000045",
+              "session_id": "coco-train-202658",
+              "index": 27,
+              "target": 22978,
+              "draft": 12785
+            },
+            {
+              "id": "concurrency-64-r0-000046",
+              "session_id": "chartqa-train-270",
+              "index": 3,
+              "target": 1555,
+              "draft": 3897
+            },
+            {
+              "id": "concurrency-64-r0-000048",
+              "session_id": "coco-train-507362",
+              "index": 11,
+              "target": 3729,
+              "draft": 11
+            },
+            {
+              "id": "concurrency-64-r0-000049",
+              "session_id": "coco-train-141172",
+              "index": 12,
+              "target": 8251,
+              "draft": 6006
+            },
+            {
+              "id": "concurrency-64-r0-000050",
+              "session_id": "coco-train-505386",
+              "index": 7,
+              "target": 23925,
+              "draft": 10078
+            },
+            {
+              "id": "concurrency-64-r0-000051",
+              "session_id": "coco-train-133680",
+              "index": 2,
+              "target": 12233,
+              "draft": 304
+            },
+            {
+              "id": "concurrency-64-r0-000052",
+              "session_id": "coco-train-459912",
+              "index": 21,
+              "target": 11499,
+              "draft": 42235
+            },
+            {
+              "id": "concurrency-64-r0-000054",
+              "session_id": "coco-train-52087",
+              "index": 5,
+              "target": 96301,
+              "draft": 6176
+            },
+            {
+              "id": "concurrency-64-r0-000057",
+              "session_id": "coco-train-203564",
+              "index": 28,
+              "target": 21810,
+              "draft": 16445
+            },
+            {
+              "id": "concurrency-64-r0-000058",
+              "session_id": "coco-train-560591",
+              "index": 30,
+              "target": 6623,
+              "draft": 2613
+            },
+            {
+              "id": "concurrency-64-r0-000060",
+              "session_id": "chartqa-train-10",
+              "index": 11,
+              "target": 389,
+              "draft": 369
+            },
+            {
+              "id": "concurrency-64-r0-000061",
+              "session_id": "coco-train-202658",
+              "index": 27,
+              "target": 22978,
+              "draft": 12785
+            },
+            {
+              "id": "concurrency-64-r0-000062",
+              "session_id": "chartqa-train-270",
+              "index": 3,
+              "target": 1555,
+              "draft": 3897
+            }
+          ],
+          "output_tokens_per_second": 288.16080269308173,
+          "ttft_p99_ms": 2772.347529232502,
+          "tpot_p99_ms": 207.96495933626446,
+          "e2e_p99_ms": 7090.304664820433,
+          "scheduled_observed": 64,
+          "completed_output_tokens": 2048,
+          "allocated_target_kv_blocks": 3738,
+          "peak_private_visual_rows_at_proposal_boundary_to_date": 15096,
+          "max_reported_running_requests": 64,
+          "max_reported_waiting_requests": 23,
+          "max_reported_kv_cache_usage_fraction": 0.312014985282312,
+          "preemption_events": 0,
+          "speculative": {
+            "status": "complete",
+            "rounds": 736,
+            "proposed": 5152,
+            "accepted": 1318,
+            "accepted_draft_tokens_per_round": 1.7907608695652173,
+            "accepted_draft_fraction": 0.25582298136645965,
+            "definition": "accepted draft tokens only; no synthetic +1 bonus"
+          }
+        },
+        {
+          "workload": {
+            "id": "poisson-8.0",
+            "mode": "poisson",
+            "rate": 8.0,
+            "offsets_s": [
+              0.1275075359093501,
+              0.13067364078969246,
+              0.17087664879906317,
+              0.20244992200782735,
+              0.3691490061088377,
+              0.5102956322086618,
+              0.7887066446525843,
+              0.800075695228405,
+              0.8685814651529664,
+              0.8723627373038862,
+              0.9032023242988643,
+              0.9911917652821335,
+              0.9945535657421719,
+              1.022265024387632,
+              1.1534515245404533,
+              1.2518676813207534,
+              1.2829959836916065,
+              1.3942220719793268,
+              1.601439333757214,
+              1.6022543298264973,
+              1.8071250625878161,
+              1.9568488052095017,
+              2.008835691021824,
+              2.029958974532733,
+              2.423899305587521,
+              2.4751954218226566,
+              2.4873620032401513,
+              2.5000768388646053,
+              2.7351460565687478,
+              2.8508522399382494,
+              3.0565684823639065,
+              3.22011103616969,
+              3.316156339173461,
+              3.7681832373847137,
+              3.827642572740837,
+              3.9280241659266477,
+              4.149081788999835,
+              4.2695438146406905,
+              4.516841306558617,
+              4.624493299227223,
+              4.7769094957582015,
+              4.782772938290313,
+              4.815102809583708,
+              4.8578063917311685,
+              4.868200832038542,
+              4.901325316587542,
+              4.914634545901476,
+              4.955346243397513,
+              5.081563102839324,
+              5.138296356579338,
+              5.196086700360894,
+              5.225474014917611,
+              5.26429643006011,
+              5.609190529228301,
+              5.739718608566536,
+              5.857141462066069,
+              5.880604260235959,
+              6.043867317325007,
+              6.066168842425999,
+              6.125813575762793,
+              6.695639371818051,
+              6.823345694375581,
+              6.925104703146514,
+              7.069349551813437
+            ]
+          },
+          "repeat": 0,
+          "offered": 64,
+          "completed": 64,
+          "exact_runs": 44,
+          "failures": [
+            {
+              "id": "poisson-8.0-r0-000008",
+              "session_id": "coco-train-232223",
+              "index": 1,
+              "target": 24860,
+              "draft": 47394
+            },
+            {
+              "id": "poisson-8.0-r0-000009",
+              "session_id": "coco-train-203564",
+              "index": 17,
+              "target": 3691,
+              "draft": 3460
+            },
+            {
+              "id": "poisson-8.0-r0-000010",
+              "session_id": "coco-train-560591",
+              "index": 30,
+              "target": 6623,
+              "draft": 2613
+            },
+            {
+              "id": "poisson-8.0-r0-000012",
+              "session_id": "chartqa-train-10",
+              "index": 11,
+              "target": 389,
+              "draft": 369
+            },
+            {
+              "id": "poisson-8.0-r0-000019",
+              "session_id": "coco-train-133680",
+              "index": 10,
+              "target": 1790,
+              "draft": 29388
+            },
+            {
+              "id": "poisson-8.0-r0-000022",
+              "session_id": "coco-train-52087",
+              "index": 13,
+              "target": 3015,
+              "draft": 279
+            },
+            {
+              "id": "poisson-8.0-r0-000026",
+              "session_id": "coco-train-560591",
+              "index": 30,
+              "target": 6623,
+              "draft": 2613
+            },
+            {
+              "id": "poisson-8.0-r0-000027",
+              "session_id": "chartqa-train-130",
+              "index": 3,
+              "target": 9487,
+              "draft": 3897
+            },
+            {
+              "id": "poisson-8.0-r0-000033",
+              "session_id": "coco-train-141172",
+              "index": 12,
+              "target": 8251,
+              "draft": 6006
+            },
+            {
+              "id": "poisson-8.0-r0-000035",
+              "session_id": "coco-train-133680",
+              "index": 10,
+              "target": 29388,
+              "draft": 1790
+            },
+            {
+              "id": "poisson-8.0-r0-000038",
+              "session_id": "coco-train-52087",
+              "index": 5,
+              "target": 6176,
+              "draft": 96301
+            },
+            {
+              "id": "poisson-8.0-r0-000041",
+              "session_id": "coco-train-203564",
+              "index": 28,
+              "target": 21810,
+              "draft": 16445
+            },
+            {
+              "id": "poisson-8.0-r0-000042",
+              "session_id": "coco-train-560591",
+              "index": 30,
+              "target": 6623,
+              "draft": 2613
+            },
+            {
+              "id": "poisson-8.0-r0-000045",
+              "session_id": "coco-train-202658",
+              "index": 0,
+              "target": 1986,
+              "draft": 32
+            },
+            {
+              "id": "poisson-8.0-r0-000046",
+              "session_id": "chartqa-train-270",
+              "index": 23,
+              "target": 11,
+              "draft": 389
+            },
+            {
+              "id": "poisson-8.0-r0-000049",
+              "session_id": "coco-train-141172",
+              "index": 10,
+              "target": 1526,
+              "draft": 700
+            },
+            {
+              "id": "poisson-8.0-r0-000052",
+              "session_id": "coco-train-459912",
+              "index": 21,
+              "target": 42235,
+              "draft": 11499
+            },
+            {
+              "id": "poisson-8.0-r0-000054",
+              "session_id": "coco-train-52087",
+              "index": 17,
+              "target": 11,
+              "draft": 13
+            },
+            {
+              "id": "poisson-8.0-r0-000058",
+              "session_id": "coco-train-560591",
+              "index": 30,
+              "target": 6623,
+              "draft": 2613
+            },
+            {
+              "id": "poisson-8.0-r0-000061",
+              "session_id": "coco-train-202658",
+              "index": 4,
+              "target": 4158,
+              "draft": 18595
+            }
+          ],
+          "output_tokens_per_second": 256.93527527290064,
+          "ttft_p99_ms": 441.348576247692,
+          "tpot_p99_ms": 78.72655868289931,
+          "e2e_p99_ms": 2662.101486362517,
+          "scheduled_observed": 64,
+          "completed_output_tokens": 2048,
+          "allocated_target_kv_blocks": 3738,
+          "peak_private_visual_rows_at_proposal_boundary_to_date": 15096,
+          "max_reported_running_requests": 21,
+          "max_reported_waiting_requests": 0,
+          "max_reported_kv_cache_usage_fraction": 0.10382659887610379,
+          "preemption_events": 0,
+          "speculative": {
+            "status": "complete",
+            "rounds": 726,
+            "proposed": 5082,
+            "accepted": 1306,
+            "accepted_draft_tokens_per_round": 1.7988980716253444,
+            "accepted_draft_fraction": 0.2569854388036206,
+            "definition": "accepted draft tokens only; no synthetic +1 bonus"
+          }
+        },
+        {
+          "workload": {
+            "id": "burst-32",
+            "mode": "burst",
+            "size": 32,
+            "interval_s": 1.0,
+            "offsets_s": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0
+            ]
+          },
+          "repeat": 0,
+          "offered": 64,
+          "completed": 64,
+          "exact_runs": 32,
+          "failures": [
+            {
+              "id": "burst-32-r0-000003",
+              "session_id": "coco-train-133680",
+              "index": 10,
+              "target": 29388,
+              "draft": 1790
+            },
+            {
+              "id": "burst-32-r0-000004",
+              "session_id": "coco-train-459912",
+              "index": 18,
+              "target": 10199,
+              "draft": 96517
+            },
+            {
+              "id": "burst-32-r0-000005",
+              "session_id": "chartqa-train-262",
+              "index": 4,
+              "target": 4771,
+              "draft": 9487
+            },
+            {
+              "id": "burst-32-r0-000006",
+              "session_id": "coco-train-52087",
+              "index": 5,
+              "target": 6176,
+              "draft": 96301
+            },
+            {
+              "id": "burst-32-r0-000008",
+              "session_id": "coco-train-232223",
+              "index": 14,
+              "target": 17006,
+              "draft": 22798
+            },
+            {
+              "id": "burst-32-r0-000009",
+              "session_id": "coco-train-203564",
+              "index": 17,
+              "target": 3691,
+              "draft": 3460
+            },
+            {
+              "id": "burst-32-r0-000016",
+              "session_id": "coco-train-507362",
+              "index": 11,
+              "target": 3729,
+              "draft": 11
+            },
+            {
+              "id": "burst-32-r0-000017",
+              "session_id": "coco-train-141172",
+              "index": 19,
+              "target": 9104,
+              "draft": 9906
+            },
+            {
+              "id": "burst-32-r0-000018",
+              "session_id": "coco-train-505386",
+              "index": 7,
+              "target": 23925,
+              "draft": 10078
+            },
+            {
+              "id": "burst-32-r0-000019",
+              "session_id": "coco-train-133680",
+              "index": 2,
+              "target": 12233,
+              "draft": 304
+            },
+            {
+              "id": "burst-32-r0-000020",
+              "session_id": "coco-train-459912",
+              "index": 9,
+              "target": 264,
+              "draft": 458
+            },
+            {
+              "id": "burst-32-r0-000022",
+              "session_id": "coco-train-52087",
+              "index": 14,
+              "target": 279,
+              "draft": 3015
+            },
+            {
+              "id": "burst-32-r0-000025",
+              "session_id": "coco-train-203564",
+              "index": 17,
+              "target": 3460,
+              "draft": 3691
+            },
+            {
+              "id": "burst-32-r0-000028",
+              "session_id": "chartqa-train-10",
+              "index": 11,
+              "target": 369,
+              "draft": 389
+            },
+            {
+              "id": "burst-32-r0-000030",
+              "session_id": "chartqa-train-270",
+              "index": 3,
+              "target": 3897,
+              "draft": 1555
+            },
+            {
+              "id": "burst-32-r0-000032",
+              "session_id": "coco-train-507362",
+              "index": 20,
+              "target": 12711,
+              "draft": 87620
+            },
+            {
+              "id": "burst-32-r0-000035",
+              "session_id": "coco-train-133680",
+              "index": 2,
+              "target": 304,
+              "draft": 12233
+            },
+            {
+              "id": "burst-32-r0-000036",
+              "session_id": "coco-train-459912",
+              "index": 21,
+              "target": 11499,
+              "draft": 42235
+            },
+            {
+              "id": "burst-32-r0-000038",
+              "session_id": "coco-train-52087",
+              "index": 13,
+              "target": 3015,
+              "draft": 279
+            },
+            {
+              "id": "burst-32-r0-000040",
+              "session_id": "coco-train-232223",
+              "index": 30,
+              "target": 37652,
+              "draft": 17502
+            },
+            {
+              "id": "burst-32-r0-000042",
+              "session_id": "coco-train-560591",
+              "index": 30,
+              "target": 6623,
+              "draft": 2613
+            },
+            {
+              "id": "burst-32-r0-000043",
+              "session_id": "chartqa-train-130",
+              "index": 3,
+              "target": 3897,
+              "draft": 9487
+            },
+            {
+              "id": "burst-32-r0-000044",
+              "session_id": "chartqa-train-10",
+              "index": 11,
+              "target": 389,
+              "draft": 369
+            },
+            {
+              "id": "burst-32-r0-000045",
+              "session_id": "coco-train-202658",
+              "index": 19,
+              "target": 389,
+              "draft": 304
+            },
+            {
+              "id": "burst-32-r0-000048",
+              "session_id": "coco-train-507362",
+              "index": 20,
+              "target": 12711,
+              "draft": 87620
+            },
+            {
+              "id": "burst-32-r0-000051",
+              "session_id": "coco-train-133680",
+              "index": 2,
+              "target": 304,
+              "draft": 12233
+            },
+            {
+              "id": "burst-32-r0-000052",
+              "session_id": "coco-train-459912",
+              "index": 21,
+              "target": 11499,
+              "draft": 42235
+            },
+            {
+              "id": "burst-32-r0-000056",
+              "session_id": "coco-train-232223",
+              "index": 1,
+              "target": 24860,
+              "draft": 47394
+            },
+            {
+              "id": "burst-32-r0-000057",
+              "session_id": "coco-train-203564",
+              "index": 17,
+              "target": 3460,
+              "draft": 3691
+            },
+            {
+              "id": "burst-32-r0-000058",
+              "session_id": "coco-train-560591",
+              "index": 30,
+              "target": 6623,
+              "draft": 2613
+            },
+            {
+              "id": "burst-32-r0-000059",
+              "session_id": "chartqa-train-130",
+              "index": 3,
+              "target": 3897,
+              "draft": 9487
+            },
+            {
+              "id": "burst-32-r0-000062",
+              "session_id": "chartqa-train-270",
+              "index": 23,
+              "target": 11,
+              "draft": 389
+            }
+          ],
+          "output_tokens_per_second": 286.05156730767646,
+          "ttft_p99_ms": 2102.3981197737157,
+          "tpot_p99_ms": 215.0165839769667,
+          "e2e_p99_ms": 7128.458547275513,
+          "scheduled_observed": 64,
+          "completed_output_tokens": 2048,
+          "allocated_target_kv_blocks": 3738,
+          "peak_private_visual_rows_at_proposal_boundary_to_date": 15096,
+          "max_reported_running_requests": 64,
+          "max_reported_waiting_requests": 3,
+          "max_reported_kv_cache_usage_fraction": 0.3117473909553118,
+          "preemption_events": 0,
+          "speculative": {
+            "status": "complete",
+            "rounds": 748,
+            "proposed": 5236,
+            "accepted": 1292,
+            "accepted_draft_tokens_per_round": 1.7272727272727273,
+            "accepted_draft_fraction": 0.24675324675324675,
+            "definition": "accepted draft tokens only; no synthetic +1 bonus"
+          }
+        }
+      ],
+      "vela_native_borrowed": [
+        {
+          "workload": {
+            "id": "concurrency-1",
+            "mode": "closed",
+            "concurrency": 1
+          },
+          "repeat": 0,
+          "offered": 64,
+          "completed": 64,
+          "exact_runs": 48,
+          "failures": [
+            {
+              "id": "concurrency-1-r0-000003",
+              "session_id": "coco-train-133680",
+              "index": 10,
+              "target": 1790,
+              "draft": 29388
+            },
+            {
+              "id": "concurrency-1-r0-000006",
+              "session_id": "coco-train-52087",
+              "index": 30,
+              "target": 21215,
+              "draft": 1
+            },
+            {
+              "id": "concurrency-1-r0-000011",
+              "session_id": "chartqa-train-130",
+              "index": 3,
+              "target": 9487,
+              "draft": 3897
+            },
+            {
+              "id": "concurrency-1-r0-000013",
+              "session_id": "coco-train-202658",
+              "index": 6,
+              "target": 14400,
+              "draft": 10078
+            },
+            {
+              "id": "concurrency-1-r0-000019",
+              "session_id": "coco-train-133680",
+              "index": 10,
+              "target": 1790,
+              "draft": 29388
+            },
+            {
+              "id": "concurrency-1-r0-000022",
+              "session_id": "coco-train-52087",
+              "index": 30,
+              "target": 21215,
+              "draft": 1
+            },
+            {
+              "id": "concurrency-1-r0-000027",
+              "session_id": "chartqa-train-130",
+              "index": 3,
+              "target": 9487,
+              "draft": 3897
+            },
+            {
+              "id": "concurrency-1-r0-000029",
+              "session_id": "coco-train-202658",
+              "index": 6,
+              "target": 14400,
+              "draft": 10078
+            },
+            {
+              "id": "concurrency-1-r0-000035",
+              "session_id": "coco-train-133680",
+              "index": 10,
+              "target": 1790,
+              "draft": 29388
+            },
+            {
+              "id": "concurrency-1-r0-000038",
+              "session_id": "coco-train-52087",
+              "index": 30,
+              "target": 21215,
+              "draft": 1
+            },
+            {
+              "id": "concurrency-1-r0-000043",
+              "session_id": "chartqa-train-130",
+              "index": 3,
+              "target": 9487,
+              "draft": 3897
+            },
+            {
+              "id": "concurrency-1-r0-000045",
+              "session_id": "coco-train-202658",
+              "index": 6,
+              "target": 14400,
+              "draft": 10078
+            },
+            {
+              "id": "concurrency-1-r0-000051",
+              "session_id": "coco-train-133680",
+              "index": 10,
+              "target": 1790,
+              "draft": 29388
+            },
+            {
+              "id": "concurrency-1-r0-000054",
+              "session_id": "coco-train-52087",
+              "index": 30,
+              "target": 21215,
+              "draft": 1
+            },
+            {
+              "id": "concurrency-1-r0-000059",
+              "session_id": "chartqa-train-130",
+              "index": 3,
+              "target": 9487,
+              "draft": 3897
+            },
+            {
+              "id": "concurrency-1-r0-000061",
+              "session_id": "coco-train-202658",
+              "index": 6,
+              "target": 14400,
+              "draft": 10078
+            }
+          ],
+          "output_tokens_per_second": 77.49762089126492,
+          "ttft_p99_ms": 157.62318534776531,
+          "tpot_p99_ms": 14.288322258019639,
+          "e2e_p99_ms": 544.7728057019411,
+          "scheduled_observed": 64,
+          "completed_output_tokens": 2048,
+          "allocated_target_kv_blocks": 3738,
+          "peak_private_visual_rows_at_proposal_boundary_to_date": 0,
+          "max_reported_running_requests": 1,
+          "max_reported_waiting_requests": 0,
+          "max_reported_kv_cache_usage_fraction": 0.007760235483007749,
+          "preemption_events": 0,
+          "speculative": {
+            "status": "complete",
+            "rounds": 820,
+            "proposed": 5740,
+            "accepted": 1204,
+            "accepted_draft_tokens_per_round": 1.4682926829268292,
+            "accepted_draft_fraction": 0.2097560975609756,
+            "definition": "accepted draft tokens only; no synthetic +1 bonus"
+          }
+        },
+        {
+          "workload": {
+            "id": "concurrency-8",
+            "mode": "closed",
+            "concurrency": 8
+          },
+          "repeat": 0,
+          "offered": 64,
+          "completed": 64,
+          "exact_runs": 42,
+          "failures": [
+            {
+              "id": "concurrency-8-r0-000003",
+              "session_id": "coco-train-133680",
+              "index": 15,
+              "target": 323,
+              "draft": 34986
+            },
+            {
+              "id": "concurrency-8-r0-000004",
+              "session_id": "coco-train-459912",
+              "index": 9,
+              "target": 264,
+              "draft": 458
+            },
+            {
+              "id": "concurrency-8-r0-000010",
+              "session_id": "coco-train-560591",
+              "index": 11,
+              "target": 34228,
+              "draft": 30188
+            },
+            {
+              "id": "concurrency-8-r0-000016",
+              "session_id": "coco-train-507362",
+              "index": 11,
+              "target": 3729,
+              "draft": 11
+            },
+            {
+              "id": "concurrency-8-r0-000020",
+              "session_id": "coco-train-459912",
+              "index": 21,
+              "target": 11499,
+              "draft": 42235
+            },
+            {
+              "id": "concurrency-8-r0-000022",
+              "session_id": "coco-train-52087",
+              "index": 5,
+              "target": 6176,
+              "draft": 96301
+            },
+            {
+              "id": "concurrency-8-r0-000024",
+              "session_id": "coco-train-232223",
+              "index": 14,
+              "target": 17006,
+              "draft": 22798
+            },
+            {
+              "id": "concurrency-8-r0-000025",
+              "session_id": "coco-train-203564",
+              "index": 17,
+              "target": 3460,
+              "draft": 3691
+            },
+            {
+              "id": "concurrency-8-r0-000026",
+              "session_id": "coco-train-560591",
+              "index": 30,
+              "target": 2613,
+              "draft": 6623
+            },
+            {
+              "id": "concurrency-8-r0-000033",
+              "session_id": "coco-train-141172",
+              "index": 10,
+              "target": 700,
+              "draft": 1526
+            },
+            {
+              "id": "concurrency-8-r0-000034",
+              "session_id": "coco-train-505386",
+              "index": 7,
+              "target": 10078,
+              "draft": 23925
+            },
+            {
+              "id": "concurrency-8-r0-000035",
+              "session_id": "coco-train-133680",
+              "index": 2,
+              "target": 12233,
+              "draft": 304
+            },
+            {
+              "id": "concurrency-8-r0-000036",
+              "session_id": "coco-train-459912",
+              "index": 9,
+              "target": 264,
+              "draft": 458
+            },
+            {
+              "id": "concurrency-8-r0-000038",
+              "session_id": "coco-train-52087",
+              "index": 2,
+              "target": 374,
+              "draft": 304
+            },
+            {
+              "id": "concurrency-8-r0-000040",
+              "session_id": "coco-train-232223",
+              "index": 1,
+              "target": 47394,
+              "draft": 24860
+            },
+            {
+              "id": "concurrency-8-r0-000041",
+              "session_id": "coco-train-203564",
+              "index": 17,
+              "target": 3460,
+              "draft": 3691
+            },
+            {
+              "id": "concurrency-8-r0-000042",
+              "session_id": "coco-train-560591",
+              "index": 11,
+              "target": 34228,
+              "draft": 30188
+            },
+            {
+              "id": "concurrency-8-r0-000052",
+              "session_id": "coco-train-459912",
+              "index": 21,
+              "target": 11499,
+              "draft": 42235
+            },
+            {
+              "id": "concurrency-8-r0-000054",
+              "session_id": "coco-train-52087",
+              "index": 5,
+              "target": 6176,
+              "draft": 96301
+            },
+            {
+              "id": "concurrency-8-r0-000057",
+              "session_id": "coco-train-203564",
+              "index": 17,
+              "target": 3460,
+              "draft": 3691
+            },
+            {
+              "id": "concurrency-8-r0-000058",
+              "session_id": "coco-train-560591",
+              "index": 30,
+              "target": 2613,
+              "draft": 6623
+            },
+            {
+              "id": "concurrency-8-r0-000059",
+              "session_id": "chartqa-train-130",
+              "index": 3,
+              "target": 9487,
+              "draft": 3897
+            }
+          ],
+          "output_tokens_per_second": 211.70098567506454,
+          "ttft_p99_ms": 398.29637298360467,
+          "tpot_p99_ms": 42.99404063772771,
+          "e2e_p99_ms": 1529.9814296513794,
+          "scheduled_observed": 64,
+          "completed_output_tokens": 2048,
+          "allocated_target_kv_blocks": 3738,
+          "peak_private_visual_rows_at_proposal_boundary_to_date": 0,
+          "max_reported_running_requests": 8,
+          "max_reported_waiting_requests": 0,
+          "max_reported_kv_cache_usage_fraction": 0.04495584693604493,
+          "preemption_events": 0,
+          "speculative": {
+            "status": "complete",
+            "rounds": 832,
+            "proposed": 5824,
+            "accepted": 1195,
+            "accepted_draft_tokens_per_round": 1.4362980769230769,
+            "accepted_draft_fraction": 0.20518543956043955,
+            "definition": "accepted draft tokens only; no synthetic +1 bonus"
+          }
+        },
+        {
+          "workload": {
+            "id": "concurrency-16",
+            "mode": "closed",
+            "concurrency": 16
+          },
+          "repeat": 0,
+          "offered": 64,
+          "completed": 64,
+          "exact_runs": 29,
+          "failures": [
+            {
+              "id": "concurrency-16-r0-000001",
+              "session_id": "coco-train-141172",
+              "index": 12,
+              "target": 6006,
+              "draft": 8251
+            },
+            {
+              "id": "concurrency-16-r0-000004",
+              "session_id": "coco-train-459912",
+              "index": 9,
+              "target": 458,
+              "draft": 264
+            },
+            {
+              "id": "concurrency-16-r0-000006",
+              "session_id": "coco-train-52087",
+              "index": 5,
+              "target": 6176,
+              "draft": 96301
+            },
+            {
+              "id": "concurrency-16-r0-000008",
+              "session_id": "coco-train-232223",
+              "index": 1,
+              "target": 47394,
+              "draft": 24860
+            },
+            {
+              "id": "concurrency-16-r0-000009",
+              "session_id": "coco-train-203564",
+              "index": 15,
+              "target": 448,
+              "draft": 16445
+            },
+            {
+              "id": "concurrency-16-r0-000010",
+              "session_id": "coco-train-560591",
+              "index": 11,
+              "target": 34228,
+              "draft": 30188
+            },
+            {
+              "id": "concurrency-16-r0-000011",
+              "session_id": "chartqa-train-130",
+              "index": 3,
+              "target": 9487,
+              "draft": 3897
+            },
+            {
+              "id": "concurrency-16-r0-000013",
+              "session_id": "coco-train-202658",
+              "index": 4,
+              "target": 18595,
+              "draft": 4158
+            },
+            {
+              "id": "concurrency-16-r0-000014",
+              "session_id": "chartqa-train-270",
+              "index": 23,
+              "target": 11,
+              "draft": 389
+            },
+            {
+              "id": "concurrency-16-r0-000017",
+              "session_id": "coco-train-141172",
+              "index": 12,
+              "target": 6006,
+              "draft": 8251
+            },
+            {
+              "id": "concurrency-16-r0-000020",
+              "session_id": "coco-train-459912",
+              "index": 21,
+              "target": 11499,
+              "draft": 42235
+            },
+            {
+              "id": "concurrency-16-r0-000022",
+              "session_id": "coco-train-52087",
+              "index": 5,
+              "target": 6176,
+              "draft": 96301
+            },
+            {
+              "id": "concurrency-16-r0-000024",
+              "session_id": "coco-train-232223",
+              "index": 1,
+              "target": 24860,
+              "draft": 47394
+            },
+            {
+              "id": "concurrency-16-r0-000025",
+              "session_id": "coco-train-203564",
+              "index": 17,
+              "target": 3691,
+              "draft": 3460
+            },
+            {
+              "id": "concurrency-16-r0-000026",
+              "session_id": "coco-train-560591",
+              "index": 11,
+              "target": 30188,
+              "draft": 34228
+            },
+            {
+              "id": "concurrency-16-r0-000027",
+              "session_id": "chartqa-train-130",
+              "index": 29,
+              "target": 9487,
+              "draft": 13016
+            },
+            {
+              "id": "concurrency-16-r0-000028",
+              "session_id": "chartqa-train-10",
+              "index": 11,
+              "target": 389,
+              "draft": 369
+            },
+            {
+              "id": "concurrency-16-r0-000029",
+              "session_id": "coco-train-202658",
+              "index": 4,
+              "target": 4158,
+              "draft": 18595
+            },
+            {
+              "id": "concurrency-16-r0-000033",
+              "session_id": "coco-train-141172",
+              "index": 12,
+              "target": 6006,
+              "draft": 8251
+            },
+            {
+              "id": "concurrency-16-r0-000035",
+              "session_id": "coco-train-133680",
+              "index": 2,
+              "target": 12233,
+              "draft": 304
+            },
+            {
+              "id": "concurrency-16-r0-000036",
+              "session_id": "coco-train-459912",
+              "index": 9,
+              "target": 458,
+              "draft": 264
+            },
+            {
+              "id": "concurrency-16-r0-000038",
+              "session_id": "coco-train-52087",
+              "index": 2,
+              "target": 374,
+              "draft": 304
+            },
+            {
+              "id": "concurrency-16-r0-000040",
+              "session_id": "coco-train-232223",
+              "index": 30,
+              "target": 37652,
+              "draft": 17502
+            },
+            {
+              "id": "concurrency-16-r0-000041",
+              "session_id": "coco-train-203564",
+              "index": 17,
+              "target": 3691,
+              "draft": 3460
+            },
+            {
+              "id": "concurrency-16-r0-000043",
+              "session_id": "chartqa-train-130",
+              "index": 3,
+              "target": 3897,
+              "draft": 9487
+            },
+            {
+              "id": "concurrency-16-r0-000044",
+              "session_id": "chartqa-train-10",
+              "index": 11,
+              "target": 389,
+              "draft": 369
+            },
+            {
+              "id": "concurrency-16-r0-000048",
+              "session_id": "coco-train-507362",
+              "index": 11,
+              "target": 3729,
+              "draft": 11
+            },
+            {
+              "id": "concurrency-16-r0-000051",
+              "session_id": "coco-train-133680",
+              "index": 2,
+              "target": 12233,
+              "draft": 304
+            },
+            {
+              "id": "concurrency-16-r0-000052",
+              "session_id": "coco-train-459912",
+              "index": 18,
+              "target": 10199,
+              "draft": 96517
+            },
+            {
+              "id": "concurrency-16-r0-000054",
+              "session_id": "coco-train-52087",
+              "index": 2,
+              "target": 374,
+              "draft": 304
+            },
+            {
+              "id": "concurrency-16-r0-000056",
+              "session_id": "coco-train-232223",
+              "index": 1,
+              "target": 47394,
+              "draft": 24860
+            },
+            {
+              "id": "concurrency-16-r0-000057",
+              "session_id": "coco-train-203564",
+              "index": 17,
+              "target": 3691,
+              "draft": 3460
+            },
+            {
+              "id": "concurrency-16-r0-000058",
+              "session_id": "coco-train-560591",
+              "index": 30,
+              "target": 6623,
+              "draft": 2613
+            },
+            {
+              "id": "concurrency-16-r0-000060",
+              "session_id": "chartqa-train-10",
+              "index": 11,
+              "target": 389,
+              "draft": 369
+            },
+            {
+              "id": "concurrency-16-r0-000061",
+              "session_id": "coco-train-202658",
+              "index": 4,
+              "target": 18595,
+              "draft": 4158
+            }
+          ],
+          "output_tokens_per_second": 234.8937978054388,
+          "ttft_p99_ms": 719.4778119772673,
+          "tpot_p99_ms": 76.26647735915837,
+          "e2e_p99_ms": 2901.2184938602145,
+          "scheduled_observed": 64,
+          "completed_output_tokens": 2048,
+          "allocated_target_kv_blocks": 3738,
+          "peak_private_visual_rows_at_proposal_boundary_to_date": 0,
+          "max_reported_running_requests": 16,
+          "max_reported_waiting_requests": 0,
+          "max_reported_kv_cache_usage_fraction": 0.07894032646507898,
+          "preemption_events": 0,
+          "speculative": {
+            "status": "complete",
+            "rounds": 841,
+            "proposed": 5887,
+            "accepted": 1193,
+            "accepted_draft_tokens_per_round": 1.418549346016647,
+            "accepted_draft_fraction": 0.2026499065738067,
+            "definition": "accepted draft tokens only; no synthetic +1 bonus"
+          }
+        },
+        {
+          "workload": {
+            "id": "concurrency-32",
+            "mode": "closed",
+            "concurrency": 32
+          },
+          "repeat": 0,
+          "offered": 64,
+          "completed": 64,
+          "exact_runs": 35,
+          "failures": [
+            {
+              "id": "concurrency-32-r0-000001",
+              "session_id": "coco-train-141172",
+              "index": 10,
+              "target": 700,
+              "draft": 1526
+            },
+            {
+              "id": "concurrency-32-r0-000002",
+              "session_id": "coco-train-505386",
+              "index": 7,
+              "target": 10078,
+              "draft": 23925
+            },
+            {
+              "id": "concurrency-32-r0-000003",
+              "session_id": "coco-train-133680",
+              "index": 2,
+              "target": 12233,
+              "draft": 304
+            },
+            {
+              "id": "concurrency-32-r0-000004",
+              "session_id": "coco-train-459912",
+              "index": 9,
+              "target": 264,
+              "draft": 458
+            },
+            {
+              "id": "concurrency-32-r0-000006",
+              "session_id": "coco-train-52087",
+              "index": 2,
+              "target": 374,
+              "draft": 304
+            },
+            {
+              "id": "concurrency-32-r0-000008",
+              "session_id": "coco-train-232223",
+              "index": 1,
+              "target": 24860,
+              "draft": 47394
+            },
+            {
+              "id": "concurrency-32-r0-000009",
+              "session_id": "coco-train-203564",
+              "index": 23,
+              "target": 11,
+              "draft": 26931
+            },
+            {
+              "id": "concurrency-32-r0-000010",
+              "session_id": "coco-train-560591",
+              "index": 11,
+              "target": 30188,
+              "draft": 34228
+            },
+            {
+              "id": "concurrency-32-r0-000016",
+              "session_id": "coco-train-507362",
+              "index": 11,
+              "target": 11,
+              "draft": 3729
+            },
+            {
+              "id": "concurrency-32-r0-000022",
+              "session_id": "coco-train-52087",
+              "index": 13,
+              "target": 279,
+              "draft": 3015
+            },
+            {
+              "id": "concurrency-32-r0-000032",
+              "session_id": "coco-train-507362",
+              "index": 28,
+              "target": 32976,
+              "draft": 29214
+            },
+            {
+              "id": "concurrency-32-r0-000034",
+              "session_id": "coco-train-505386",
+              "index": 7,
+              "target": 23925,
+              "draft": 10078
+            },
+            {
+              "id": "concurrency-32-r0-000035",
+              "session_id": "coco-train-133680",
+              "index": 2,
+              "target": 12233,
+              "draft": 304
+            },
+            {
+              "id": "concurrency-32-r0-000036",
+              "session_id": "coco-train-459912",
+              "index": 18,
+              "target": 96517,
+              "draft": 10199
+            },
+            {
+              "id": "concurrency-32-r0-000037",
+              "session_id": "chartqa-train-262",
+              "index": 4,
+              "target": 9487,
+              "draft": 4771
+            },
+            {
+              "id": "concurrency-32-r0-000038",
+              "session_id": "coco-train-52087",
+              "index": 14,
+              "target": 3015,
+              "draft": 279
+            },
+            {
+              "id": "concurrency-32-r0-000040",
+              "session_id": "coco-train-232223",
+              "index": 30,
+              "target": 37652,
+              "draft": 17502
+            },
+            {
+              "id": "concurrency-32-r0-000041",
+              "session_id": "coco-train-203564",
+              "index": 17,
+              "target": 3691,
+              "draft": 3460
+            },
+            {
+              "id": "concurrency-32-r0-000042",
+              "session_id": "coco-train-560591",
+              "index": 11,
+              "target": 34228,
+              "draft": 30188
+            },
+            {
+              "id": "concurrency-32-r0-000043",
+              "session_id": "chartqa-train-130",
+              "index": 3,
+              "target": 3897,
+              "draft": 9487
+            },
+            {
+              "id": "concurrency-32-r0-000045",
+              "session_id": "coco-train-202658",
+              "index": 27,
+              "target": 12785,
+              "draft": 22978
+            },
+            {
+              "id": "concurrency-32-r0-000046",
+              "session_id": "chartqa-train-270",
+              "index": 23,
+              "target": 11,
+              "draft": 389
+            },
+            {
+              "id": "concurrency-32-r0-000048",
+              "session_id": "coco-train-507362",
+              "index": 20,
+              "target": 87620,
+              "draft": 12711
+            },
+            {
+              "id": "concurrency-32-r0-000052",
+              "session_id": "coco-train-459912",
+              "index": 28,
+              "target": 8592,
+              "draft": 6109
+            },
+            {
+              "id": "concurrency-32-r0-000054",
+              "session_id": "coco-train-52087",
+              "index": 5,
+              "target": 96301,
+              "draft": 6176
+            },
+            {
+              "id": "concurrency-32-r0-000056",
+              "session_id": "coco-train-232223",
+              "index": 1,
+              "target": 47394,
+              "draft": 24860
+            },
+            {
+              "id": "concurrency-32-r0-000058",
+              "session_id": "coco-train-560591",
+              "index": 30,
+              "target": 2613,
+              "draft": 6623
+            },
+            {
+              "id": "concurrency-32-r0-000059",
+              "session_id": "chartqa-train-130",
+              "index": 3,
+              "target": 3897,
+              "draft": 9487
+            },
+            {
+              "id": "concurrency-32-r0-000061",
+              "session_id": "coco-train-202658",
+              "index": 27,
+              "target": 12785,
+              "draft": 22978
+            }
+          ],
+          "output_tokens_per_second": 256.2055353124073,
+          "ttft_p99_ms": 1349.107860084623,
+          "tpot_p99_ms": 148.9289918361652,
+          "e2e_p99_ms": 5487.391013912855,
+          "scheduled_observed": 64,
+          "completed_output_tokens": 2048,
+          "allocated_target_kv_blocks": 3738,
+          "peak_private_visual_rows_at_proposal_boundary_to_date": 0,
+          "max_reported_running_requests": 32,
+          "max_reported_waiting_requests": 0,
+          "max_reported_kv_cache_usage_fraction": 0.15841584158415845,
+          "preemption_events": 0,
+          "speculative": {
+            "status": "complete",
+            "rounds": 829,
+            "proposed": 5803,
+            "accepted": 1212,
+            "accepted_draft_tokens_per_round": 1.4620024125452353,
+            "accepted_draft_fraction": 0.20885748750646219,
+            "definition": "accepted draft tokens only; no synthetic +1 bonus"
+          }
+        },
+        {
+          "workload": {
+            "id": "concurrency-64",
+            "mode": "closed",
+            "concurrency": 64
+          },
+          "repeat": 0,
+          "offered": 64,
+          "completed": 64,
+          "exact_runs": 47,
+          "failures": [
+            {
+              "id": "concurrency-64-r0-000002",
+              "session_id": "coco-train-505386",
+              "index": 7,
+              "target": 10078,
+              "draft": 23925
+            },
+            {
+              "id": "concurrency-64-r0-000003",
+              "session_id": "coco-train-133680",
+              "index": 10,
+              "target": 29388,
+              "draft": 1790
+            },
+            {
+              "id": "concurrency-64-r0-000008",
+              "session_id": "coco-train-232223",
+              "index": 30,
+              "target": 37652,
+              "draft": 17502
+            },
+            {
+              "id": "concurrency-64-r0-000009",
+              "session_id": "coco-train-203564",
+              "index": 23,
+              "target": 11,
+              "draft": 26931
+            },
+            {
+              "id": "concurrency-64-r0-000010",
+              "session_id": "coco-train-560591",
+              "index": 11,
+              "target": 30188,
+              "draft": 34228
+            },
+            {
+              "id": "concurrency-64-r0-000020",
+              "session_id": "coco-train-459912",
+              "index": 28,
+              "target": 8592,
+              "draft": 6109
+            },
+            {
+              "id": "concurrency-64-r0-000026",
+              "session_id": "coco-train-560591",
+              "index": 11,
+              "target": 30188,
+              "draft": 34228
+            },
+            {
+              "id": "concurrency-64-r0-000036",
+              "session_id": "coco-train-459912",
+              "index": 28,
+              "target": 8592,
+              "draft": 6109
+            },
+            {
+              "id": "concurrency-64-r0-000042",
+              "session_id": "coco-train-560591",
+              "index": 11,
+              "target": 34228,
+              "draft": 30188
+            },
+            {
+              "id": "concurrency-64-r0-000046",
+              "session_id": "chartqa-train-270",
+              "index": 3,
+              "target": 1555,
+              "draft": 3897
+            },
+            {
+              "id": "concurrency-64-r0-000048",
+              "session_id": "coco-train-507362",
+              "index": 11,
+              "target": 3729,
+              "draft": 11
+            },
+            {
+              "id": "concurrency-64-r0-000050",
+              "session_id": "coco-train-505386",
+              "index": 7,
+              "target": 23925,
+              "draft": 10078
+            },
+            {
+              "id": "concurrency-64-r0-000051",
+              "session_id": "coco-train-133680",
+              "index": 2,
+              "target": 12233,
+              "draft": 304
+            },
+            {
+              "id": "concurrency-64-r0-000054",
+              "session_id": "coco-train-52087",
+              "index": 13,
+              "target": 3015,
+              "draft": 279
+            },
+            {
+              "id": "concurrency-64-r0-000057",
+              "session_id": "coco-train-203564",
+              "index": 28,
+              "target": 21810,
+              "draft": 16445
+            },
+            {
+              "id": "concurrency-64-r0-000058",
+              "session_id": "coco-train-560591",
+              "index": 11,
+              "target": 34228,
+              "draft": 30188
+            },
+            {
+              "id": "concurrency-64-r0-000062",
+              "session_id": "chartqa-train-270",
+              "index": 3,
+              "target": 1555,
+              "draft": 3897
+            }
+          ],
+          "output_tokens_per_second": 259.4779908128054,
+          "ttft_p99_ms": 2826.85927528888,
+          "tpot_p99_ms": 232.7107211701091,
+          "e2e_p99_ms": 7859.49278274551,
+          "scheduled_observed": 64,
+          "completed_output_tokens": 2048,
+          "allocated_target_kv_blocks": 3738,
+          "peak_private_visual_rows_at_proposal_boundary_to_date": 0,
+          "max_reported_running_requests": 64,
+          "max_reported_waiting_requests": 22,
+          "max_reported_kv_cache_usage_fraction": 0.3154937115333155,
+          "preemption_events": 0,
+          "speculative": {
+            "status": "complete",
+            "rounds": 827,
+            "proposed": 5789,
+            "accepted": 1213,
+            "accepted_draft_tokens_per_round": 1.4667472793228538,
+            "accepted_draft_fraction": 0.20953532561755053,
+            "definition": "accepted draft tokens only; no synthetic +1 bonus"
+          }
+        },
+        {
+          "workload": {
+            "id": "poisson-8.0",
+            "mode": "poisson",
+            "rate": 8.0,
+            "offsets_s": [
+              0.1275075359093501,
+              0.13067364078969246,
+              0.17087664879906317,
+              0.20244992200782735,
+              0.3691490061088377,
+              0.5102956322086618,
+              0.7887066446525843,
+              0.800075695228405,
+              0.8685814651529664,
+              0.8723627373038862,
+              0.9032023242988643,
+              0.9911917652821335,
+              0.9945535657421719,
+              1.022265024387632,
+              1.1534515245404533,
+              1.2518676813207534,
+              1.2829959836916065,
+              1.3942220719793268,
+              1.601439333757214,
+              1.6022543298264973,
+              1.8071250625878161,
+              1.9568488052095017,
+              2.008835691021824,
+              2.029958974532733,
+              2.423899305587521,
+              2.4751954218226566,
+              2.4873620032401513,
+              2.5000768388646053,
+              2.7351460565687478,
+              2.8508522399382494,
+              3.0565684823639065,
+              3.22011103616969,
+              3.316156339173461,
+              3.7681832373847137,
+              3.827642572740837,
+              3.9280241659266477,
+              4.149081788999835,
+              4.2695438146406905,
+              4.516841306558617,
+              4.624493299227223,
+              4.7769094957582015,
+              4.782772938290313,
+              4.815102809583708,
+              4.8578063917311685,
+              4.868200832038542,
+              4.901325316587542,
+              4.914634545901476,
+              4.955346243397513,
+              5.081563102839324,
+              5.138296356579338,
+              5.196086700360894,
+              5.225474014917611,
+              5.26429643006011,
+              5.609190529228301,
+              5.739718608566536,
+              5.857141462066069,
+              5.880604260235959,
+              6.043867317325007,
+              6.066168842425999,
+              6.125813575762793,
+              6.695639371818051,
+              6.823345694375581,
+              6.925104703146514,
+              7.069349551813437
+            ]
+          },
+          "repeat": 0,
+          "offered": 64,
+          "completed": 64,
+          "exact_runs": 37,
+          "failures": [
+            {
+              "id": "poisson-8.0-r0-000003",
+              "session_id": "coco-train-133680",
+              "index": 10,
+              "target": 29388,
+              "draft": 1790
+            },
+            {
+              "id": "poisson-8.0-r0-000006",
+              "session_id": "coco-train-52087",
+              "index": 5,
+              "target": 6176,
+              "draft": 96301
+            },
+            {
+              "id": "poisson-8.0-r0-000008",
+              "session_id": "coco-train-232223",
+              "index": 3,
+              "target": 374,
+              "draft": 773
+            },
+            {
+              "id": "poisson-8.0-r0-000009",
+              "session_id": "coco-train-203564",
+              "index": 17,
+              "target": 3691,
+              "draft": 3460
+            },
+            {
+              "id": "poisson-8.0-r0-000010",
+              "session_id": "coco-train-560591",
+              "index": 30,
+              "target": 6623,
+              "draft": 2613
+            },
+            {
+              "id": "poisson-8.0-r0-000012",
+              "session_id": "chartqa-train-10",
+              "index": 11,
+              "target": 389,
+              "draft": 369
+            },
+            {
+              "id": "poisson-8.0-r0-000019",
+              "session_id": "coco-train-133680",
+              "index": 10,
+              "target": 1790,
+              "draft": 29388
+            },
+            {
+              "id": "poisson-8.0-r0-000022",
+              "session_id": "coco-train-52087",
+              "index": 13,
+              "target": 3015,
+              "draft": 279
+            },
+            {
+              "id": "poisson-8.0-r0-000026",
+              "session_id": "coco-train-560591",
+              "index": 30,
+              "target": 6623,
+              "draft": 2613
+            },
+            {
+              "id": "poisson-8.0-r0-000027",
+              "session_id": "chartqa-train-130",
+              "index": 3,
+              "target": 9487,
+              "draft": 3897
+            },
+            {
+              "id": "poisson-8.0-r0-000032",
+              "session_id": "coco-train-507362",
+              "index": 11,
+              "target": 3729,
+              "draft": 11
+            },
+            {
+              "id": "poisson-8.0-r0-000033",
+              "session_id": "coco-train-141172",
+              "index": 12,
+              "target": 8251,
+              "draft": 6006
+            },
+            {
+              "id": "poisson-8.0-r0-000034",
+              "session_id": "coco-train-505386",
+              "index": 1,
+              "target": 374,
+              "draft": 3691
+            },
+            {
+              "id": "poisson-8.0-r0-000035",
+              "session_id": "coco-train-133680",
+              "index": 10,
+              "target": 29388,
+              "draft": 1790
+            },
+            {
+              "id": "poisson-8.0-r0-000038",
+              "session_id": "coco-train-52087",
+              "index": 5,
+              "target": 6176,
+              "draft": 96301
+            },
+            {
+              "id": "poisson-8.0-r0-000040",
+              "session_id": "coco-train-232223",
+              "index": 1,
+              "target": 47394,
+              "draft": 24860
+            },
+            {
+              "id": "poisson-8.0-r0-000041",
+              "session_id": "coco-train-203564",
+              "index": 17,
+              "target": 3691,
+              "draft": 3460
+            },
+            {
+              "id": "poisson-8.0-r0-000042",
+              "session_id": "coco-train-560591",
+              "index": 30,
+              "target": 6623,
+              "draft": 2613
+            },
+            {
+              "id": "poisson-8.0-r0-000043",
+              "session_id": "chartqa-train-130",
+              "index": 3,
+              "target": 3897,
+              "draft": 9487
+            },
+            {
+              "id": "poisson-8.0-r0-000045",
+              "session_id": "coco-train-202658",
+              "index": 6,
+              "target": 4158,
+              "draft": 2310
+            },
+            {
+              "id": "poisson-8.0-r0-000048",
+              "session_id": "coco-train-507362",
+              "index": 11,
+              "target": 3729,
+              "draft": 11
+            },
+            {
+              "id": "poisson-8.0-r0-000049",
+              "session_id": "coco-train-141172",
+              "index": 12,
+              "target": 8251,
+              "draft": 6006
+            },
+            {
+              "id": "poisson-8.0-r0-000050",
+              "session_id": "coco-train-505386",
+              "index": 7,
+              "target": 10078,
+              "draft": 23925
+            },
+            {
+              "id": "poisson-8.0-r0-000056",
+              "session_id": "coco-train-232223",
+              "index": 1,
+              "target": 24860,
+              "draft": 47394
+            },
+            {
+              "id": "poisson-8.0-r0-000057",
+              "session_id": "coco-train-203564",
+              "index": 17,
+              "target": 3460,
+              "draft": 3691
+            },
+            {
+              "id": "poisson-8.0-r0-000058",
+              "session_id": "coco-train-560591",
+              "index": 30,
+              "target": 6623,
+              "draft": 2613
+            },
+            {
+              "id": "poisson-8.0-r0-000061",
+              "session_id": "coco-train-202658",
+              "index": 4,
+              "target": 4158,
+              "draft": 18595
+            }
+          ],
+          "output_tokens_per_second": 235.72074166338356,
+          "ttft_p99_ms": 587.4851132929324,
+          "tpot_p99_ms": 112.0834137246974,
+          "e2e_p99_ms": 3783.473018277436,
+          "scheduled_observed": 64,
+          "completed_output_tokens": 2048,
+          "allocated_target_kv_blocks": 3738,
+          "peak_private_visual_rows_at_proposal_boundary_to_date": 0,
+          "max_reported_running_requests": 27,
+          "max_reported_waiting_requests": 0,
+          "max_reported_kv_cache_usage_fraction": 0.13700829542413706,
+          "preemption_events": 0,
+          "speculative": {
+            "status": "complete",
+            "rounds": 830,
+            "proposed": 5810,
+            "accepted": 1199,
+            "accepted_draft_tokens_per_round": 1.4445783132530121,
+            "accepted_draft_fraction": 0.206368330464716,
+            "definition": "accepted draft tokens only; no synthetic +1 bonus"
+          }
+        },
+        {
+          "workload": {
+            "id": "burst-32",
+            "mode": "burst",
+            "size": 32,
+            "interval_s": 1.0,
+            "offsets_s": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0
+            ]
+          },
+          "repeat": 0,
+          "offered": 64,
+          "completed": 64,
+          "exact_runs": 33,
+          "failures": [
+            {
+              "id": "burst-32-r0-000004",
+              "session_id": "coco-train-459912",
+              "index": 9,
+              "target": 458,
+              "draft": 264
+            },
+            {
+              "id": "burst-32-r0-000005",
+              "session_id": "chartqa-train-262",
+              "index": 4,
+              "target": 4771,
+              "draft": 9487
+            },
+            {
+              "id": "burst-32-r0-000006",
+              "session_id": "coco-train-52087",
+              "index": 5,
+              "target": 6176,
+              "draft": 96301
+            },
+            {
+              "id": "burst-32-r0-000008",
+              "session_id": "coco-train-232223",
+              "index": 14,
+              "target": 17006,
+              "draft": 22798
+            },
+            {
+              "id": "burst-32-r0-000009",
+              "session_id": "coco-train-203564",
+              "index": 17,
+              "target": 3691,
+              "draft": 3460
+            },
+            {
+              "id": "burst-32-r0-000016",
+              "session_id": "coco-train-507362",
+              "index": 11,
+              "target": 3729,
+              "draft": 11
+            },
+            {
+              "id": "burst-32-r0-000017",
+              "session_id": "coco-train-141172",
+              "index": 19,
+              "target": 9104,
+              "draft": 9906
+            },
+            {
+              "id": "burst-32-r0-000018",
+              "session_id": "coco-train-505386",
+              "index": 7,
+              "target": 23925,
+              "draft": 10078
+            },
+            {
+              "id": "burst-32-r0-000019",
+              "session_id": "coco-train-133680",
+              "index": 2,
+              "target": 12233,
+              "draft": 304
+            },
+            {
+              "id": "burst-32-r0-000020",
+              "session_id": "coco-train-459912",
+              "index": 9,
+              "target": 264,
+              "draft": 458
+            },
+            {
+              "id": "burst-32-r0-000022",
+              "session_id": "coco-train-52087",
+              "index": 5,
+              "target": 6176,
+              "draft": 96301
+            },
+            {
+              "id": "burst-32-r0-000025",
+              "session_id": "coco-train-203564",
+              "index": 17,
+              "target": 3460,
+              "draft": 3691
+            },
+            {
+              "id": "burst-32-r0-000028",
+              "session_id": "chartqa-train-10",
+              "index": 11,
+              "target": 369,
+              "draft": 389
+            },
+            {
+              "id": "burst-32-r0-000030",
+              "session_id": "chartqa-train-270",
+              "index": 3,
+              "target": 3897,
+              "draft": 1555
+            },
+            {
+              "id": "burst-32-r0-000032",
+              "session_id": "coco-train-507362",
+              "index": 20,
+              "target": 12711,
+              "draft": 87620
+            },
+            {
+              "id": "burst-32-r0-000035",
+              "session_id": "coco-train-133680",
+              "index": 2,
+              "target": 304,
+              "draft": 12233
+            },
+            {
+              "id": "burst-32-r0-000036",
+              "session_id": "coco-train-459912",
+              "index": 21,
+              "target": 11499,
+              "draft": 42235
+            },
+            {
+              "id": "burst-32-r0-000038",
+              "session_id": "coco-train-52087",
+              "index": 13,
+              "target": 3015,
+              "draft": 279
+            },
+            {
+              "id": "burst-32-r0-000040",
+              "session_id": "coco-train-232223",
+              "index": 30,
+              "target": 37652,
+              "draft": 17502
+            },
+            {
+              "id": "burst-32-r0-000042",
+              "session_id": "coco-train-560591",
+              "index": 30,
+              "target": 6623,
+              "draft": 2613
+            },
+            {
+              "id": "burst-32-r0-000043",
+              "session_id": "chartqa-train-130",
+              "index": 3,
+              "target": 3897,
+              "draft": 9487
+            },
+            {
+              "id": "burst-32-r0-000044",
+              "session_id": "chartqa-train-10",
+              "index": 11,
+              "target": 389,
+              "draft": 369
+            },
+            {
+              "id": "burst-32-r0-000045",
+              "session_id": "coco-train-202658",
+              "index": 19,
+              "target": 389,
+              "draft": 304
+            },
+            {
+              "id": "burst-32-r0-000048",
+              "session_id": "coco-train-507362",
+              "index": 20,
+              "target": 12711,
+              "draft": 87620
+            },
+            {
+              "id": "burst-32-r0-000051",
+              "session_id": "coco-train-133680",
+              "index": 2,
+              "target": 304,
+              "draft": 12233
+            },
+            {
+              "id": "burst-32-r0-000052",
+              "session_id": "coco-train-459912",
+              "index": 21,
+              "target": 11499,
+              "draft": 42235
+            },
+            {
+              "id": "burst-32-r0-000054",
+              "session_id": "coco-train-52087",
+              "index": 30,
+              "target": 21215,
+              "draft": 1
+            },
+            {
+              "id": "burst-32-r0-000056",
+              "session_id": "coco-train-232223",
+              "index": 1,
+              "target": 24860,
+              "draft": 47394
+            },
+            {
+              "id": "burst-32-r0-000057",
+              "session_id": "coco-train-203564",
+              "index": 17,
+              "target": 3460,
+              "draft": 3691
+            },
+            {
+              "id": "burst-32-r0-000058",
+              "session_id": "coco-train-560591",
+              "index": 30,
+              "target": 6623,
+              "draft": 2613
+            },
+            {
+              "id": "burst-32-r0-000059",
+              "session_id": "chartqa-train-130",
+              "index": 3,
+              "target": 3897,
+              "draft": 9487
+            }
+          ],
+          "output_tokens_per_second": 254.7637502301188,
+          "ttft_p99_ms": 2163.79271928221,
+          "tpot_p99_ms": 235.04291087449076,
+          "e2e_p99_ms": 7948.867916855961,
+          "scheduled_observed": 64,
+          "completed_output_tokens": 2048,
+          "allocated_target_kv_blocks": 3738,
+          "peak_private_visual_rows_at_proposal_boundary_to_date": 0,
+          "max_reported_running_requests": 64,
+          "max_reported_waiting_requests": 3,
+          "max_reported_kv_cache_usage_fraction": 0.31442333422531443,
+          "preemption_events": 0,
+          "speculative": {
+            "status": "complete",
+            "rounds": 842,
+            "proposed": 5894,
+            "accepted": 1198,
+            "accepted_draft_tokens_per_round": 1.4228028503562946,
+            "accepted_draft_fraction": 0.2032575500508992,
+            "definition": "accepted draft tokens only; no synthetic +1 bonus"
+          }
+        }
+      ]
+    }
+  },
+  "native_logprob_replay": {
+    "status": "complete",
+    "arms": {
+      "ar": {
+        "timed": [
+          {
+            "token_exact_requests": 4,
+            "seconds": 1.3748584240674973,
+            "speculative": {
+              "status": "unavailable"
+            }
+          },
+          {
+            "token_exact_requests": 4,
+            "seconds": 1.4118702430278063,
+            "speculative": {
+              "status": "unavailable"
+            }
+          },
+          {
+            "token_exact_requests": 4,
+            "seconds": 1.3858664482831955,
+            "speculative": {
+              "status": "unavailable"
+            }
+          }
+        ],
+        "logprob_replay": {
+          "batched": {
+            "token_exact_requests": 4,
+            "first_differences": []
+          },
+          "single_request": {
+            "token_exact_requests": 4,
+            "first_differences": []
+          }
+        },
+        "worker": [
+          {
+            "active": false,
+            "draft": null,
+            "native_kv_blocks": 5090,
+            "native_kv_groups": [
+              [
+                "language_model.model.layers.0.self_attn.attn",
+                "language_model.model.layers.1.self_attn.attn",
+                "language_model.model.layers.2.self_attn.attn",
+                "language_model.model.layers.3.self_attn.attn",
+                "language_model.model.layers.4.self_attn.attn",
+                "language_model.model.layers.5.self_attn.attn",
+                "language_model.model.layers.6.self_attn.attn",
+                "language_model.model.layers.7.self_attn.attn",
+                "language_model.model.layers.8.self_attn.attn",
+                "language_model.model.layers.9.self_attn.attn",
+                "language_model.model.layers.10.self_attn.attn",
+                "language_model.model.layers.11.self_attn.attn",
+                "language_model.model.layers.12.self_attn.attn",
+                "language_model.model.layers.13.self_attn.attn",
+                "language_model.model.layers.14.self_attn.attn",
+                "language_model.model.layers.15.self_attn.attn",
+                "language_model.model.layers.16.self_attn.attn",
+                "language_model.model.layers.17.self_attn.attn",
+                "language_model.model.layers.18.self_attn.attn",
+                "language_model.model.layers.19.self_attn.attn",
+                "language_model.model.layers.20.self_attn.attn",
+                "language_model.model.layers.21.self_attn.attn",
+                "language_model.model.layers.22.self_attn.attn",
+                "language_model.model.layers.23.self_attn.attn",
+                "language_model.model.layers.24.self_attn.attn",
+                "language_model.model.layers.25.self_attn.attn",
+                "language_model.model.layers.26.self_attn.attn",
+                "language_model.model.layers.27.self_attn.attn",
+                "language_model.model.layers.28.self_attn.attn",
+                "language_model.model.layers.29.self_attn.attn",
+                "language_model.model.layers.30.self_attn.attn",
+                "language_model.model.layers.31.self_attn.attn",
+                "language_model.model.layers.32.self_attn.attn",
+                "language_model.model.layers.33.self_attn.attn",
+                "language_model.model.layers.34.self_attn.attn",
+                "language_model.model.layers.35.self_attn.attn"
+              ]
+            ]
+          }
+        ]
+      },
+      "projected": {
+        "timed": [
+          {
+            "token_exact_requests": 4,
+            "seconds": 0.8987409584224224,
+            "speculative": {
+              "status": "complete",
+              "rounds": 46.0,
+              "proposed": 322.0,
+              "accepted": 78.0,
+              "accepted_draft_tokens_per_round": 1.6956521739130435,
+              "accepted_draft_fraction": 0.2422360248447205,
+              "definition": "accepted draft tokens only; no synthetic +1 bonus"
+            }
+          },
+          {
+            "token_exact_requests": 4,
+            "seconds": 0.8962898645550013,
+            "speculative": {
+              "status": "complete",
+              "rounds": 46.0,
+              "proposed": 322.0,
+              "accepted": 78.0,
+              "accepted_draft_tokens_per_round": 1.6956521739130435,
+              "accepted_draft_fraction": 0.2422360248447205,
+              "definition": "accepted draft tokens only; no synthetic +1 bonus"
+            }
+          },
+          {
+            "token_exact_requests": 4,
+            "seconds": 0.897468913346529,
+            "speculative": {
+              "status": "complete",
+              "rounds": 46.0,
+              "proposed": 322.0,
+              "accepted": 78.0,
+              "accepted_draft_tokens_per_round": 1.6956521739130435,
+              "accepted_draft_fraction": 0.2422360248447205,
+              "definition": "accepted draft tokens only; no synthetic +1 bonus"
+            }
+          }
+        ],
+        "logprob_replay": {
+          "batched": {
+            "token_exact_requests": 4,
+            "first_differences": []
+          },
+          "single_request": {
+            "token_exact_requests": 4,
+            "first_differences": []
+          }
+        },
+        "worker": [
+          {
+            "active": true,
+            "draft": {
+              "representation": "projected",
+              "private_visual_kv_bytes": 0,
+              "private_kv_storage_bytes": 0,
+              "private_text_rows": {},
+              "proposal_batches": 93,
+              "proposal_requests": 176,
+              "committed_visual_rows": 2750,
+              "skipped_missing_prefix": 0,
+              "peak_private_text_rows_at_proposal_boundary": 100,
+              "peak_private_visual_rows_at_proposal_boundary": 521
+            },
+            "native_kv_blocks": 4505,
+            "native_kv_groups": [
+              [
+                "language_model.model.layers.0.self_attn.attn",
+                "language_model.model.layers.1.self_attn.attn",
+                "language_model.model.layers.2.self_attn.attn",
+                "language_model.model.layers.3.self_attn.attn",
+                "language_model.model.layers.4.self_attn.attn",
+                "language_model.model.layers.5.self_attn.attn",
+                "language_model.model.layers.6.self_attn.attn",
+                "language_model.model.layers.7.self_attn.attn",
+                "language_model.model.layers.8.self_attn.attn",
+                "language_model.model.layers.9.self_attn.attn",
+                "language_model.model.layers.10.self_attn.attn",
+                "language_model.model.layers.11.self_attn.attn",
+                "language_model.model.layers.12.self_attn.attn",
+                "language_model.model.layers.13.self_attn.attn",
+                "language_model.model.layers.14.self_attn.attn",
+                "language_model.model.layers.15.self_attn.attn",
+                "language_model.model.layers.16.self_attn.attn",
+                "language_model.model.layers.17.self_attn.attn",
+                "language_model.model.layers.18.self_attn.attn",
+                "language_model.model.layers.19.self_attn.attn",
+                "language_model.model.layers.20.self_attn.attn",
+                "language_model.model.layers.21.self_attn.attn",
+                "language_model.model.layers.22.self_attn.attn",
+                "language_model.model.layers.23.self_attn.attn",
+                "language_model.model.layers.24.self_attn.attn",
+                "language_model.model.layers.25.self_attn.attn",
+                "language_model.model.layers.26.self_attn.attn",
+                "language_model.model.layers.27.self_attn.attn",
+                "language_model.model.layers.28.self_attn.attn",
+                "language_model.model.layers.29.self_attn.attn",
+                "language_model.model.layers.30.self_attn.attn",
+                "language_model.model.layers.31.self_attn.attn",
+                "language_model.model.layers.32.self_attn.attn",
+                "language_model.model.layers.33.self_attn.attn",
+                "language_model.model.layers.34.self_attn.attn",
+                "language_model.model.layers.35.self_attn.attn"
+              ]
+            ]
+          }
+        ]
+      },
+      "borrowed": {
+        "timed": [
+          {
+            "token_exact_requests": 3,
+            "seconds": 1.4805945996195078,
+            "speculative": {
+              "status": "complete",
+              "rounds": 49.0,
+              "proposed": 343.0,
+              "accepted": 75.0,
+              "accepted_draft_tokens_per_round": 1.530612244897959,
+              "accepted_draft_fraction": 0.21865889212827988,
+              "definition": "accepted draft tokens only; no synthetic +1 bonus"
+            }
+          },
+          {
+            "token_exact_requests": 3,
+            "seconds": 0.976804718375206,
+            "speculative": {
+              "status": "complete",
+              "rounds": 49.0,
+              "proposed": 343.0,
+              "accepted": 75.0,
+              "accepted_draft_tokens_per_round": 1.530612244897959,
+              "accepted_draft_fraction": 0.21865889212827988,
+              "definition": "accepted draft tokens only; no synthetic +1 bonus"
+            }
+          },
+          {
+            "token_exact_requests": 3,
+            "seconds": 1.4508657287806273,
+            "speculative": {
+              "status": "complete",
+              "rounds": 49.0,
+              "proposed": 343.0,
+              "accepted": 75.0,
+              "accepted_draft_tokens_per_round": 1.530612244897959,
+              "accepted_draft_fraction": 0.21865889212827988,
+              "definition": "accepted draft tokens only; no synthetic +1 bonus"
+            }
+          }
+        ],
+        "logprob_replay": {
+          "batched": {
+            "token_exact_requests": 3,
+            "first_differences": [
+              {
+                "id": "coco-train-203564",
+                "index": 15,
+                "target": 448,
+                "draft": 16445,
+                "ar_decision": {
+                  "generated_token_id": 448,
+                  "top_two": [
+                    {
+                      "token_id": 448,
+                      "rank": 2,
+                      "logprob": -0.6941275596618652
+                    },
+                    {
+                      "token_id": 16445,
+                      "rank": 1,
+                      "logprob": -0.6941275596618652
+                    }
+                  ],
+                  "margin_nats": 0.0
+                },
+                "observed_decision": {
+                  "generated_token_id": 16445,
+                  "top_two": [
+                    {
+                      "token_id": 16445,
+                      "rank": 1,
+                      "logprob": -0.5766428112983704
+                    },
+                    {
+                      "token_id": 448,
+                      "rank": 2,
+                      "logprob": -0.8266428112983704
+                    }
+                  ],
+                  "margin_nats": 0.25
+                }
+              }
+            ]
+          },
+          "single_request": {
+            "token_exact_requests": 4,
+            "first_differences": []
+          }
+        },
+        "worker": [
+          {
+            "active": true,
+            "draft": {
+              "representation": "borrowed",
+              "private_visual_kv_bytes": 0,
+              "private_kv_storage_bytes": 0,
+              "private_text_rows": {},
+              "proposal_batches": 99,
+              "proposal_requests": 187,
+              "committed_visual_rows": 2750,
+              "skipped_missing_prefix": 0,
+              "peak_private_text_rows_at_proposal_boundary": 99,
+              "peak_private_visual_rows_at_proposal_boundary": 0
+            },
+            "native_kv_blocks": 4504,
+            "native_kv_groups": [
+              [
+                "language_model.model.layers.0.self_attn.attn",
+                "language_model.model.layers.1.self_attn.attn",
+                "language_model.model.layers.2.self_attn.attn",
+                "language_model.model.layers.3.self_attn.attn",
+                "language_model.model.layers.4.self_attn.attn",
+                "language_model.model.layers.5.self_attn.attn",
+                "language_model.model.layers.6.self_attn.attn",
+                "language_model.model.layers.7.self_attn.attn",
+                "language_model.model.layers.8.self_attn.attn",
+                "language_model.model.layers.9.self_attn.attn",
+                "language_model.model.layers.10.self_attn.attn",
+                "language_model.model.layers.11.self_attn.attn",
+                "language_model.model.layers.12.self_attn.attn",
+                "language_model.model.layers.13.self_attn.attn",
+                "language_model.model.layers.14.self_attn.attn",
+                "language_model.model.layers.15.self_attn.attn",
+                "language_model.model.layers.16.self_attn.attn",
+                "language_model.model.layers.17.self_attn.attn",
+                "language_model.model.layers.18.self_attn.attn",
+                "language_model.model.layers.19.self_attn.attn",
+                "language_model.model.layers.20.self_attn.attn",
+                "language_model.model.layers.21.self_attn.attn",
+                "language_model.model.layers.22.self_attn.attn",
+                "language_model.model.layers.23.self_attn.attn",
+                "language_model.model.layers.24.self_attn.attn",
+                "language_model.model.layers.25.self_attn.attn",
+                "language_model.model.layers.26.self_attn.attn",
+                "language_model.model.layers.27.self_attn.attn",
+                "language_model.model.layers.28.self_attn.attn",
+                "language_model.model.layers.29.self_attn.attn",
+                "language_model.model.layers.30.self_attn.attn",
+                "language_model.model.layers.31.self_attn.attn",
+                "language_model.model.layers.32.self_attn.attn",
+                "language_model.model.layers.33.self_attn.attn",
+                "language_model.model.layers.34.self_attn.attn",
+                "language_model.model.layers.35.self_attn.attn"
+              ]
+            ]
+          }
+        ]
+      },
+      "adapted": {
+        "timed": [
+          {
+            "token_exact_requests": 4,
+            "seconds": 1.044664677232504,
+            "speculative": {
+              "status": "complete",
+              "rounds": 53.0,
+              "proposed": 371.0,
+              "accepted": 71.0,
+              "accepted_draft_tokens_per_round": 1.3396226415094339,
+              "accepted_draft_fraction": 0.19137466307277629,
+              "definition": "accepted draft tokens only; no synthetic +1 bonus"
+            }
+          },
+          {
+            "token_exact_requests": 4,
+            "seconds": 1.0412442348897457,
+            "speculative": {
+              "status": "complete",
+              "rounds": 53.0,
+              "proposed": 371.0,
+              "accepted": 71.0,
+              "accepted_draft_tokens_per_round": 1.3396226415094339,
+              "accepted_draft_fraction": 0.19137466307277629,
+              "definition": "accepted draft tokens only; no synthetic +1 bonus"
+            }
+          },
+          {
+            "token_exact_requests": 4,
+            "seconds": 1.0420470926910639,
+            "speculative": {
+              "status": "complete",
+              "rounds": 53.0,
+              "proposed": 371.0,
+              "accepted": 71.0,
+              "accepted_draft_tokens_per_round": 1.3396226415094339,
+              "accepted_draft_fraction": 0.19137466307277629,
+              "definition": "accepted draft tokens only; no synthetic +1 bonus"
+            }
+          }
+        ],
+        "logprob_replay": {
+          "batched": {
+            "token_exact_requests": 4,
+            "first_differences": []
+          },
+          "single_request": {
+            "token_exact_requests": 4,
+            "first_differences": []
+          }
+        },
+        "worker": [
+          {
+            "active": true,
+            "draft": {
+              "representation": "borrowed",
+              "private_visual_kv_bytes": 0,
+              "private_kv_storage_bytes": 0,
+              "private_text_rows": {},
+              "proposal_batches": 104,
+              "proposal_requests": 200,
+              "committed_visual_rows": 2750,
+              "skipped_missing_prefix": 0,
+              "peak_private_text_rows_at_proposal_boundary": 102,
+              "peak_private_visual_rows_at_proposal_boundary": 0
+            },
+            "native_kv_blocks": 4505,
+            "native_kv_groups": [
+              [
+                "language_model.model.layers.0.self_attn.attn",
+                "language_model.model.layers.1.self_attn.attn",
+                "language_model.model.layers.2.self_attn.attn",
+                "language_model.model.layers.3.self_attn.attn",
+                "language_model.model.layers.4.self_attn.attn",
+                "language_model.model.layers.5.self_attn.attn",
+                "language_model.model.layers.6.self_attn.attn",
+                "language_model.model.layers.7.self_attn.attn",
+                "language_model.model.layers.8.self_attn.attn",
+                "language_model.model.layers.9.self_attn.attn",
+                "language_model.model.layers.10.self_attn.attn",
+                "language_model.model.layers.11.self_attn.attn",
+                "language_model.model.layers.12.self_attn.attn",
+                "language_model.model.layers.13.self_attn.attn",
+                "language_model.model.layers.14.self_attn.attn",
+                "language_model.model.layers.15.self_attn.attn",
+                "language_model.model.layers.16.self_attn.attn",
+                "language_model.model.layers.17.self_attn.attn",
+                "language_model.model.layers.18.self_attn.attn",
+                "language_model.model.layers.19.self_attn.attn",
+                "language_model.model.layers.20.self_attn.attn",
+                "language_model.model.layers.21.self_attn.attn",
+                "language_model.model.layers.22.self_attn.attn",
+                "language_model.model.layers.23.self_attn.attn",
+                "language_model.model.layers.24.self_attn.attn",
+                "language_model.model.layers.25.self_attn.attn",
+                "language_model.model.layers.26.self_attn.attn",
+                "language_model.model.layers.27.self_attn.attn",
+                "language_model.model.layers.28.self_attn.attn",
+                "language_model.model.layers.29.self_attn.attn",
+                "language_model.model.layers.30.self_attn.attn",
+                "language_model.model.layers.31.self_attn.attn",
+                "language_model.model.layers.32.self_attn.attn",
+                "language_model.model.layers.33.self_attn.attn",
+                "language_model.model.layers.34.self_attn.attn",
+                "language_model.model.layers.35.self_attn.attn"
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    "archived_differences": [
+      {
+        "id": "coco-train-203564",
+        "index": 15,
+        "target": 448,
+        "draft": 16445,
+        "replay": {
+          "ar": {
+            "batched": {
+              "same_generated_prefix": true,
+              "decision": {
+                "generated_token_id": 448,
+                "top_two": [
+                  {
+                    "token_id": 448,
+                    "rank": 2,
+                    "logprob": -0.6941275596618652
+                  },
+                  {
+                    "token_id": 16445,
+                    "rank": 1,
+                    "logprob": -0.6941275596618652
+                  }
+                ],
+                "margin_nats": 0.0
+              }
+            },
+            "single_request": {
+              "same_generated_prefix": true,
+              "decision": {
+                "generated_token_id": 448,
+                "top_two": [
+                  {
+                    "token_id": 448,
+                    "rank": 2,
+                    "logprob": -0.6941168308258057
+                  },
+                  {
+                    "token_id": 16445,
+                    "rank": 1,
+                    "logprob": -0.6941168308258057
+                  }
+                ],
+                "margin_nats": 0.0
+              }
+            }
+          },
+          "projected": {
+            "batched": {
+              "same_generated_prefix": true,
+              "decision": {
+                "generated_token_id": 448,
+                "top_two": [
+                  {
+                    "token_id": 448,
+                    "rank": 2,
+                    "logprob": -0.693951427936554
+                  },
+                  {
+                    "token_id": 16445,
+                    "rank": 1,
+                    "logprob": -0.693951427936554
+                  }
+                ],
+                "margin_nats": 0.0
+              }
+            },
+            "single_request": {
+              "same_generated_prefix": true,
+              "decision": {
+                "generated_token_id": 448,
+                "top_two": [
+                  {
+                    "token_id": 448,
+                    "rank": 2,
+                    "logprob": -0.6941182613372803
+                  },
+                  {
+                    "token_id": 16445,
+                    "rank": 1,
+                    "logprob": -0.6941182613372803
+                  }
+                ],
+                "margin_nats": 0.0
+              }
+            }
+          },
+          "borrowed": {
+            "batched": {
+              "same_generated_prefix": true,
+              "decision": {
+                "generated_token_id": 16445,
+                "top_two": [
+                  {
+                    "token_id": 16445,
+                    "rank": 1,
+                    "logprob": -0.5766428112983704
+                  },
+                  {
+                    "token_id": 448,
+                    "rank": 2,
+                    "logprob": -0.8266428112983704
+                  }
+                ],
+                "margin_nats": 0.25
+              }
+            },
+            "single_request": {
+              "same_generated_prefix": true,
+              "decision": {
+                "generated_token_id": 448,
+                "top_two": [
+                  {
+                    "token_id": 448,
+                    "rank": 2,
+                    "logprob": -0.6941182613372803
+                  },
+                  {
+                    "token_id": 16445,
+                    "rank": 1,
+                    "logprob": -0.6941182613372803
+                  }
+                ],
+                "margin_nats": 0.0
+              }
+            }
+          },
+          "adapted": {
+            "batched": {
+              "same_generated_prefix": true,
+              "decision": {
+                "generated_token_id": 448,
+                "top_two": [
+                  {
+                    "token_id": 448,
+                    "rank": 2,
+                    "logprob": -0.6939504742622375
+                  },
+                  {
+                    "token_id": 16445,
+                    "rank": 1,
+                    "logprob": -0.6939504742622375
+                  }
+                ],
+                "margin_nats": 0.0
+              }
+            },
+            "single_request": {
+              "same_generated_prefix": true,
+              "decision": {
+                "generated_token_id": 448,
+                "top_two": [
+                  {
+                    "token_id": 448,
+                    "rank": 2,
+                    "logprob": -0.6941182613372803
+                  },
+                  {
+                    "token_id": 16445,
+                    "rank": 1,
+                    "logprob": -0.6941182613372803
+                  }
+                ],
+                "margin_nats": 0.0
+              }
+            }
+          }
+        }
+      }
+    ]
+  },
+  "native_draft_head_batch": {
+    "status": "complete",
+    "arms": {
+      "projected-1": [
+        {
+          "workload": {
+            "id": "concurrency-16",
+            "mode": "closed",
+            "concurrency": 16
+          },
+          "completed": 64,
+          "token_exact_vs_unbatched": 64,
+          "output_tokens_per_second": 266.9296903024343,
+          "completed_output_tokens": 2048,
+          "proposal_requests": 805,
+          "draft_head_calls": 805,
+          "draft_head_max_rows_per_call_to_date": 7,
+          "allocated_target_kv_blocks": 3738,
+          "peak_private_visual_rows_to_date": 4205,
+          "ttft_p99_ms": 708.89005407691,
+          "tpot_p99_ms": 77.41020502041904
+        },
+        {
+          "workload": {
+            "id": "concurrency-64",
+            "mode": "closed",
+            "concurrency": 64
+          },
+          "completed": 64,
+          "token_exact_vs_unbatched": 64,
+          "output_tokens_per_second": 289.84833168705177,
+          "completed_output_tokens": 2048,
+          "proposal_requests": 803,
+          "draft_head_calls": 803,
+          "draft_head_max_rows_per_call_to_date": 7,
+          "allocated_target_kv_blocks": 3738,
+          "peak_private_visual_rows_to_date": 15096,
+          "ttft_p99_ms": 2768.7452081032097,
+          "tpot_p99_ms": 210.0064400162908
+        }
+      ],
+      "projected-16": [
+        {
+          "workload": {
+            "id": "concurrency-16",
+            "mode": "closed",
+            "concurrency": 16
+          },
+          "completed": 64,
+          "token_exact_vs_unbatched": 56,
+          "output_tokens_per_second": 305.7367761272314,
+          "completed_output_tokens": 2048,
+          "proposal_requests": 803,
+          "draft_head_calls": 62,
+          "draft_head_max_rows_per_call_to_date": 112,
+          "allocated_target_kv_blocks": 3678,
+          "peak_private_visual_rows_to_date": 4205,
+          "ttft_p99_ms": 681.3319646939635,
+          "tpot_p99_ms": 67.57859057596613
+        },
+        {
+          "workload": {
+            "id": "concurrency-64",
+            "mode": "closed",
+            "concurrency": 64
+          },
+          "completed": 64,
+          "token_exact_vs_unbatched": 47,
+          "output_tokens_per_second": 336.7247049181388,
+          "completed_output_tokens": 2048,
+          "proposal_requests": 801,
+          "draft_head_calls": 58,
+          "draft_head_max_rows_per_call_to_date": 112,
+          "allocated_target_kv_blocks": 3678,
+          "peak_private_visual_rows_to_date": 15096,
+          "ttft_p99_ms": 2651.859054788947,
+          "tpot_p99_ms": 175.36389371500377
+        }
+      ],
+      "borrowed-1": [
+        {
+          "workload": {
+            "id": "concurrency-16",
+            "mode": "closed",
+            "concurrency": 16
+          },
+          "completed": 64,
+          "token_exact_vs_unbatched": 64,
+          "output_tokens_per_second": 239.4640960791229,
+          "completed_output_tokens": 2048,
+          "proposal_requests": 891,
+          "draft_head_calls": 891,
+          "draft_head_max_rows_per_call_to_date": 7,
+          "allocated_target_kv_blocks": 3738,
+          "peak_private_visual_rows_to_date": 0,
+          "ttft_p99_ms": 722.5594754330814,
+          "tpot_p99_ms": 77.65512679072637
+        },
+        {
+          "workload": {
+            "id": "concurrency-64",
+            "mode": "closed",
+            "concurrency": 64
+          },
+          "completed": 64,
+          "token_exact_vs_unbatched": 64,
+          "output_tokens_per_second": 260.3987264925594,
+          "completed_output_tokens": 2048,
+          "proposal_requests": 887,
+          "draft_head_calls": 887,
+          "draft_head_max_rows_per_call_to_date": 7,
+          "allocated_target_kv_blocks": 3738,
+          "peak_private_visual_rows_to_date": 0,
+          "ttft_p99_ms": 2801.9639186561108,
+          "tpot_p99_ms": 228.30869266763327
+        }
+      ],
+      "borrowed-16": [
+        {
+          "workload": {
+            "id": "concurrency-16",
+            "mode": "closed",
+            "concurrency": 16
+          },
+          "completed": 64,
+          "token_exact_vs_unbatched": 35,
+          "output_tokens_per_second": 271.35757796196305,
+          "completed_output_tokens": 2048,
+          "proposal_requests": 882,
+          "draft_head_calls": 68,
+          "draft_head_max_rows_per_call_to_date": 112,
+          "allocated_target_kv_blocks": 3678,
+          "peak_private_visual_rows_to_date": 0,
+          "ttft_p99_ms": 682.7146784774959,
+          "tpot_p99_ms": 69.92239878302618
+        },
+        {
+          "workload": {
+            "id": "concurrency-64",
+            "mode": "closed",
+            "concurrency": 64
+          },
+          "completed": 64,
+          "token_exact_vs_unbatched": 41,
+          "output_tokens_per_second": 308.24038318852774,
+          "completed_output_tokens": 2048,
+          "proposal_requests": 880,
+          "draft_head_calls": 61,
+          "draft_head_max_rows_per_call_to_date": 112,
+          "allocated_target_kv_blocks": 3678,
+          "peak_private_visual_rows_to_date": 0,
+          "ttft_p99_ms": 2625.758328232914,
+          "tpot_p99_ms": 191.45077009775463
+        }
+      ]
+    }
+  },
+  "native_batch_invariance_replay": {
+    "status": "complete",
+    "arms": {
+      "ar": {
+        "timed": [
+          {
+            "token_exact_requests": 4,
+            "seconds": 2.8105200864374638,
+            "speculative": {
+              "status": "unavailable"
+            }
+          },
+          {
+            "token_exact_requests": 4,
+            "seconds": 2.801214762032032,
+            "speculative": {
+              "status": "unavailable"
+            }
+          }
+        ],
+        "logprob_replay": {
+          "batched": {
+            "token_exact_requests": 4,
+            "first_differences": []
+          },
+          "single_request": {
+            "token_exact_requests": 4,
+            "first_differences": []
+          }
+        },
+        "worker": [
+          {
+            "active": false,
+            "draft": null,
+            "native_kv_blocks": 5101,
+            "native_kv_groups": [
+              [
+                "language_model.model.layers.0.self_attn.attn",
+                "language_model.model.layers.1.self_attn.attn",
+                "language_model.model.layers.2.self_attn.attn",
+                "language_model.model.layers.3.self_attn.attn",
+                "language_model.model.layers.4.self_attn.attn",
+                "language_model.model.layers.5.self_attn.attn",
+                "language_model.model.layers.6.self_attn.attn",
+                "language_model.model.layers.7.self_attn.attn",
+                "language_model.model.layers.8.self_attn.attn",
+                "language_model.model.layers.9.self_attn.attn",
+                "language_model.model.layers.10.self_attn.attn",
+                "language_model.model.layers.11.self_attn.attn",
+                "language_model.model.layers.12.self_attn.attn",
+                "language_model.model.layers.13.self_attn.attn",
+                "language_model.model.layers.14.self_attn.attn",
+                "language_model.model.layers.15.self_attn.attn",
+                "language_model.model.layers.16.self_attn.attn",
+                "language_model.model.layers.17.self_attn.attn",
+                "language_model.model.layers.18.self_attn.attn",
+                "language_model.model.layers.19.self_attn.attn",
+                "language_model.model.layers.20.self_attn.attn",
+                "language_model.model.layers.21.self_attn.attn",
+                "language_model.model.layers.22.self_attn.attn",
+                "language_model.model.layers.23.self_attn.attn",
+                "language_model.model.layers.24.self_attn.attn",
+                "language_model.model.layers.25.self_attn.attn",
+                "language_model.model.layers.26.self_attn.attn",
+                "language_model.model.layers.27.self_attn.attn",
+                "language_model.model.layers.28.self_attn.attn",
+                "language_model.model.layers.29.self_attn.attn",
+                "language_model.model.layers.30.self_attn.attn",
+                "language_model.model.layers.31.self_attn.attn",
+                "language_model.model.layers.32.self_attn.attn",
+                "language_model.model.layers.33.self_attn.attn",
+                "language_model.model.layers.34.self_attn.attn",
+                "language_model.model.layers.35.self_attn.attn"
+              ]
+            ]
+          }
+        ]
+      },
+      "borrowed": {
+        "timed": [
+          {
+            "token_exact_requests": 4,
+            "seconds": 1.7881415951997042,
+            "speculative": {
+              "status": "complete",
+              "rounds": 53.0,
+              "proposed": 371.0,
+              "accepted": 71.0,
+              "accepted_draft_tokens_per_round": 1.3396226415094339,
+              "accepted_draft_fraction": 0.19137466307277629,
+              "definition": "accepted draft tokens only; no synthetic +1 bonus"
+            }
+          },
+          {
+            "token_exact_requests": 4,
+            "seconds": 1.7841185070574284,
+            "speculative": {
+              "status": "complete",
+              "rounds": 53.0,
+              "proposed": 371.0,
+              "accepted": 71.0,
+              "accepted_draft_tokens_per_round": 1.3396226415094339,
+              "accepted_draft_fraction": 0.19137466307277629,
+              "definition": "accepted draft tokens only; no synthetic +1 bonus"
+            }
+          }
+        ],
+        "logprob_replay": {
+          "batched": {
+            "token_exact_requests": 4,
+            "first_differences": []
+          },
+          "single_request": {
+            "token_exact_requests": 4,
+            "first_differences": []
+          }
+        },
+        "worker": [
+          {
+            "active": true,
+            "draft": {
+              "representation": "borrowed",
+              "private_visual_kv_bytes": 0,
+              "private_kv_storage_bytes": 0,
+              "private_text_rows": {},
+              "proposal_batches": 77,
+              "proposal_requests": 146,
+              "committed_visual_rows": 2007,
+              "skipped_missing_prefix": 0,
+              "peak_private_text_rows_at_proposal_boundary": 99,
+              "peak_private_visual_rows_at_proposal_boundary": 0
+            },
+            "native_kv_blocks": 4516,
+            "native_kv_groups": [
+              [
+                "language_model.model.layers.0.self_attn.attn",
+                "language_model.model.layers.1.self_attn.attn",
+                "language_model.model.layers.2.self_attn.attn",
+                "language_model.model.layers.3.self_attn.attn",
+                "language_model.model.layers.4.self_attn.attn",
+                "language_model.model.layers.5.self_attn.attn",
+                "language_model.model.layers.6.self_attn.attn",
+                "language_model.model.layers.7.self_attn.attn",
+                "language_model.model.layers.8.self_attn.attn",
+                "language_model.model.layers.9.self_attn.attn",
+                "language_model.model.layers.10.self_attn.attn",
+                "language_model.model.layers.11.self_attn.attn",
+                "language_model.model.layers.12.self_attn.attn",
+                "language_model.model.layers.13.self_attn.attn",
+                "language_model.model.layers.14.self_attn.attn",
+                "language_model.model.layers.15.self_attn.attn",
+                "language_model.model.layers.16.self_attn.attn",
+                "language_model.model.layers.17.self_attn.attn",
+                "language_model.model.layers.18.self_attn.attn",
+                "language_model.model.layers.19.self_attn.attn",
+                "language_model.model.layers.20.self_attn.attn",
+                "language_model.model.layers.21.self_attn.attn",
+                "language_model.model.layers.22.self_attn.attn",
+                "language_model.model.layers.23.self_attn.attn",
+                "language_model.model.layers.24.self_attn.attn",
+                "language_model.model.layers.25.self_attn.attn",
+                "language_model.model.layers.26.self_attn.attn",
+                "language_model.model.layers.27.self_attn.attn",
+                "language_model.model.layers.28.self_attn.attn",
+                "language_model.model.layers.29.self_attn.attn",
+                "language_model.model.layers.30.self_attn.attn",
+                "language_model.model.layers.31.self_attn.attn",
+                "language_model.model.layers.32.self_attn.attn",
+                "language_model.model.layers.33.self_attn.attn",
+                "language_model.model.layers.34.self_attn.attn",
+                "language_model.model.layers.35.self_attn.attn"
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    "archived_differences": [
+      {
+        "id": "coco-train-203564",
+        "index": 15,
+        "target": 448,
+        "draft": 16445,
+        "replay": {
+          "ar": {
+            "batched": {
+              "same_generated_prefix": true,
+              "decision": {
+                "generated_token_id": 448,
+                "top_two": [
+                  {
+                    "token_id": 448,
+                    "rank": 1,
+                    "logprob": -0.5764999389648438
+                  },
+                  {
+                    "token_id": 16445,
+                    "rank": 2,
+                    "logprob": -0.8264999389648438
+                  }
+                ],
+                "margin_nats": 0.25
+              }
+            },
+            "single_request": {
+              "same_generated_prefix": true,
+              "decision": {
+                "generated_token_id": 448,
+                "top_two": [
+                  {
+                    "token_id": 448,
+                    "rank": 1,
+                    "logprob": -0.5764999389648438
+                  },
+                  {
+                    "token_id": 16445,
+                    "rank": 2,
+                    "logprob": -0.8264999389648438
+                  }
+                ],
+                "margin_nats": 0.25
+              }
+            }
+          },
+          "borrowed": {
+            "batched": {
+              "same_generated_prefix": true,
+              "decision": {
+                "generated_token_id": 448,
+                "top_two": [
+                  {
+                    "token_id": 448,
+                    "rank": 1,
+                    "logprob": -0.5764999389648438
+                  },
+                  {
+                    "token_id": 16445,
+                    "rank": 2,
+                    "logprob": -0.8264999389648438
+                  }
+                ],
+                "margin_nats": 0.25
+              }
+            },
+            "single_request": {
+              "same_generated_prefix": true,
+              "decision": {
+                "generated_token_id": 448,
+                "top_two": [
+                  {
+                    "token_id": 448,
+                    "rank": 1,
+                    "logprob": -0.5764999389648438
+                  },
+                  {
+                    "token_id": 16445,
+                    "rank": 2,
+                    "logprob": -0.8264999389648438
+                  }
+                ],
+                "margin_nats": 0.25
+              }
+            }
+          }
+        }
+      }
+    ],
+    "runtime_controls": {
+      "VLLM_BATCH_INVARIANT": "1",
+      "VLLM_USE_FLASHINFER_SAMPLER": "0",
+      "enforce_eager": true
+    }
+  },
+  "native_batch_invariance_load": {
+    "status": "complete",
+    "device": {
+      "name": "NVIDIA GeForce RTX 4090",
+      "uuid": "37c4b650-d4b0-fdee-dd0c-a9c8879aa72d",
+      "total_memory_bytes": 50866487296
+    },
+    "arms": {
+      "native_ar": [
+        {
+          "workload": {
+            "id": "concurrency-64",
+            "mode": "closed",
+            "concurrency": 64
+          },
+          "repeat": 0,
+          "offered": 64,
+          "completed": 64,
+          "exact_runs": 64,
+          "failures": [],
+          "output_tokens_per_second": 562.2130943793314,
+          "ttft_p99_ms": 2282.758767772466,
+          "tpot_p99_ms": 96.58510300721373,
+          "e2e_p99_ms": 3601.6412316821516,
+          "scheduled_observed": 64,
+          "completed_output_tokens": 2048,
+          "allocated_target_kv_blocks": 4722,
+          "peak_private_visual_rows_at_proposal_boundary_to_date": null,
+          "max_reported_running_requests": 64,
+          "max_reported_waiting_requests": 21,
+          "max_reported_kv_cache_usage_fraction": 0.2465579326413896,
+          "preemption_events": 0,
+          "speculative": {
+            "status": "unavailable"
+          }
+        }
+      ],
+      "vela_native_projected": [
+        {
+          "workload": {
+            "id": "concurrency-64",
+            "mode": "closed",
+            "concurrency": 64
+          },
+          "repeat": 0,
+          "offered": 64,
+          "completed": 64,
+          "exact_runs": 60,
+          "failures": [
+            {
+              "id": "concurrency-64-r0-000004",
+              "session_id": "coco-train-459912",
+              "index": 28,
+              "target": 6109,
+              "draft": 8592
+            },
+            {
+              "id": "concurrency-64-r0-000008",
+              "session_id": "coco-train-232223",
+              "index": 7,
+              "target": 76203,
+              "draft": 37535
+            },
+            {
+              "id": "concurrency-64-r0-000020",
+              "session_id": "coco-train-459912",
+              "index": 28,
+              "target": 6109,
+              "draft": 8592
+            },
+            {
+              "id": "concurrency-64-r0-000036",
+              "session_id": "coco-train-459912",
+              "index": 28,
+              "target": 6109,
+              "draft": 8592
+            }
+          ],
+          "output_tokens_per_second": 238.54081421724075,
+          "ttft_p99_ms": 3103.0461357161403,
+          "tpot_p99_ms": 249.66959986174777,
+          "e2e_p99_ms": 8583.19188611582,
+          "scheduled_observed": 64,
+          "completed_output_tokens": 2048,
+          "allocated_target_kv_blocks": 3689,
+          "peak_private_visual_rows_at_proposal_boundary_to_date": 15096,
+          "max_reported_running_requests": 64,
+          "max_reported_waiting_requests": 3,
+          "max_reported_kv_cache_usage_fraction": 0.318058568329718,
+          "preemption_events": 0,
+          "speculative": {
+            "status": "complete",
+            "rounds": 740,
+            "proposed": 5180,
+            "accepted": 1312,
+            "accepted_draft_tokens_per_round": 1.772972972972973,
+            "accepted_draft_fraction": 0.25328185328185326,
+            "definition": "accepted draft tokens only; no synthetic +1 bonus"
+          }
+        }
+      ],
+      "vela_native_borrowed": [
+        {
+          "workload": {
+            "id": "concurrency-64",
+            "mode": "closed",
+            "concurrency": 64
+          },
+          "repeat": 0,
+          "offered": 64,
+          "completed": 64,
+          "exact_runs": 60,
+          "failures": [
+            {
+              "id": "concurrency-64-r0-000004",
+              "session_id": "coco-train-459912",
+              "index": 28,
+              "target": 6109,
+              "draft": 8592
+            },
+            {
+              "id": "concurrency-64-r0-000008",
+              "session_id": "coco-train-232223",
+              "index": 7,
+              "target": 76203,
+              "draft": 37535
+            },
+            {
+              "id": "concurrency-64-r0-000020",
+              "session_id": "coco-train-459912",
+              "index": 28,
+              "target": 6109,
+              "draft": 8592
+            },
+            {
+              "id": "concurrency-64-r0-000036",
+              "session_id": "coco-train-459912",
+              "index": 28,
+              "target": 6109,
+              "draft": 8592
+            }
+          ],
+          "output_tokens_per_second": 214.17770099067974,
+          "ttft_p99_ms": 3102.6452577114105,
+          "tpot_p99_ms": 282.73382669134486,
+          "e2e_p99_ms": 9559.804955702275,
+          "scheduled_observed": 64,
+          "completed_output_tokens": 2048,
+          "allocated_target_kv_blocks": 3689,
+          "peak_private_visual_rows_at_proposal_boundary_to_date": 0,
+          "max_reported_running_requests": 64,
+          "max_reported_waiting_requests": 2,
+          "max_reported_kv_cache_usage_fraction": 0.3188720173535792,
+          "preemption_events": 0,
+          "speculative": {
+            "status": "complete",
+            "rounds": 848,
+            "proposed": 5936,
+            "accepted": 1184,
+            "accepted_draft_tokens_per_round": 1.3962264150943395,
+            "accepted_draft_fraction": 0.19946091644204852,
+            "definition": "accepted draft tokens only; no synthetic +1 bonus"
+          }
+        }
+      ]
+    },
+    "runtime_controls": {
+      "VLLM_BATCH_INVARIANT": "1",
+      "VLLM_USE_FLASHINFER_SAMPLER": "0",
+      "enforce_eager": true,
+      "draft_head_batch_size": 16
     }
   }
 }
