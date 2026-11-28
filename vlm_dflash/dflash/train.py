@@ -478,6 +478,7 @@ def run_training_loop(
     micro_batch = int(train_cfg.get("micro_batch_size", 8))
     accumulation = max(1, int(train_cfg.get("grad_accumulation_steps", 1)))
     log_every = int(train_cfg.get("log_every_steps", 10))
+    defer_step_metrics = bool(train_cfg.get("defer_step_metrics", False))
     max_grad_norm = float(train_cfg.get("max_grad_norm", 1.0))
     offline_anchor_counts = bool(train_cfg.get("offline_anchor_counts", False))
     check_loss_at_update = accumulation > 1 and bool(train_cfg.get("check_loss_at_update", False))
@@ -783,6 +784,43 @@ def run_training_loop(
         source=getattr(base_dataset, "source", None),
         out_dir=log_path.parent if log_path is not None else None,
     )
+    pending_update = None
+
+    def read_update(step_number, metrics, grad_norm, lr):
+        row = {
+            "step": step_number,
+            "loss": float(metrics.loss.detach()),
+            "accuracy": float(metrics.accuracy),
+            "accept_len": float(metrics.accept_len),
+            "valid_tokens": int(metrics.valid_tokens),
+            "lr": lr,
+            "grad_norm": float(grad_norm),
+        }
+        if getattr(metrics, "extra_metrics", None):
+            row.update({key: float(value) for key, value in metrics.extra_metrics.items()})
+        if metrics.pos_correct is not None and metrics.pos_count is not None:
+            row["slot0_accuracy"] = float(metrics.pos_correct[0] / metrics.pos_count[0].clamp_min(1))
+        return row
+
+    def record_update(row, log_fields):
+        history.append(row)
+        if log_path is not None:
+            measured = {
+                key: int(value) if torch.is_tensor(value) else value for key, value in log_fields.items()
+            }
+            with open(log_path, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps({**row, **measured}) + "\n")
+        if log_every and row["step"] % log_every == 0:
+            log(f"step {row['step']}/{total_steps} loss={row['loss']:.4f} acc={row['accuracy']:.3f} "
+                f"al={row['accept_len']:.2f}")
+
+    def flush_update():
+        nonlocal pending_update
+        if pending_update is not None:
+            values, log_fields = pending_update
+            pending_update = None
+            record_update(read_update(*values), log_fields)
+
     stop_at_step = train_cfg.get("stop_at_step")
     stop_at_step = None if stop_at_step is None else int(stop_at_step)
     instrument.start(step)
@@ -804,9 +842,16 @@ def run_training_loop(
             try:
                 batch = next(iterator)
             except StopIteration:
+                flush_update()
                 break
+            except Exception:
+                flush_update()
+                raise
+            instrument.data_s += time.perf_counter() - fetch_started
+            # CPU collation can run while the preceding optimizer kernels are
+            # still in flight. Read that update before launching this forward.
+            flush_update()
             compute_started = time.perf_counter()
-            instrument.data_s += compute_started - fetch_started
             if recorder is not None and recorder["left"] > 0:
                 torch.save(batch, recorder["dir"] / f"mb{recorder['index']:06d}.pt")
                 recorder["index"] += 1
@@ -914,49 +959,37 @@ def run_training_loop(
                 )
                 instrument.optim_s += time.perf_counter() - optim_started
                 step += 1
-                row = {
-                    "step": step,
-                    "loss": float(loss.detach()),
-                    "accuracy": float(metrics.accuracy),
-                    "accept_len": float(metrics.accept_len),
-                    "valid_tokens": int(metrics.valid_tokens),
-                    "lr": float(scheduler.get_last_lr()[0]),
-                    "grad_norm": float(grad_norm),
+                stopping = stop_at_step is not None and step >= stop_at_step
+                finished = step >= total_steps or stopping
+                defer_update = defer_step_metrics and not finished
+                values = (step, metrics, grad_norm, float(scheduler.get_last_lr()[0]))
+                row = None if defer_update else read_update(*values)
+                measured = instrument.finish_update(step, defer_workload_read=defer_update)
+                # Timing is log-only. Resumable history has the same numeric
+                # training metrics in both modes.
+                log_fields = {
+                    **measured,
+                    "micro_step": micro_step,
+                    "consumed_microbatches": micro_step + skipped_batches,
+                    "recipe_stage": getattr(module, "recipe_stage_index", None),
                 }
-                if getattr(metrics, "extra_metrics", None):
-                    row.update({key: float(value) for key, value in metrics.extra_metrics.items()})
-                if metrics.pos_correct is not None and metrics.pos_count is not None:
-                    row["slot0_accuracy"] = float(metrics.pos_correct[0] / metrics.pos_count[0].clamp_min(1))
-                history.append(row)
-                measured = instrument.finish_update(step)
-                if log_path is not None:
-                    # Measurement fields go to the log only; ``history`` (carried
-                    # in every resumable state) keeps the training metrics.
-                    logged = {
-                        **row,
-                        **measured,
-                        "micro_step": micro_step,
-                        "consumed_microbatches": micro_step + skipped_batches,
-                        "recipe_stage": getattr(module, "recipe_stage_index", None),
-                    }
-                    with open(log_path, "a", encoding="utf-8") as fh:
-                        fh.write(json.dumps(logged) + "\n")
-                if log_every and step % log_every == 0:
-                    log(f"step {step}/{total_steps} loss={row['loss']:.4f} acc={row['accuracy']:.3f} "
-                        f"al={row['accept_len']:.2f}")
+                if defer_update:
+                    pending_update = values, log_fields
+                else:
+                    record_update(row, log_fields)
                 if (
                     on_checkpoint is not None
                     and save_every
                     and (step % save_every == 0 or step in (extra_save_steps or ()))
                     and step < total_steps
                 ):
+                    flush_update()
                     instrument.aux("checkpoint", lambda: on_checkpoint(train_state()))
                 if validation_hook is not None:
+                    flush_update()
                     instrument.aux("validation", validation_hook, step, epoch_end=False, final=step >= total_steps)
-                instrument.boundary(step)
-                if stop_at_step is not None and step >= stop_at_step:
-                    stopping = True
-                if step >= total_steps or stopping:
+                instrument.boundary(step, before_sync=flush_update)
+                if finished:
                     epoch_wall_seconds.append(time.time() - epoch_started)
                     epoch_complete = False
                     break
@@ -988,6 +1021,7 @@ def run_training_loop(
         else:
             stall_epochs = 0
 
+    flush_update()
     if on_checkpoint is not None and bool(train_cfg.get("save_final_state", True)):
         # Persist the completed run as the resumable state: a later exact
         # resume of a finished run has zero steps left to replay instead of

@@ -6,6 +6,7 @@ import copy
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -130,6 +131,100 @@ def test_validation_hook_boundaries():
     assert calls[0] == (0, False, False)
     assert [call[0] for call in calls if not call[1]] == [0, 1, 2, 3, 4, 5, 6]
     assert calls[-1] == (6, False, True)
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires CUDA"
+))])
+def test_deferred_step_metrics_overlap_fetch_and_keep_timing_and_checkpoint_rows(tmp_path, device):
+    def run(defer):
+        path = tmp_path / str(defer) / "train_log.jsonl"
+        path.parent.mkdir()
+        before_fetch = {}
+        saves = {}
+
+        class TracedDataset(_TinyDataset):
+            def __getitem__(self, index):
+                before_fetch[index] = [row["step"] for row in _rows(path)] if path.exists() else []
+                return super().__getitem__(index)
+
+        result = run_training_loop(
+            _tiny_module(), TracedDataset(n=10),
+            _cfg(grad_accumulation_steps=1, defer_step_metrics=defer, offline_anchor_counts=True,
+                 timing_windows=[[0, 3]]),
+            _CONTRACT, torch.device(device), total_steps=4, seed=11, shuffle=False, log_path=path,
+            on_checkpoint=lambda state: saves.setdefault(state["step"], state), save_every=2,
+        )
+        return result, before_fetch, saves, _rows(path)
+
+    eager, eager_fetches, _, eager_rows = run(False)
+    delayed, delayed_fetches, saves, delayed_rows = run(True)
+    assert eager_fetches[2] == [1] and delayed_fetches[2] == []
+    assert delayed_fetches[4] == [1, 2]  # Checkpoint boundary.
+    assert delayed_fetches[6] == [1, 2, 3]  # Timing window boundary.
+    rtol = 4 * torch.finfo(torch.float32).eps if device == "cuda" else 0
+    for expected, actual in zip(eager["history"], delayed["history"], strict=True):
+        assert actual == pytest.approx(expected, rel=rtol, abs=0)
+    assert [row["step"] for row in delayed_rows] == [1, 2, 3, 4]
+    assert [row["w_effective_positions"] for row in delayed_rows] == [
+        row["w_effective_positions"] for row in eager_rows
+    ]
+    eager_window, = eager["summary"]["instrument"]["windows"]
+    delayed_window, = delayed["summary"]["instrument"]["windows"]
+    assert delayed_window["workload"] == eager_window["workload"]
+    assert saves[2]["history"] == delayed["history"][:2]
+    assert saves[4]["history"] == delayed["history"]
+    for name, expected in eager["final_state"]["master"].items():
+        torch.testing.assert_close(delayed["final_state"]["master"][name], expected, rtol=0, atol=rtol)
+
+
+def test_deferred_step_metrics_preserve_completed_update_when_next_fetch_fails(tmp_path):
+    class BrokenDataset(_TinyDataset):
+        def __getitem__(self, index):
+            if index == 2:
+                raise OSError("next feature shard is unavailable")
+            return super().__getitem__(index)
+
+    path = tmp_path / "train_log.jsonl"
+    with pytest.raises(OSError, match="next feature shard"):
+        run_training_loop(
+            _tiny_module(), BrokenDataset(n=4), _cfg(grad_accumulation_steps=1, defer_step_metrics=True),
+            _CONTRACT, torch.device("cpu"), total_steps=2, seed=11, shuffle=False, log_path=path,
+        )
+    completed, = _rows(path)
+    assert completed["step"] == 1 and completed["consumed_microbatches"] == 1
+
+
+@pytest.mark.parametrize("stop_at_step", [None, 1])
+def test_deferred_step_metrics_include_final_read_in_training_time(monkeypatch, stop_at_step):
+    from vlm_dflash.dflash import instrument, train
+
+    now = 0.0
+    clock = SimpleNamespace(time=lambda: now, perf_counter=lambda: now)
+    monkeypatch.setattr(train, "time", clock)
+    monkeypatch.setattr(instrument, "time", clock)
+    original_step = train._step_with_master_weights
+
+    class TimedNorm:
+        def __init__(self, norm):
+            self.norm = norm
+
+        def __float__(self):
+            nonlocal now
+            now += 0.12
+            return float(self.norm)
+
+    def step(*args, **kwargs):
+        return TimedNorm(original_step(*args, **kwargs))
+
+    monkeypatch.setattr(train, "_step_with_master_weights", step)
+    result = run_training_loop(
+        _tiny_module(), _TinyDataset(n=6),
+        _cfg(grad_accumulation_steps=1, defer_step_metrics=True, stop_at_step=stop_at_step),
+        _CONTRACT, torch.device("cpu"), total_steps=2 if stop_at_step else 1, seed=11, shuffle=False,
+    )
+    assert result["summary"]["epoch_wall_seconds"] == [0.12]
+    assert result["summary"]["instrument"]["training_s"] == 0.12
 
 
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
