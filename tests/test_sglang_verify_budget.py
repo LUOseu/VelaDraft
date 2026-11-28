@@ -114,6 +114,14 @@ def test_calibrated_native_widths_require_exact_profile_and_use_current_features
     policy.validate_runtime(args, torch.bfloat16, "attention:32:33", "triton")
     with pytest.raises(ValueError, match="visual_route"):
         policy.validate_runtime(args, torch.bfloat16, "attention:32:17", "triton")
+    args.enable_deterministic_inference = True
+    with pytest.raises(ValueError, match="enable_deterministic_inference"):
+        policy.validate_runtime(args, torch.bfloat16, "attention:32:33", "triton")
+    deterministic = replace(policy, runtime_identity={**policy.runtime_identity, "enable_deterministic_inference": True})
+    deterministic.validate_runtime(args, torch.bfloat16, "attention:32:33", "triton")
+    args.enable_deterministic_inference = False
+    with pytest.raises(ValueError, match="enable_deterministic_inference"):
+        deterministic.validate_runtime(args, torch.bfloat16, "attention:32:33", "triton")
 
 
 def test_graph_budget_prices_capture_then_only_uses_measured_available_paths():
@@ -139,6 +147,10 @@ def test_graph_budget_prices_capture_then_only_uses_measured_available_paths():
                    graph_profiles=[hot.to_payload()], capture_profiles=[cold.to_payload()],
                    capture_horizon=3, runtime_identity=identity)
     policy = NativeCalibratedWidths.from_payload(payload)
+    det_payload = {**payload, "runtime_identity": {**identity, "enable_deterministic_inference": True}}
+    assert NativeCalibratedWidths.from_payload(det_payload).runtime_identity["enable_deterministic_inference"]
+    with pytest.raises(ValueError, match="deterministic"):
+        NativeCalibratedWidths.from_payload({**payload, "runtime_identity": {**identity, "enable_deterministic_inference": 1}})
     cfg = CompactGraphConfig.parse("2")
     graphs = CompactTargetGraphs(cfg)
     pool = SimpleNamespace(page_size=16)

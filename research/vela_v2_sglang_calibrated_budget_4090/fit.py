@@ -66,6 +66,13 @@ def fit(report, log, context_bucket_tokens=512):
             "visual_route_backend": report["environment"]["VELA_SGLANG_VISUAL_ROUTE_BACKEND"],
         },
     }
+    deterministic = report.get("effective_configuration", {}).get(
+        "enable_deterministic_inference", report["configuration"].get("enable_deterministic_inference", False)
+    )
+    if type(deterministic) is not bool:
+        raise ValueError("The calibration runtime must report a boolean deterministic mode.")
+    if deterministic:
+        result["runtime_identity"]["enable_deterministic_inference"] = True
     if "session_images" in report:
         result["calibration_images_sha256"] = report["session_images"]
     else:

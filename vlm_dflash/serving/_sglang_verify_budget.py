@@ -92,8 +92,10 @@ class NativeCalibratedWidths:
         graph_aware = version.endswith("-v2")
         if graph_aware:
             fields.update(("attention_backend", "graph_batches"))
-        if set(identity) != fields:
+        if set(identity) - {"enable_deterministic_inference"} != fields:
             raise ValueError("Missing native verifier calibration runtime identity.")
+        if type(identity.get("enable_deterministic_inference", False)) is not bool:
+            raise ValueError("Native verifier calibration deterministic mode must be a boolean.")
         calibration = VerificationCalibration.from_payload(payload["calibration"])
         if not graph_aware:
             return cls(block, bucket, calibration, profiles, identity)
@@ -130,8 +132,9 @@ class NativeCalibratedWidths:
             "page_size": server_args.page_size,
             "visual_route": route,
             "visual_route_backend": route_backend,
+            "enable_deterministic_inference": getattr(server_args, "enable_deterministic_inference", False),
         }
-        mismatch = [key for key in runtime if self.runtime_identity[key] != runtime[key]]
+        mismatch = [key for key in runtime if self.runtime_identity.get(key, False) != runtime[key]]
         if mismatch:
             raise ValueError("Native verification policy configuration differs at: " + ", ".join(mismatch))
 
