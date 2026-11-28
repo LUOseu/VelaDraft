@@ -27,6 +27,7 @@ from vlm_dflash.eval.native_video import (
 )
 from vlm_dflash.eval.video_mme import load_video_mme
 from vlm_dflash.serving._sglang_proposal_graph import BATCHES_ENV, DEFAULT_CAPACITY, TEXT_ENV, VISUAL_ENV
+from vlm_dflash.serving._sglang_compact_verify_graph import COMPACT_GRAPH_ENV
 from vlm_dflash.serving._sglang_verify_budget import VERIFY_CALIBRATION_ENV, VERIFY_WIDTH_ENV, VerificationWidths
 from vlm_dflash.serving._sglang_visual_route import BACKEND_ENV, ROUTE_ENV, VisualRoute
 
@@ -139,6 +140,8 @@ def engine_configuration(args):
         BACKEND_ENV: getattr(args, "visual_route_backend", None),
         VERIFY_WIDTH_ENV: getattr(args, "verify_width_by_visual", None),
         VERIFY_CALIBRATION_ENV: str(args.verify_calibrated_policy.resolve()) if getattr(args, "verify_calibrated_policy", None) else None,
+        COMPACT_GRAPH_ENV: ",".join(map(str, args.compact_target_graph_batches))
+        if getattr(args, "compact_target_graph_batches", None) else None,
     }
 
 
@@ -471,6 +474,7 @@ def run(args):
                 name: digest(worker.with_name(name)) for name in (
                     "_sglang_proposal_graph.py", "_sglang_visual_route.py", "_sglang_visual_route_triton.py",
                     "_sglang_verify_budget.py", "native_visual_kv.py",
+                    "_sglang_compact_verify_graph.py",
                     "shared_visual_kv.py", "_shared_visual_kv_triton.py",
                 )
             }
@@ -523,8 +527,10 @@ def parse_args(argv=None):
     parser.add_argument("--visual-route-backend", choices=("torch", "triton"),
                         help="Scoring backend for attention routing. Defaults to torch.")
     verify = parser.add_mutually_exclusive_group()
-    verify.add_argument("--verify-width-by-visual", help="Compact eager verification: visual-threshold:short-drafts:long-drafts.")
+    verify.add_argument("--verify-width-by-visual", help="Compact verification: visual-threshold:short-drafts:long-drafts.")
     verify.add_argument("--verify-calibrated-policy", type=Path, help="Native compact verification calibration and measured profiles.")
+    parser.add_argument("--compact-target-graph-batches", type=int, nargs="+",
+                        help="Physical batch sizes eligible for compact Triton target graphs.")
     parser.add_argument("--engine-options", type=Path, help="Local JSON file with additional SGLang Engine options.")
     parser.add_argument("--limit", type=int, help="Number of prepared sessions to cycle through. Images default to 16.")
     parser.add_argument("--requests", type=int, default=128, help="Number of offered requests per workload.")
@@ -588,7 +594,12 @@ def parse_args(argv=None):
         except ValueError as error:
             parser.error(str(error))
         if args.arm != "borrowed" or args.target_graph:
-            parser.error("--verify-width-by-visual requires borrowed DFlash with eager FlashInfer target execution")
+            parser.error("--verify-width-by-visual requires borrowed DFlash with SGLang target graphs disabled")
+    if args.compact_target_graph_batches and (
+        args.verify_width_by_visual is None or len(set(args.compact_target_graph_batches)) != len(args.compact_target_graph_batches)
+        or any(n < 1 or n > args.max_num_seqs for n in args.compact_target_graph_batches)
+    ):
+        parser.error("--compact-target-graph-batches requires a static width policy and unique sizes within --max-num-seqs")
     if args.verify_calibrated_policy is not None:
         if (args.arm != "borrowed" or args.target_graph or args.visual_route is None
                 or route.mode != "attention" or args.visual_route_backend != "triton"):

@@ -9,6 +9,7 @@ from pathlib import Path
 import torch
 
 from ..utils import sha256_file
+from ._sglang_compact_verify_graph import CompactTargetGraphs, eager_compact_triton, validate_compact_triton
 from .calibrated_verification import (
     UnsupportedVerifierProfileError,
     VerificationCalibration,
@@ -202,7 +203,7 @@ def compact_forward_batch(batch, runner, layout):
 
 
 class NativeVerifyBudget:
-    def __init__(self, policy):
+    def __init__(self, policy, graph_config=None):
         self.policy = policy
         self.capture_features = isinstance(policy, NativeCalibratedWidths)
         self.featureless_profiles = (
@@ -216,6 +217,15 @@ class NativeVerifyBudget:
         self.compacted_batches = self.mixed_batches = self.fallback_batches = 0
         self.target_rows = self.rectangular_rows = 0
         self.width_histogram = Counter()
+        self.graphs = None if graph_config is None else CompactTargetGraphs(graph_config)
+
+    def validate_attention(self, backend):
+        if type(backend).__name__ == "FlashInferAttnBackend" and self.graphs is None:
+            return
+        if isinstance(self.policy, VerificationWidths):
+            validate_compact_triton(backend)
+            return
+        raise ValueError("The calibrated verification policy requires direct eager FlashInfer attention.")
 
     def clear(self):
         self.layout = self.logits = None
@@ -286,6 +296,7 @@ class NativeVerifyBudget:
             "calibrated_batches": self.calibrated_batches, "unprofiled_batches": self.unprofiled_batches,
             "featureless_full_batches": self.featureless_full_batches,
             "profile_histogram": dict(self.profile_histogram),
+            "compact_target_graph": None if self.graphs is None else self.graphs.stats(),
         }
 
     def _record(self, widths, block):
@@ -315,12 +326,11 @@ class NativeVerifyBudget:
             schedule = worker._vela_batch
             if schedule is None or not batch.forward_mode.is_target_verify():
                 return original_forward(batch, *args, **kwargs)
-            if type(runner.attn_backend).__name__ != "FlashInferAttnBackend":
-                raise ValueError("Native compact verification requires SGLang FlashInfer attention.")
             block, count = worker.block_size, batch.batch_size
             # Native LoRA metadata is planned against the full block before the
             # target runner is called. Keep these requests on that layout.
             if (any(adapter is not None for adapter in (batch.lora_ids or ()))
+                    or schedule.return_hidden_states
                     or not worker._can_skip_verify_logits(schedule, schedule.sampling_info)):
                 output = original_forward(batch, *args, **kwargs)
                 self.fallback_batches += 1
@@ -336,9 +346,16 @@ class NativeVerifyBudget:
 
             layout = PackedRows.make(widths, block, batch.input_ids.device)
             compact = compact_forward_batch(batch, runner, layout)
-            output = original_forward(compact, *args, **kwargs)
+            if self.graphs is not None:
+                prefix = [worker._vela_text.requests[req].prefix_len for req in schedule.reqs]
+                output = self.graphs.run(runner, original_forward, compact, layout, prefix,
+                                         worker._vela_router, *args, **kwargs)
+            elif type(runner.attn_backend).__name__ == "TritonAttnBackend":
+                output = eager_compact_triton(original_forward, runner.attn_backend, compact, layout, *args, **kwargs)
+            else:
+                output = original_forward(compact, *args, **kwargs)
             fields = output.logits_output
-            if output.can_run_graph or fields.next_token_logits.size(0) != layout.rows.numel():
+            if (output.can_run_graph and self.graphs is None) or fields.next_token_logits.size(0) != layout.rows.numel():
                 raise RuntimeError("Target returned an unexpected compact verifier output.")
             fields.hidden_states = layout.restore(fields.hidden_states)
             self.layout, self.logits = layout, fields.next_token_logits

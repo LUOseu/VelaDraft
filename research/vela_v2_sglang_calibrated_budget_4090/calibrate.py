@@ -24,8 +24,8 @@ if _context_bucket < 1:
     raise ValueError("The profiler context bucket must be positive.")
 
 
-def init(self, policy):
-    _init(self, policy)
+def init(self, policy, *args, **kwargs):
+    _init(self, policy, *args, **kwargs)
     self.capture_features = True
 
 

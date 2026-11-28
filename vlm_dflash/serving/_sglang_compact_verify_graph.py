@@ -1,0 +1,225 @@
+"""Bucketed CUDA graphs for packed target queries with SGLang Triton attention."""
+
+from collections import Counter
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
+from itertools import accumulate
+
+import torch
+
+
+COMPACT_GRAPH_ENV = "VELA_SGLANG_COMPACT_TARGET_GRAPH_BATCHES"
+MAX_GRAPHS = 8
+
+
+@dataclass(frozen=True)
+class CompactGraphConfig:
+    batches: tuple[int, ...]
+
+    @classmethod
+    def parse(cls, raw):
+        if raw is None:
+            return None
+        try:
+            batches = tuple(sorted(map(int, raw.split(","))))
+            if min(batches) < 1 or len(set(batches)) != len(batches):
+                raise ValueError
+        except ValueError as error:
+            raise ValueError(f"{COMPACT_GRAPH_ENV} requires unique positive physical batch sizes.") from error
+        return cls(batches)
+
+    def key(self, widths, block, page_size):
+        batch = len(widths)
+        if batch not in self.batches:
+            return None
+        step = min(block, page_size)
+        bucket = (sum(widths) + step - 1) // step * step
+        return (batch, bucket) if bucket < batch * block else None
+
+
+def stage_compact_rows(captured, current, widths, offsets, page_size):
+    active = sum(widths)
+    bucket = captured.input_ids.numel()
+    padding = bucket - active
+    if not 0 <= padding < page_size or active != current.input_ids.numel():
+        raise ValueError("Compact graph padding must fit the reserved sink page.")
+    for name in ("input_ids", "positions", "out_cache_loc"):
+        dst = getattr(captured, name)
+        dst[:active].copy_(getattr(current, name))
+    captured.mrope_positions[:, :active].copy_(current.mrope_positions)
+    captured.req_pool_indices.copy_(current.req_pool_indices)
+    captured.seq_lens.copy_(current.seq_lens)
+    if padding:
+        # The native page allocator reserves page zero. Use one slot per
+        # dummy query, and append those queries after the live causal suffix.
+        captured.input_ids[active:].zero_()
+        captured.positions[active:].zero_()
+        captured.mrope_positions[:, active:].zero_()
+        torch.arange(padding, out=captured.out_cache_loc[active:])
+    offsets.copy_(offsets.new_tensor([0, *accumulate(widths[:-1]), bucket]))
+
+
+def validate_compact_triton(backend):
+    if (type(backend).__name__ != "TritonAttnBackend" or (backend.sliding_window_size or 0) > 0
+            or backend.enable_deterministic or backend.use_verify_shared_kv or backend.use_verify_splitkv):
+        raise ValueError("Compact Triton verification requires direct causal extend attention without split-KV or windows.")
+
+
+@contextmanager
+def _preplanned_metadata(backend, batch, metadata):
+    original = backend.forward_metadata
+    initialize = backend.init_forward_metadata
+    instance_override = "init_forward_metadata" in vars(backend)
+
+    def initialize_compact(candidate):
+        # The eager runner takes a shallow batch view and always replans
+        # TARGET_VERIFY. Its stock Triton planner only handles dense offsets.
+        if candidate.spec_info is not batch.spec_info:
+            raise RuntimeError("Compact Triton metadata was requested for a different verification batch.")
+        backend.forward_metadata = metadata
+
+    backend.forward_metadata = metadata
+    backend.init_forward_metadata = initialize_compact
+    try:
+        yield
+    finally:
+        backend.forward_metadata = original
+        if instance_override:
+            backend.init_forward_metadata = initialize
+        else:
+            del backend.init_forward_metadata
+
+
+def eager_compact_triton(forward, backend, compact, layout, *args, **kwargs):
+    offsets = compact.spec_info.ragged_verify_layout.qo_indptr_device
+    metadata = replace(backend.forward_metadata, qo_indptr=offsets, max_extend_len=max(layout.widths))
+    compact.mark_forward_metadata_ready()
+    with _preplanned_metadata(backend, compact, metadata):
+        return forward(compact, *args, **kwargs)
+
+
+class CompactTargetGraph:
+    def __init__(self, runner, compact, bucket, block):
+        self.backend = runner.attn_backend
+        self.bucket = bucket
+        self.page_size = runner.token_to_kv_pool.page_size
+        self.last_widths = None
+        translator = runner.kv_index_translator
+        source = self.backend.forward_metadata
+        input_ids = compact.input_ids.new_empty((bucket,))
+        positions = compact.positions.new_empty((bucket,))
+        writes = compact.out_cache_loc.new_empty((bucket,))
+        request_rows = torch.empty_like(compact.req_pool_indices)
+        seq_lens = torch.empty_like(compact.seq_lens)
+        spec = replace(compact.spec_info, draft_token=input_ids, positions=positions,
+                       ragged_verify_layout=None, kv_loc_cols=None, kv_loc_plan=None)
+        self.batch = replace(
+            compact, input_ids=input_ids, positions=positions, spec_info=spec,
+            req_pool_indices=request_rows, seq_lens=seq_lens, mm_inputs=None,
+            mrope_positions=compact.mrope_positions.new_empty((3, bucket)), seq_lens_cpu=None,
+            num_token_non_padded=self._count(compact.num_token_non_padded),
+            global_num_token_non_padded=self._count(compact.global_num_token_non_padded),
+            global_num_token_non_padded_cpu=bucket,
+        )
+        plan = translator.plan(req_pool_indices=request_rows, seq_lens=seq_lens, seq_lens_cpu=None,
+                               write_virtual=None, write_slots=writes)
+        plan.bind(self.batch, translator)
+        self.meta = replace(
+            source, qo_indptr=source.qo_indptr.new_empty((compact.batch_size + 1,)),
+            max_extend_len=block + min(block, self.page_size) - 1,
+            kv_indptr=torch.empty_like(source.kv_indptr),
+            kv_indices=source.kv_indices.new_empty((compact.batch_size * self.backend.max_context_len,)),
+        )
+        self.batch.mark_forward_metadata_ready()
+        self.graph = self.output = self.query = None
+
+    def _count(self, value):
+        return None if value is None else value.new_full((), self.bucket)
+
+    def run(self, forward, compact, layout, prefix_lengths, router, *args, **kwargs):
+        source = self.backend.forward_metadata
+        used_prefix = sum(prefix_lengths)
+        if used_prefix > self.meta.kv_indices.numel() or used_prefix > source.kv_indices.numel():
+            raise RuntimeError("Compact graph prefix metadata exceeds its staged capacity.")
+        stage_compact_rows(self.batch, compact, layout.widths, self.meta.qo_indptr, self.page_size)
+        self.meta.kv_indptr.copy_(source.kv_indptr)
+        self.meta.kv_indices[:used_prefix].copy_(source.kv_indices[:used_prefix])
+        if self.graph is None:
+            with _preplanned_metadata(self.backend, self.batch, self.meta):
+                self._capture(forward, router, *args, **kwargs)
+        self.graph.replay()
+        rows = layout.rows.numel()
+        if router is not None:
+            router.pending = (True, self.query[:rows])
+            router.graph_forwards += 1
+            router.graph_padded_forwards += int(rows < self.bucket)
+        fields = self.output.logits_output
+        return replace(self.output, can_run_graph=True, logits_output=replace(
+            fields, next_token_logits=fields.next_token_logits[:rows], hidden_states=fields.hidden_states[:rows],
+        ))
+
+    def _capture(self, forward, router, *args, **kwargs):
+        device = self.batch.input_ids.device
+        current = torch.cuda.current_stream(device)
+        stream = torch.cuda.Stream(device=device)
+        stream.wait_stream(current)
+        with torch.cuda.stream(stream):
+            forward(self.batch, *args, **kwargs)
+        current.wait_stream(stream)
+        if router is not None:
+            router.pending = None
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph, stream=stream):
+            output = forward(self.batch, *args, **kwargs)
+        if output.can_run_graph or output.logits_output.next_token_logits.size(0) != self.bucket:
+            raise RuntimeError("Expected a direct full output from the captured compact target.")
+        if router is not None:
+            if router.pending is None or not router.pending[0] or router.pending[1].size(0) != self.bucket:
+                raise RuntimeError("The compact target graph did not capture its verifier queries.")
+            self.query = router.pending[1]
+            router.captured_query_rows.add(self.bucket)
+        self.output = output
+        self.graph = graph
+
+
+class CompactTargetGraphs:
+    def __init__(self, config):
+        self.config = config
+        self.entries = {}
+        self.pool = None
+        self.captures = self.replays = self.layout_changes = self.eager_fallbacks = 0
+        self.padded_rows = self.padded_replays = 0
+        self.shapes = Counter()
+
+    def clear(self):
+        self.entries.clear()
+        self.pool = None
+
+    def stats(self):
+        return {"captures": self.captures, "replays": self.replays, "layout_changes": self.layout_changes,
+                "eager_fallbacks": self.eager_fallbacks, "padded_rows": self.padded_rows,
+                "padded_replays": self.padded_replays, "shape_replays": dict(self.shapes)}
+
+    def run(self, runner, forward, compact, layout, prefix_lengths, router, *args, **kwargs):
+        pool = runner.token_to_kv_pool
+        if pool is not self.pool:
+            self.clear()
+            self.pool = pool
+        key = self.config.key(layout.widths, layout.block, pool.page_size)
+        if key is None or (key not in self.entries and len(self.entries) >= MAX_GRAPHS):
+            self.eager_fallbacks += 1
+            return eager_compact_triton(forward, runner.attn_backend, compact, layout, *args, **kwargs)
+        entry = self.entries.get(key)
+        if entry is None:
+            entry = CompactTargetGraph(runner, compact, key[1], layout.block)
+            self.entries[key] = entry
+            self.captures += 1
+        output = entry.run(forward, compact, layout, prefix_lengths, router, *args, **kwargs)
+        self.layout_changes += int(entry.last_widths is not None and entry.last_widths != layout.widths)
+        entry.last_widths = layout.widths
+        padded = key[1] - layout.rows.numel()
+        self.padded_rows += padded
+        self.padded_replays += int(padded > 0)
+        self.replays += 1
+        self.shapes[f"{key[0]}:{key[1]}"] += 1
+        return output

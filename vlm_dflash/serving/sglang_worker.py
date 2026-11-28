@@ -11,6 +11,7 @@ from weakref import WeakKeyDictionary, WeakMethod, WeakSet, ref
 
 import torch
 
+from ._sglang_compact_verify_graph import COMPACT_GRAPH_ENV, CompactGraphConfig
 from ._sglang_proposal_graph import ProposalGraph, ProposalGraphConfig, attend_packed_local, page_storage_signature
 from ._sglang_verify_budget import (
     VERIFY_CALIBRATION_ENV, VERIFY_WIDTH_ENV, NativeVerifyBudget, accept_verified_prefix, verification_policy,
@@ -519,7 +520,7 @@ class _VelaWorker:
         if self._vela_verify_budget is not None:
             graph = get_exec().graph.cuda_graph_config
             if graph.decode.backend != "disabled" or graph.prefill.backend != "disabled":
-                raise ValueError("Native compact verification requires eager FlashInfer target execution.")
+                raise ValueError("Native compact verification manages its own target execution. Disable SGLang target graphs.")
             self._vela_verify_budget.verify_block_size(self.block_size)
             self._vela_verify_budget.validate_runtime(
                 server_args, target_runner.dtype, os.environ.get(ROUTE_ENV), self._vela_route_backend,
@@ -551,7 +552,10 @@ class _VelaWorker:
     def _vela_configure(self, layers):
         self._vela_layers = layers
         widths = verification_policy(os.environ.get(VERIFY_WIDTH_ENV), os.environ.get(VERIFY_CALIBRATION_ENV))
-        self._vela_verify_budget = None if widths is None else NativeVerifyBudget(widths)
+        compact_graph = CompactGraphConfig.parse(os.environ.get(COMPACT_GRAPH_ENV))
+        if compact_graph is not None and os.environ.get(VERIFY_WIDTH_ENV) is None:
+            raise ValueError(f"{COMPACT_GRAPH_ENV} requires the static per-request width policy.")
+        self._vela_verify_budget = None if widths is None else NativeVerifyBudget(widths, compact_graph)
         self._vela_route = VisualRoute.parse(os.environ.get(ROUTE_ENV))
         self._vela_route_backend = os.environ.get(BACKEND_ENV, "torch")
         if (self._vela_route_backend not in ("torch", "triton")
@@ -613,9 +617,9 @@ class _VelaWorker:
 
     def init_attention_backends(self):
         # Draft layers use the VelaServe attention primitive directly.
-        if (getattr(self, "_vela_verify_budget", None) is not None
-                and type(self.model_runner.attn_backend).__name__ != "FlashInferAttnBackend"):
-            raise ValueError("Native compact verification requires a direct SGLang FlashInfer attention backend.")
+        budget = getattr(self, "_vela_verify_budget", None)
+        if budget is not None:
+            budget.validate_attention(self.model_runner.attn_backend)
 
     def _init_fused_kv_helper(self):
         self._use_fused_kv_materialize = False
@@ -633,6 +637,8 @@ class _VelaWorker:
         self._vela_text.requests.clear()
         self._vela_graphs.clear()
         self._vela_graph_pages = None
+        if self._vela_verify_budget is not None and self._vela_verify_budget.graphs is not None:
+            self._vela_verify_budget.graphs.clear()
 
     def note_request_finished(self, *, rid, natural_stop):
         self._vela_text.release_finished(rid)
