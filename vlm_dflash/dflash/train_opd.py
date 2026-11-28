@@ -32,6 +32,7 @@ from ..target.branch_scoring_gdn import (
 from ..target.load import load_target, require_single_device_target
 from ..target.sample_capture import extend_mm_token_type_ids, prepare_sample_record
 from ..target.video_inputs import chunked_vision_rope, load_video_panel, prepare_video_reference
+from ..target.teacher_prefill_cache import VideoTeacherPrefillCache, video_file_stamp
 from ..target.visual_probe import SinglePassVisualProbe, visual_probe_from_config
 from ..utils import append_jsonl, read_jsonl, sha256_file, sha256_json, write_json
 from .factory import model_attention_implementation
@@ -156,7 +157,7 @@ def _borrowed_anchor_states(draft, target, state, ids, anchors, *, horizon, opti
 
 def _objective(model, draft, model_inputs, candidates, args, generator, probe_config, teacher_mode, backend, backward,
                *, borrowed_visual=None, contiguous_context=False, dspark_confidence_coef=0.0,
-               teacher_hidden_capture="all", teacher_mlp_chunk_rows=0):
+               teacher_hidden_capture="all", teacher_mlp_chunk_rows=0, cached_prefill=None, store_prefill=None):
     ids = model_inputs["input_ids"]
     head = model.lm_head
     selector = getattr(draft, "candidate_selector", None)
@@ -169,13 +170,19 @@ def _objective(model, draft, model_inputs, candidates, args, generator, probe_co
         selected = candidates[permutation[:count]].sort().values
         if mode == "on_policy_tv":
             replay_anchors = selected
-    state, priorities = _prefill(
-        model, model_inputs, candidates, probe_config, args.edr_visual_priority, replay_anchors=replay_anchors,
-        hidden_layer_ids=draft.target_layer_ids if teacher_hidden_capture == "selected" else None,
-        mlp_chunk_rows=teacher_mlp_chunk_rows,
-    )
-    hybrid = isinstance(state, GDNBranchState)
     metrics = {}
+    if cached_prefill is None:
+        state, priorities = _prefill(
+            model, model_inputs, candidates, probe_config, args.edr_visual_priority, replay_anchors=replay_anchors,
+            hidden_layer_ids=draft.target_layer_ids if teacher_hidden_capture == "selected" else None,
+            mlp_chunk_rows=teacher_mlp_chunk_rows,
+        )
+        if store_prefill is not None:
+            metrics["teacher_prefill_cache"] = store_prefill(state, priorities)
+    else:
+        state, priorities = cached_prefill.restore(model, ids.device)
+        metrics["teacher_prefill_cache"] = "hit"
+    hybrid = isinstance(state, GDNBranchState)
     if hybrid:
         metrics["teacher_replay"] = {
             key: state.provenance[key]
@@ -343,6 +350,10 @@ def _validate_args(args):
         raise ValueError("--video-rope-chunk-rows must be nonnegative and requires --video-panel when set.")
     if getattr(args, "teacher_mlp_chunk_rows", 0) < 0:
         raise ValueError("--teacher-mlp-chunk-rows must be nonnegative.")
+    budget = getattr(args, "teacher_prefill_cache_mib", 0)
+    if budget < 0 or (budget and (getattr(args, "video_panel", None) is None
+                                 or getattr(args, "teacher_hidden_capture", "all") != "selected")):
+        raise ValueError("--teacher-prefill-cache-mib requires a nonnegative budget, a video panel and selected capture.")
     priority = args.edr_visual_priority
     if not math.isfinite(priority) or priority < 0 or priority and args.objective != "edr":
         raise ValueError("--edr-visual-priority is a finite nonnegative EDR-only option.")
@@ -591,6 +602,9 @@ def _run_locked(args, *, borrowed_visual=None):
         opts.update(reference_source="native_video", video_rope_chunk_rows=rope_chunk)
     if mlp_chunk:
         opts["teacher_mlp_chunk_rows"] = mlp_chunk
+    cache_mib = getattr(args, "teacher_prefill_cache_mib", 0)
+    if cache_mib:
+        opts["teacher_prefill_cache_mib"] = cache_mib
     if algorithm.name == "dspark":
         opts["dspark_confidence_coef"] = dspark_confidence_coef
     if borrowed_visual is not None:
@@ -748,8 +762,18 @@ def _run_locked(args, *, borrowed_visual=None):
         )
 
     ceiling = args.stop_after or args.steps
+    prefill_cache = VideoTeacherPrefillCache(cache_mib << 20) if cache_mib else None
     if video_panel is not None:
         prepare = partial(prepare_video_reference, processor, model, identity=frozen_identity)
+        if prefill_cache is not None:
+            video_prepare = prepare
+
+            def prepare(row):
+                entry = prefill_cache.get(row)
+                if entry is not None:
+                    return {"full_ids": entry.full_ids, "meta": entry.meta, "cached_prefill": entry}
+                stamp = video_file_stamp(row)
+                return {**video_prepare(row), "cache_source_stamp": stamp}
     else:
         seq_len = int((cfg.get("capture") or {}).get("seq_length", 2048))
         prepare = partial(prepare_sample_record, processor, media_dir=media, seq_length=seq_len)
@@ -775,13 +799,21 @@ def _run_locked(args, *, borrowed_visual=None):
                 rows, cursor, seed, prepare, args.objective, args.horizon
             )
             candidates = candidates.to(device)
-            inputs = build_target_inputs(model, prepared, device)
+            cached_prefill = prepared.get("cached_prefill")
+            store_prefill = None
+            if cached_prefill is None:
+                inputs = build_target_inputs(model, prepared, device)
+                if prefill_cache is not None:
+                    store_prefill = partial(prefill_cache.save, row, prepared)
+            else:
+                inputs = {"input_ids": prepared["full_ids"].unsqueeze(0).to(device)}
             with chunked_vision_rope(rope_chunk):
                 loss, counts = _objective(
                     model, draft, inputs, candidates, args, rng, probe_config, teacher_mode, backend, backward,
                     borrowed_visual=borrowed_visual, contiguous_context=contiguous_context,
                     dspark_confidence_coef=dspark_confidence_coef, teacher_hidden_capture=teacher_hidden_capture,
                     teacher_mlp_chunk_rows=mlp_chunk,
+                    cached_prefill=cached_prefill, store_prefill=store_prefill,
                 )
             if video_panel is not None:
                 counts["video_tokens"] = prepared["meta"]["video_tokens"]
@@ -871,6 +903,8 @@ def _run_locked(args, *, borrowed_visual=None):
         directory / "train_summary.json",
         {
             "run": identity,
+            **({"teacher_prefill_cache": {"peak_tensor_bytes": prefill_cache.peak_bytes,
+                                         "evictions": prefill_cache.evictions}} if prefill_cache is not None else {}),
             **({"teacher": teacher} if teacher is not None else {}),
             **({"proposal_policy": proposal_policy} if proposal_policy is not None else {}),
             **({"dflare_fusion": fusion} if fusion is not None else {}),

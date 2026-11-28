@@ -124,7 +124,8 @@ def load_video_panel(path: Path):
         if not frames.is_file():
             raise FileNotFoundError(frames)
         sources.append({"id": name, "media_sha256": sha256_file(media), "capture_sha256": sha256_file(capture)})
-        rows.append({"id": name, "frames": frames, "media_metadata": media, "reference": reference})
+        rows.append({"id": name, "frames": frames, "media_metadata": media, "capture_summary": capture,
+                     "reference": reference})
     # Each capture records the expected frame-file hash. Preparation checks
     # the actual bytes before consuming any reference.
     return rows, sha256_json({"panel_sha256": sha256_file(path), "sources": sources})

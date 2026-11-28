@@ -62,3 +62,58 @@ def test_native_video_opd_updates_resumes_and_validates_source(tmp_path, monkeyp
     base, final = [torch.load(run / "train" / name, weights_only=True)["model"]
                    for name in ("ckpt_init.pt", "ckpt_final.pt")]
     assert any(not torch.equal(final[name], base[name].to(final[name].dtype)) for name in final)
+
+    from vlm_dflash.dflash import train_opd
+    from vlm_dflash.utils import read_jsonl
+
+    original_prefill = train_opd.prefill_branch_teacher
+    prefills = []
+
+    def counted(*args, **kwargs):
+        prefills.append(1)
+        return original_prefill(*args, **kwargs)
+
+    monkeypatch.setattr(train_opd, "prefill_branch_teacher", counted)
+    cached = tmp_path / "cached"
+    argv = list(args)
+    argv[argv.index("--run-dir") + 1] = str(cached)
+    assert main(argv + ["--teacher-prefill-cache-mib", "1"]) == 0
+    assert len(prefills) == 1
+    actual = torch.load(cached / "train" / "ckpt_final.pt", weights_only=True)["model"]
+    assert all(torch.equal(final[name], actual[name]) for name in final)
+    logs = read_jsonl(cached / "train" / "train_log.jsonl")
+    assert [row["micro_batches"][0]["teacher_prefill_cache"] for row in logs] == ["stored", "hit"]
+
+
+def test_native_prefill_cache_evicts_lru_and_rejects_mutated_media(tmp_path):
+    from vlm_dflash.target.branch_scoring import prefill_branch_teacher
+    from vlm_dflash.target.teacher_prefill_cache import VideoTeacherPrefillCache, video_file_stamp
+
+    model = _tiny_model()
+    request = _video_row(2)["inputs"]
+    state = prefill_branch_teacher(model, request, hidden_layer_ids=(1,))
+    ids = request["input_ids"][0]
+    files = {key: tmp_path / key for key in ("frames", "media_metadata", "capture_summary")}
+    for path in files.values():
+        path.write_bytes(b"original")
+    prepared = {"cache_source_stamp": video_file_stamp(files), "full_ids": ids,
+                "meta": {"video_tokens": 8, "loss_mask": torch.ones_like(ids, dtype=torch.bool)}}
+    a, b, c = (dict(files, id=name) for name in "abc")
+    measuring = VideoTeacherPrefillCache(1 << 20)
+    assert measuring.save(a, prepared, state, None) == "stored"
+    size = measuring.peak_bytes
+    too_small = VideoTeacherPrefillCache(size - 1)
+    assert too_small.save(a, prepared, state, None) == "oversize"
+    assert too_small.peak_bytes == 0 and too_small.get(a) is None
+    cache = VideoTeacherPrefillCache(2 * size)
+    cache.save(a, prepared, state, None)
+    cache.save(b, prepared, state, None)
+    assert cache.get(a) is not None
+    cache.save(c, prepared, state, None)
+    assert cache.get(b) is None
+    assert cache.evictions == 1 and cache.used_bytes == cache.peak_bytes == 2 * size
+    files["frames"].write_bytes(b"new frame bytes")
+    with pytest.raises(ValueError, match="files changed"):
+        cache.get(a)
+    with pytest.raises(ValueError, match="changed during prefill"):
+        cache.save(b, prepared, state, None)
