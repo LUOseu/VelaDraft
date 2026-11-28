@@ -78,6 +78,8 @@ Qwen3-VL-8B 用 ChartQA、OCR 和通用图文作为密集目标对照。在 Qwen
 
 原生视频的教师对照覆盖 SA-V 和 Video-MME 的 16,896、33,792 视觉 token。同提议的树式后缀打分分别提速 7.32×、7.42×，计入视觉及文本预填充和全词表投影后，教师总时长分别下降 12.0%、9.2%。扩大验证时把教师预填充、分支打分、草稿更新及留出集评估分开记录。 [原生视频共享教师](../research/vela_v2_video_teacher_4090/REPORT.md)
 
+Qwen3-VL 投影续训可用 `--teacher-hidden-capture selected` 压低教师预填充显存。4090 上两段 32K 视频的峰值由约 45.1 降至 29.0 GiB，审计输出的哈希逐项一致。单次 64K 容量对照的全层模式 OOM，按需模式完成树式教师打分，预填充峰值为 40.50 GiB。 [按需教师](../research/vela_v2_selected_teacher_4090/REPORT.md)
+
 ## 路线图验收状态
 
 | 验证组 | 现有证据 | 完整验收所需证据 |
