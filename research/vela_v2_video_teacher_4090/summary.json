@@ -1,0 +1,156 @@
+{
+  "by_size": {
+    "16k": {
+      "serial": {
+        "argmax_equal": 110,
+        "head_slots": 112
+      },
+      "suffix_speedup": 7.3174257081648815,
+      "total_speedup": 1.135957936472144,
+      "tree": {
+        "argmax_equal": 109,
+        "head_slots": 112
+      },
+      "tree_prefill_share": 0.9781740221051721
+    },
+    "32k": {
+      "serial": {
+        "argmax_equal": 110,
+        "head_slots": 112
+      },
+      "suffix_speedup": 7.419026986491146,
+      "total_speedup": 1.1010664565189698,
+      "tree": {
+        "argmax_equal": 112,
+        "head_slots": 112
+      },
+      "tree_prefill_share": 0.9841453073435746
+    }
+  },
+  "cases": {
+    "625-16k": {
+      "per_mode": {
+        "serial": {
+          "argmax_equal": 56,
+          "head_s": 0.0014849267899990082,
+          "head_slots": 56,
+          "max_peak_allocated_gib": 31.358142375946045,
+          "prefill_s": 3.52031119633466,
+          "reference_margins_at_mismatch": [],
+          "relative_l2_hidden": 0.008153863251209259,
+          "suffix_s": 0.5618117274716496,
+          "total_s": 4.083607850596309
+        },
+        "tree": {
+          "argmax_equal": 55,
+          "head_s": 0.0014309436082839966,
+          "head_slots": 56,
+          "max_peak_allocated_gib": 31.358142375946045,
+          "prefill_s": 3.5176388015970588,
+          "reference_margins_at_mismatch": [
+            0.125
+          ],
+          "relative_l2_hidden": 0.008936057798564434,
+          "suffix_s": 0.07643313612788916,
+          "total_s": 3.595502881333232
+        }
+      },
+      "serial_nodes": 48,
+      "tree_nodes": 45
+    },
+    "625-32k": {
+      "per_mode": {
+        "serial": {
+          "argmax_equal": 55,
+          "head_s": 0.0014324057847261429,
+          "head_slots": 56,
+          "max_peak_allocated_gib": 45.17161560058594,
+          "prefill_s": 8.184970796108246,
+          "reference_margins_at_mismatch": [
+            0.125
+          ],
+          "relative_l2_hidden": 0.00820679496973753,
+          "suffix_s": 0.9677771655842662,
+          "total_s": 9.154180367477238
+        },
+        "tree": {
+          "argmax_equal": 56,
+          "head_s": 0.0014348700642585754,
+          "head_slots": 56,
+          "max_peak_allocated_gib": 45.17161560058594,
+          "prefill_s": 8.179062996990979,
+          "reference_margins_at_mismatch": [],
+          "relative_l2_hidden": 0.008293982595205307,
+          "suffix_s": 0.1303827129304409,
+          "total_s": 8.310880579985678
+        }
+      },
+      "serial_nodes": 48,
+      "tree_nodes": 45
+    },
+    "sav-16k": {
+      "per_mode": {
+        "serial": {
+          "argmax_equal": 54,
+          "head_s": 0.0014349259436130524,
+          "head_slots": 56,
+          "max_peak_allocated_gib": 31.296082973480225,
+          "prefill_s": 3.4767258316278458,
+          "reference_margins_at_mismatch": [
+            0.25,
+            0.25
+          ],
+          "relative_l2_hidden": 0.009216926991939545,
+          "suffix_s": 0.5589727498590946,
+          "total_s": 4.037133507430553
+        },
+        "tree": {
+          "argmax_equal": 54,
+          "head_s": 0.001432209275662899,
+          "head_slots": 56,
+          "max_peak_allocated_gib": 31.296082973480225,
+          "prefill_s": 3.475136178545654,
+          "reference_margins_at_mismatch": [
+            0.25,
+            0.0
+          ],
+          "relative_l2_hidden": 0.0095169423148036,
+          "suffix_s": 0.07673336286097765,
+          "total_s": 3.5533017506822944
+        }
+      },
+      "serial_nodes": 48,
+      "tree_nodes": 47
+    },
+    "sav-32k": {
+      "per_mode": {
+        "serial": {
+          "argmax_equal": 55,
+          "head_s": 0.0014268718659877777,
+          "head_slots": 56,
+          "max_peak_allocated_gib": 45.04699897766113,
+          "prefill_s": 8.128270520828664,
+          "reference_margins_at_mismatch": [
+            0.0
+          ],
+          "relative_l2_hidden": 0.008160592056810856,
+          "suffix_s": 0.9598837066441774,
+          "total_s": 9.08958109933883
+        },
+        "tree": {
+          "argmax_equal": 56,
+          "head_s": 0.0014376454055309296,
+          "head_slots": 56,
+          "max_peak_allocated_gib": 45.04699897766113,
+          "prefill_s": 8.127411630004644,
+          "reference_margins_at_mismatch": [],
+          "relative_l2_hidden": 0.009177437983453274,
+          "suffix_s": 0.12944392953068018,
+          "total_s": 8.258293204940856
+        }
+      },
+      "serial_nodes": 48,
+      "tree_nodes": 47
+    }
+  }
+}

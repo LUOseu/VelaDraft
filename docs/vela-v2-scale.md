@@ -76,6 +76,8 @@ Qwen3-VL-8B 用 ChartQA、OCR 和通用图文作为密集目标对照。在 Qwen
 
 同一 Qwen3-VL-8B 目标上，以各草稿器自己采样的相同路径比较缓存串行和树打分。含预填充的教师阶段提速分别为 DFlash 5.36×、DFlash2 6.01×、DSpark 5.85–5.92×、DFlare 5.93–5.98×。DFlash 用 16 图，其余用 8 图，DSpark 保持原生八槽。数值检查与训练接受长度随各自原始记录归档。 [DFlash](../research/vela_v2_continuation_4090/REPORT.md#共享图文前缀与混合状态回放) · [DFlash2](../research/vela_v2_dflash2_4090/REPORT.md#共享视觉前缀与树打分) · [DSpark](../research/vela_v2_dspark_4090/REPORT.md#共享视觉前缀与树打分) · [DFlare](../research/vela_v2_dflare_4090/REPORT.md#共享图文前缀)
 
+原生视频的教师对照覆盖 SA-V 和 Video-MME 的 16,896、33,792 视觉 token。同提议的树式后缀打分分别提速 7.32×、7.42×，计入视觉及文本预填充和全词表投影后，教师总时长分别下降 12.0%、9.2%。扩大验证时把教师预填充、分支打分、草稿更新及留出集评估分开记录。 [原生视频共享教师](../research/vela_v2_video_teacher_4090/REPORT.md)
+
 ## 路线图验收状态
 
 | 验证组 | 现有证据 | 完整验收所需证据 |
