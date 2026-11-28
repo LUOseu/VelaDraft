@@ -3,6 +3,7 @@
 import json
 from types import SimpleNamespace
 
+import pytest
 import torch
 
 from tests.test_branch_scoring import _tiny_model, _two_image_trunk
@@ -33,7 +34,10 @@ def test_live_verifier_profile_measures_the_first_real_forward_for_each_fixed_wi
 
 
 @torch.inference_mode()
-def test_live_benchmark_serializes_disjoint_calibration_and_all_exact_rollout_arms(tmp_path, monkeypatch):
+@pytest.mark.parametrize("compare_round_overhead", [False, True])
+def test_live_benchmark_serializes_disjoint_calibration_and_all_exact_rollout_arms(
+    tmp_path, monkeypatch, compare_round_overhead,
+):
     from scripts import benchmark_adaptive_verification as bench
     from vlm_dflash.utils import write_json, write_jsonl
 
@@ -66,6 +70,7 @@ def test_live_benchmark_serializes_disjoint_calibration_and_all_exact_rollout_ar
         repeats=1, warmup=0, context_bucket_size=64, verification_mode="parallel", new_tokens=4,
         target_layer_ids=[2, 0], visual_layer_ids=[0, 2], visual_top_k=3, visual_sinks=1, visual_key_chunk=4,
         min_at_risk=1, config=tmp_path / "fixture.yml", output=tmp_path / "result.json", set=[],
+        compare_round_overhead=compare_round_overhead,
     )
     assert bench._run_live_visual(args, model, draft, None, torch.device("cpu"), "fixture", None) == 0
     report = json.loads(args.output.read_text())
@@ -74,9 +79,15 @@ def test_live_benchmark_serializes_disjoint_calibration_and_all_exact_rollout_ar
     heldout, = report["heldout"]
     pair, = heldout["pairs"]
     assert heldout["id"] == "eval"
-    assert set(pair["order"]) == set(bench.LIVE_ARMS)
-    assert all(pair[arm]["tokens"] == heldout["target_tokens"] for arm in bench.LIVE_ARMS)
-    schedule = pair["borrowed_live_adaptive"]["schedule"]
-    events = pair["borrowed_live_adaptive"]["acceptance_events"]
-    assert [(row["selected_width"], ev["draft_tokens"]) for row, ev in zip(schedule, events, strict=True)]
-    assert all(row["selected_width"] == ev["draft_tokens"] for row, ev in zip(schedule, events, strict=True))
+    adaptive = ["borrowed_live_adaptive"]
+    if compare_round_overhead:
+        adaptive.append("borrowed_live_adaptive_round")
+        assert report["round_cost_profiles"]
+    arms = set(bench.LIVE_ARMS) | set(adaptive)
+    assert set(pair["order"]) == arms
+    assert all(pair[arm]["tokens"] == heldout["target_tokens"] for arm in arms)
+    for arm in adaptive:
+        schedule = pair[arm]["schedule"]
+        events = pair[arm]["acceptance_events"]
+        assert schedule
+        assert all(row["selected_width"] == ev["draft_tokens"] for row, ev in zip(schedule, events, strict=True))

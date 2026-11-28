@@ -348,15 +348,77 @@
           "visual_readout_seconds": 0.25564425587654116
         }
       }
+    },
+    "qwen3vl8b_adaptive_paired_cost": {
+      "round_overhead_s_by_bucket": {
+        "0-4095": 0.010947109487037972
+      },
+      "arms": {
+        "projected_full": {
+          "runs": 32,
+          "exact_runs": 32,
+          "median_wall_seconds": 0.8067288678139448,
+          "generated_tokens": 1024,
+          "target_forward_calls": 1078.0,
+          "verify_steps": 386.0,
+          "draft_tokens": 2316.0,
+          "accepted_tokens": 638.0,
+          "visual_readout_seconds": 0
+        },
+        "borrowed_static": {
+          "runs": 32,
+          "exact_runs": 32,
+          "median_wall_seconds": 0.819324535317719,
+          "generated_tokens": 1024,
+          "target_forward_calls": 1076.0,
+          "verify_steps": 410.0,
+          "draft_tokens": 2470.0,
+          "accepted_tokens": 614.0,
+          "visual_readout_seconds": 0
+        },
+        "borrowed_live": {
+          "runs": 32,
+          "exact_runs": 32,
+          "median_wall_seconds": 0.8351345295086503,
+          "generated_tokens": 1024,
+          "target_forward_calls": 1080.0,
+          "verify_steps": 414.0,
+          "draft_tokens": 2482.0,
+          "accepted_tokens": 610.0,
+          "visual_readout_seconds": 0.3774245756417513
+        },
+        "borrowed_live_adaptive": {
+          "runs": 32,
+          "exact_runs": 32,
+          "median_wall_seconds": 0.8706188891083002,
+          "generated_tokens": 1024,
+          "target_forward_calls": 1056.0,
+          "verify_steps": 572.0,
+          "draft_tokens": 1436.0,
+          "accepted_tokens": 452.0,
+          "visual_readout_seconds": 0.522261728182435
+        },
+        "borrowed_live_adaptive_round": {
+          "runs": 32,
+          "exact_runs": 32,
+          "median_wall_seconds": 0.8655018825083971,
+          "generated_tokens": 1024,
+          "target_forward_calls": 1056.0,
+          "verify_steps": 542.0,
+          "draft_tokens": 1498.0,
+          "accepted_tokens": 482.0,
+          "visual_readout_seconds": 0.4912134084999561
+        }
+      }
     }
   },
   "qa": {
     "native_v2_cpu": {
-      "tests": 1329,
+      "tests": 1330,
       "failures": 0,
       "errors": 0,
       "skipped": 34,
-      "passed": 1295
+      "passed": 1296
     },
     "native_v2_final_cuda": {
       "tests": 111,
@@ -365,5 +427,13 @@
       "skipped": 0,
       "passed": 111
     }
+  },
+  "paired_round_cost": {
+    "images": 16,
+    "round_over_verifier_wall_ratio": 0.9920394088339245,
+    "image_bootstrap_percentile_95": [
+      0.9880344580510116,
+      0.9953856022010334
+    ]
   }
 }

@@ -34,6 +34,8 @@ python scripts/benchmark_adaptive_verification.py "${common[@]}" \
   --output "$RUNS/qwen3vl8b_adaptive_live.json"
 python scripts/benchmark_adaptive_verification.py "${common[@]}" --profile-include-round-overhead \
   --output "$RUNS/qwen3vl8b_adaptive_live_round_cost.json"
+python scripts/benchmark_adaptive_verification.py "${common[@]}" --compare-round-overhead \
+  --warmup 1 --repeats 2 --output "$RUNS/qwen3vl8b_adaptive_paired_cost.json"
 ```
 
 The second profile adds the median calibration estimate of non-target wall time, obtained by subtracting target prefill and verifier time and dividing by the actual verification rounds. Calibration and validation use disjoint images. Tiny CPU mode-switch measurements use an independently measured profile and a distinct prompt. [CPU profile and rollout](raw/mode_switch_cpu.json.gz)

@@ -27,9 +27,11 @@ RTX 4090 使用同一公开 DFlash 权重和 16 张留出图，每次生成 32 �
 | 只计目标验证，自适应实时借用 | 718 | 286 | 528 | 1.278 s |
 | 加每轮开销，自适应实时借用 | 749 | 271 | 528 | 0.872 s |
 
-实时选位在这个小面板的贪婪接受与固定同预算借用相近。缩短预算减少提议位置，但会增加轮数。考虑每轮开销后减少了 15 轮，完整墙钟接近固定实时路由。两个 profile 用首轮各固定宽度的真实验证耗时和初始 prompt 长度桶，部署侧不同并发的调度成本需要分别标定。[验证时间 profile](raw/qwen3vl8b_adaptive_live.json.gz) · [含轮成本 profile](raw/qwen3vl8b_adaptive_live_round_cost.json.gz)
+实时选位在这个小面板的贪婪接受与固定同预算借用相近。缩短预算减少提议位置，但会增加轮数。含轮成本的运行少 15 轮。两次独立运行的系统开销不同，墙钟差需通过同进程配对来估计。两个 profile 用首轮各固定宽度的真实验证耗时和初始 prompt 长度桶，部署侧不同并发的调度成本需要分别标定。[验证时间 profile](raw/qwen3vl8b_adaptive_live.json.gz) · [含轮成本 profile](raw/qwen3vl8b_adaptive_live_round_cost.json.gz)
 
-在小型真实 Qwen3-VL CPU 模型上，三张校准图的独立线性和树 profile 驱动一次留出图运行。选到 5 次打包树和 8 次线性宽度 0，14 次目标 forward，生成 16 个 token 与 AR 相同。硬件与 batch 或上下文桶不匹配时，树候选不参与该次选择。大批量的线性宽度仍由已测成本表分配。[CPU 选型实测](raw/mode_switch_cpu.json.gz)
+同进程配对复测固定了校准数据和实测目标成本，先预热一次，每图交替执行五臂并测量两次。只计目标与计入轮开销的自适应两臂在 32 次运行中均完全等价。计入轮开销后，验证轮数 **572 → 542**，候选位置 **1,436 → 1,498**，目标 forward 保持 1,056 次。单次 wall 中位数 **0.871 → 0.866 s**。配对总墙钟比为 **0.9920**，按图重采样的 95% 区间为 [0.9880, 0.9954]。同一运行的固定实时路由中位数为 0.835 s。这个配对区分了宽度策略的边际效应与前两次独立运行的时间波动。 [配对原始记录](raw/qwen3vl8b_adaptive_paired_cost.json.gz)
+
+在小型真实 Qwen3-VL CPU 模型上，三个校准 prompt 的独立线性和树 profile 驱动一个不同测试 prompt。选到 5 次打包树和 8 次线性宽度 0，14 次目标 forward，生成 16 个 token 与 AR 相同。硬件与 batch 或上下文桶不匹配时，树候选不参与该次选择。大批量的线性宽度仍由已测成本表分配。[CPU 选型实测](raw/mode_switch_cpu.json.gz)
 
 ## 原生启动、训练与分片范围
 
@@ -37,6 +39,6 @@ RTX 4090 使用同一公开 DFlash 权重和 16 张留出图，每次生成 32 �
 - DFlare 小型真实 Qwen3-VL fixture 从同一初始权重先执行视觉 EDR，再从其 SHA 对应权重执行 cached on-policy TV。两阶段都更新了每层标量融合权重，继续产物可作为 DFlare checkpoint 加载。大样本收敛、任务分数和相同 GPU 时间的算法对照需要后续资源。
 - 两 rank Gloo 测试确认 Q 和 cutoff 的异步 gather 发起后先执行本地文本/噪声 QK，再等待读取视觉查询。视觉 MAX 也与本地归一化、V 乘法交叠。输出、梯度及 AdamW 与 dense 对照一致。NCCL 重叠量与真实长视频吞吐需多卡实测。
 
-本地全量测试 1,295 项通过、34 项跳过，4090 专项 111 项通过。 [本地测试](raw/native_v2_cpu.xml.gz) · [CUDA 测试](raw/native_v2_final_cuda.xml.gz)
+本地全量测试 1,296 项通过、34 项跳过，4090 专项 111 项通过。 [本地测试](raw/native_v2_cpu.xml.gz) · [CUDA 测试](raw/native_v2_final_cuda.xml.gz)
 
 [复现命令](REPRODUCE.md) · [复算汇总](summary.json) · [归档 SHA256](SHA256SUMS) · [扩大实验手册](../../docs/vela-v2-scale.md) · [引擎启动手册](../../docs/serving-bridge.md)

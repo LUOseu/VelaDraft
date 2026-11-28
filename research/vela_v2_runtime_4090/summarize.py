@@ -6,6 +6,7 @@ import argparse
 import gzip
 import json
 from pathlib import Path
+from random import Random
 from statistics import median
 from xml.etree import ElementTree
 
@@ -82,6 +83,27 @@ def _qa(folder, name):
     return totals
 
 
+def _paired_round_cost(folder):
+    raw = _load(folder, "qwen3vl8b_adaptive_paired_cost")
+    image_totals = []
+    for image in raw["heldout"]:
+        verify = sum(row["borrowed_live_adaptive"]["seconds"] for row in image["pairs"])
+        rounded = sum(row["borrowed_live_adaptive_round"]["seconds"] for row in image["pairs"])
+        image_totals.append((verify, rounded))
+
+    def ratio(images):
+        return sum(image_totals[i][1] for i in images) / sum(image_totals[i][0] for i in images)
+
+    rng = Random(441)
+    images = range(len(image_totals))
+    replicates = sorted(ratio(rng.choices(images, k=len(images))) for _ in range(2000))
+    return {
+        "images": len(images),
+        "round_over_verifier_wall_ratio": ratio(images),
+        "image_bootstrap_percentile_95": [replicates[50], replicates[1949]],
+    }
+
+
 def summarize(folder):
     tree = {
         name: _tree(folder, name) for name in (
@@ -93,11 +115,16 @@ def summarize(folder):
             "qwen3vl8b_adaptive_live", "qwen3vl8b_adaptive_live_round_cost",
         )
     }
-    return {
+    result = {
         "tree": tree,
         "live_visual": visual,
         "qa": {name: _qa(folder, name) for name in ("native_v2_cpu", "native_v2_final_cuda")},
     }
+    paired = "qwen3vl8b_adaptive_paired_cost"
+    if (folder / (paired + ".json.gz")).exists():
+        visual[paired] = _live(folder, paired)
+        result["paired_round_cost"] = _paired_round_cost(folder)
+    return result
 
 
 def main():

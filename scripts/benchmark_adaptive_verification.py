@@ -295,18 +295,26 @@ def _run_live_visual(args, model, draft, processor, device, checkpoint_sha, stop
         for width, repeats in raw.items():
             samples[bucket][width].extend(sum(call["seconds"] for call in calls) for calls in repeats)
         raw_profiles.append({"id": prompt["id"], "context_bucket": bucket, "target_calls": raw})
+    compare_overhead = getattr(args, "compare_round_overhead", False)
     include_overhead = getattr(args, "profile_include_round_overhead", False)
-    measured_overheads = _round_overhead_by_bucket(calibration, args.context_bucket_size) if include_overhead else {}
-    if include_overhead and set(samples) - set(measured_overheads):
+    use_overhead = include_overhead or compare_overhead
+    measured_overheads = _round_overhead_by_bucket(calibration, args.context_bucket_size) if use_overhead else {}
+    if use_overhead and set(samples) - set(measured_overheads):
         raise ValueError("Round overhead requires a fixed-width calibration rollout in each profiled bucket.")
-    profiles = {
-        bucket: VerifierCostProfile(
-            hardware, 1, bucket,
-            sha256_json({"calibration": identity, "costs": costs, "round_overhead_s": measured_overheads.get(bucket)}),
-            {width: median(values) + measured_overheads.get(bucket, 0.) for width, values in costs.items()},
-        )
-        for bucket, costs in samples.items()
-    }
+
+    def profiles_for(overheads):
+        return {
+            bucket: VerifierCostProfile(
+                hardware, 1, bucket,
+                sha256_json({"calibration": identity, "costs": costs, "round_overhead_s": overheads.get(bucket)}),
+                {width: median(values) + overheads.get(bucket, 0.) for width, values in costs.items()},
+            )
+            for bucket, costs in samples.items()
+        }
+
+    profiles = profiles_for(measured_overheads if include_overhead and not compare_overhead else {})
+    round_profiles = profiles_for(measured_overheads) if compare_overhead else {}
+    arms = LIVE_ARMS + (("borrowed_live_adaptive_round",) if compare_overhead else ())
     del cal_prompts
     source_files = (
         "scripts/benchmark_adaptive_verification.py", "vlm_dflash/dflash/draft_model.py",
@@ -318,8 +326,8 @@ def _run_live_visual(args, model, draft, processor, device, checkpoint_sha, stop
         "scope": "Single-request HF Qwen3-VL DFlash, with image-disjoint calibration and held-out requests.",
         "profile_scope": "Sum of actual target forwards in the first verification round at each fixed offered width. "
                          "Buckets use initial prompt length. Each mode retains its actual calls and fallback."
-                         + (" The profile adds measured amortized non-target wall time from disjoint calibration."
-                            if include_overhead else ""),
+                         + (" The round-cost profile adds measured amortized non-target wall time from calibration."
+                            if use_overhead else ""),
         "timing_scope": "Synchronized spec_generate wall time, including prefill, readout and scheduling.",
         "device": str(device), "hardware": hardware, "dtype": str(model.dtype), "torch": str(torch.__version__),
         "transformers": version("transformers"), "target_attention_backend": model.config._attn_implementation,
@@ -329,6 +337,8 @@ def _run_live_visual(args, model, draft, processor, device, checkpoint_sha, stop
         "config_overrides": args.set, "data": provenance, "calibration": calibration,
         "calibration_fit": calibration_fit.to_payload(), "raw_verifier_profiles": raw_profiles,
         "verifier_profiles": {bucket: p.to_payload() for bucket, p in profiles.items()},
+        **({"round_cost_profiles": {bucket: p.to_payload() for bucket, p in round_profiles.items()}}
+           if compare_overhead else {}),
         "round_overhead_seconds_by_bucket": measured_overheads,
         "source_sha256": {path: sha256_file(ROOT / path) for path in source_files},
         "warmup": args.warmup, "repeats": args.repeats, "profile_repeats": args.profile_repeats,
@@ -353,35 +363,48 @@ def _run_live_visual(args, model, draft, processor, device, checkpoint_sha, stop
                   "context_bucket": bucket, "target_tokens": prompt["tokens"],
                   "target_wall_seconds": prompt["wall_seconds"], "pairs": []}
         for repeat in range(-args.warmup, args.repeats):
-            rotation = (index + repeat) % len(LIVE_ARMS)
-            order = LIVE_ARMS[rotation:] + LIVE_ARMS[:rotation]
-            pair, schedule = {"order": order}, []
+            rotation = (index + repeat) % len(arms)
+            order = arms[rotation:] + arms[:rotation]
+            pair, schedules = {"order": order}, {}
 
-            def policy(margins, offered, prior_visual_mass, profile=profiles[bucket], schedule=schedule):
-                request = VerificationRequest(prior_visual_mass, margins[0], 0, offered)
-                decision = select_verification_widths(
-                    calibration_fit, [request], capacity=offered, hardware=hardware,
-                    context_bucket=profile.context_bucket, profile=profile,
-                )
-                width = decision.allocation.widths[0]
-                schedule.append({"eligible_width": offered, "selected_width": width,
-                                 "prediction": asdict(decision.predictions[0])})
-                return width
+            def policy_for(arm, profile):
+                schedule = schedules[arm] = []
+
+                def policy(margins, offered, prior_visual_mass):
+                    request = VerificationRequest(prior_visual_mass, margins[0], 0, offered)
+                    decision = select_verification_widths(
+                        calibration_fit, [request], capacity=offered, hardware=hardware,
+                        context_bucket=profile.context_bucket, profile=profile,
+                    )
+                    width = decision.allocation.widths[0]
+                    schedule.append({"eligible_width": offered, "selected_width": width,
+                                     "prediction": asdict(decision.predictions[0])})
+                    return width
+
+                return policy
 
             options = {
                 "projected_full": {}, "borrowed_static": {**borrowed, "borrowed_visual_positions": fixed},
-                "borrowed_live": live, "borrowed_live_adaptive": {**live, "visual_verification_policy": policy},
+                "borrowed_live": live,
+                "borrowed_live_adaptive": {
+                    **live, "visual_verification_policy": policy_for("borrowed_live_adaptive", profiles[bucket]),
+                },
             }
+            if compare_overhead:
+                options["borrowed_live_adaptive_round"] = {
+                    **live, "visual_verification_policy": policy_for("borrowed_live_adaptive_round", round_profiles[bucket]),
+                }
             for arm in order:
                 pair[arm] = _live_rollout(model, draft, adapter, prompt, args, device, stop_ids, verification,
                                            **options[arm])
-            pair["borrowed_live_adaptive"]["schedule"] = schedule
+            for arm, schedule in schedules.items():
+                pair[arm]["schedule"] = schedule
             if repeat >= 0:
                 sample["pairs"].append(pair)
         report["heldout"].append(sample)
         write_json(args.output, report)
     report["summary"] = {}
-    for arm in LIVE_ARMS:
+    for arm in arms:
         runs = [pair[arm] for sample in report["heldout"] for pair in sample["pairs"]]
         report["summary"][arm] = {
             "runs": len(runs), "exact_runs": sum(item["exact"] for item in runs),
@@ -541,8 +564,11 @@ if __name__ == "__main__":
     parser.add_argument("--visual-sinks", type=int, default=2)
     parser.add_argument("--visual-key-chunk", type=int, default=1024)
     parser.add_argument("--profile-repeats", type=int, default=1)
-    parser.add_argument("--profile-include-round-overhead", action="store_true",
-                        help="add calibration wall time outside target prefill and verification, per round")
+    cost = parser.add_mutually_exclusive_group()
+    cost.add_argument("--profile-include-round-overhead", action="store_true",
+                      help="add calibration wall time outside target prefill and verification, per round")
+    cost.add_argument("--compare-round-overhead", action="store_true",
+                      help="pair verifier-only and round-cost policies on the same calibration and requests")
     parser.add_argument("--context-bucket-size", type=int, default=4096)
     parser.add_argument("--min-at-risk", type=int, default=8)
     parser.add_argument("--warmup", type=int, default=0, help="Discarded warmup repetitions of all live arms per prompt.")
