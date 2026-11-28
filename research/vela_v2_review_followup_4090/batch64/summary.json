@@ -1,0 +1,200 @@
+{
+  "controls": {
+    "checkpoint_sha256": "86b40b550dae022d8f8669302022c50aaf36441c6f36c1f0adde6628f5c6135c",
+    "config": {
+      "algorithm": {
+        "name": "dflash"
+      },
+      "capture": {
+        "dtype": "bfloat16",
+        "seq_length": 2048,
+        "shard_size": 4,
+        "store_final_hidden": true,
+        "visual_check_samples": 2,
+        "visual_path_check": true,
+        "visual_probe": {
+          "layer_ids": [
+            24,
+            32
+          ],
+          "query_chunk_size": 8,
+          "top_k": 256
+        }
+      },
+      "dataset": {
+        "images_dir": "/root/autodl-tmp/veladraft-v2/assets/panel/images",
+        "min_answer_chars": 0,
+        "path": "/root/autodl-tmp/veladraft-v2/assets/panel/real_unique.jsonl",
+        "seed": 42,
+        "slice": 64,
+        "source": "jsonl",
+        "val_size": 16
+      },
+      "drafter": {
+        "anchor_layout": "compact",
+        "attention_backend": "flex_attention",
+        "block_size": 8,
+        "ce_backward": "inplace",
+        "ce_chunk_size": 512,
+        "head_dim": 128,
+        "hidden_size": 4096,
+        "intermediate_size": 12288,
+        "loss_decay_gamma": 7.0,
+        "mask_token_id": 151669,
+        "num_anchors": 512,
+        "num_attention_heads": 32,
+        "num_hidden_layers": 3,
+        "num_key_value_heads": 8,
+        "spatial_rope_enabled": true,
+        "spatial_rope_interleaved": true,
+        "spatial_rope_mode": "replace",
+        "spatial_rope_sections": [
+          24,
+          20,
+          20
+        ]
+      },
+      "eval": {
+        "checkpoints": [
+          "ckpt_final.pt",
+          "ckpt_init.pt"
+        ],
+        "max_new_tokens": 128,
+        "num_prompts": 64,
+        "parallel_diagnostic_prompts": 16,
+        "sequential_target_verification": true,
+        "verification": "sequential",
+        "verify_sdpa_backend": "parity"
+      },
+      "regen": {
+        "batch_size": 4,
+        "max_new_tokens": 64,
+        "min_response_tokens": 1,
+        "temperature": 0.0
+      },
+      "run": {
+        "dir": "/root/autodl-tmp/veladraft-v2/pilot_v2",
+        "name": "v2-pilot"
+      },
+      "target": {
+        "attn_implementation": "sdpa",
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        },
+        "device": "cuda:0",
+        "dtype": "bfloat16",
+        "image_max_pixels": 1048576,
+        "image_min_pixels": 65536,
+        "local_files_only": true,
+        "model": "/root/autodl-tmp/veladraft-v2/assets/Qwen3-VL-8B-Instruct"
+      },
+      "train": {
+        "betas": [
+          0.9,
+          0.95
+        ],
+        "compile_draft_layers": false,
+        "defer_step_metrics": true,
+        "device": "cuda:0",
+        "draft_dtype": "bfloat16",
+        "feature_mode": "offline",
+        "log_every_steps": 10,
+        "lr": 0.0,
+        "max_grad_norm": 1.0,
+        "milestone_snapshots": true,
+        "min_lr_ratio": 0.1,
+        "non_blocking": false,
+        "num_epochs": 2,
+        "num_workers": 0,
+        "offline_feature_mmap": true,
+        "online_batch_size": 1,
+        "online_feature_cache_gb": 0,
+        "optimizer_fused": true,
+        "overfit_sanity": {
+          "enabled": false
+        },
+        "pin_memory": false,
+        "save_every_steps": 1250,
+        "save_final_state": false,
+        "seed": 42,
+        "snapshot_every_steps": 12500,
+        "stage_timing": true,
+        "timing_windows": [
+          [
+            2,
+            10
+          ]
+        ],
+        "warmup_ratio": 0.04,
+        "weight_decay": 0.0
+      }
+    },
+    "device_name": "NVIDIA GeForce RTX 4090",
+    "feature_digest": "3bf8169cce428c07df0e91ce6e2f6721051598c57da8f4d5dd8290bcef27b938",
+    "seed": 42,
+    "torch": "2.8.0+cu128",
+    "worktree_source_sha256": "facde23534b6e95221bb2dc03c75b96df543f0e62d265dd3ae9785c2a9dc8bde"
+  },
+  "pooled": {
+    "16": {
+      "positions_per_s": 14624.187643229872,
+      "samples_per_s": 39.01205686101024
+    },
+    "8": {
+      "positions_per_s": 15080.301184440552,
+      "samples_per_s": 40.363818987252536
+    }
+  },
+  "run_order": [
+    "8-a",
+    "16-a",
+    "16-b",
+    "8-b"
+  ],
+  "runs": {
+    "16-a": {
+      "backbone_rows": 234224,
+      "head_calls": 391,
+      "optimizer_median_ms": 39.43281555175781,
+      "peak_allocated_gib": 17.545782566070557,
+      "peak_reserved_gib": 22.0625,
+      "positions": 191930,
+      "process_s": 59.911,
+      "samples": 512,
+      "wall_s": 13.133259121328592
+    },
+    "16-b": {
+      "backbone_rows": 234224,
+      "head_calls": 391,
+      "optimizer_median_ms": 39.45324897766113,
+      "peak_allocated_gib": 17.545782566070557,
+      "peak_reserved_gib": 22.0625,
+      "positions": 191930,
+      "process_s": 59.891,
+      "samples": 512,
+      "wall_s": 13.115036467090249
+    },
+    "8-a": {
+      "backbone_rows": 232504,
+      "head_calls": 406,
+      "optimizer_median_ms": 39.39382362365723,
+      "peak_allocated_gib": 14.704130172729492,
+      "peak_reserved_gib": 15.94140625,
+      "positions": 191288,
+      "process_s": 60.445,
+      "samples": 512,
+      "wall_s": 12.649804724380374
+    },
+    "8-b": {
+      "backbone_rows": 232504,
+      "head_calls": 406,
+      "optimizer_median_ms": 39.44191932678223,
+      "peak_allocated_gib": 14.704130172729492,
+      "peak_reserved_gib": 15.94140625,
+      "positions": 191288,
+      "process_s": 59.723,
+      "samples": 512,
+      "wall_s": 12.719449862837791
+    }
+  }
+}
