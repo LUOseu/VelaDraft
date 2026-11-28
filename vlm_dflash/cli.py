@@ -899,7 +899,7 @@ def build_parser() -> argparse.ArgumentParser:
     opd.add_argument("--run-dir", required=True, type=Path, help="Separate continuation directory")
     opd.add_argument("--steps", required=True, type=int)
     opd.add_argument(
-        "--stop-after", type=int, help="Stop at this committed update and retain a resumable state"
+        "--stop-after", type=int, help="Stop at this optimizer update within the planned --steps horizon"
     )
     opd.add_argument(
         "--time-budget-seconds", type=float,
@@ -910,6 +910,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Export numbered weights after updates that cross these cumulative synchronized time targets",
     )
     opd.add_argument("--resume", action="store_true")
+    opd.add_argument("--save-weights-only", action="store_true",
+                     help="Save evaluation and warm-start weights with their training journal")
     opd.add_argument(
         "--save-every", default=0, type=int, help="Periodic resume-state interval in optimizer updates"
     )

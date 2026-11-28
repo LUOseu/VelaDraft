@@ -317,6 +317,8 @@ def _reconcile_milestone_checkpoints(directory, committed_step):
 def _validate_args(args):
     if min(args.steps, args.anchors, args.branches, args.chunk_rows) < 1 or args.save_every < 0:
         raise ValueError("Use positive steps, anchors, branches and chunk rows, and a nonnegative save interval.")
+    if getattr(args, "save_weights_only", False) and (args.resume or args.save_every):
+        raise ValueError("--save-weights-only cannot be combined with --resume or a positive --save-every.")
     if args.stop_after is not None and not 1 <= args.stop_after <= args.steps:
         raise ValueError("--stop-after must lie inside the planned optimizer horizon.")
     budget = getattr(args, "time_budget_seconds", None)
@@ -461,16 +463,33 @@ def _update_measurements(records):
     }
 
 
+@torch.no_grad()
+def _dflare_fusion_snapshot(draft, master):
+    return {
+        "live_dtype": str(draft.layer_fusion_weights.dtype),
+        "live_logits": draft.layer_fusion_weights.float().tolist(),
+        "live_probabilities": draft.fusion_probabilities().float().tolist(),
+        "master_logits": None if master is None else master.tolist(),
+    }
+
+
 def run(args):
     _validate_args(args)
     borrowed_visual = _borrowed_visual_options(args)
     with exclusive_run_directory(args.run_dir):
+        if args.resume and not (args.run_dir / "train" / "opd_last.pt").is_file():
+            raise FileNotFoundError(
+                f"OPD resume state is missing under {args.run_dir / 'train'}. "
+                "Use a saved weights checkpoint with --checkpoint and start a new run to warm-start."
+            )
         return _run_locked(args, borrowed_visual=borrowed_visual)
 
 
 def _run_locked(args, *, borrowed_visual=None):
     time_budget = getattr(args, "time_budget_seconds", None)
     milestone_targets = sorted(set(getattr(args, "time_milestones_seconds", ())))
+    weights_only = getattr(args, "save_weights_only", False)
+    checkpoint_policy = "weights_only" if weights_only else "resumable"
     cfg = apply_overrides(load_config(args.config), args.set)
     backend = validate_opd_config(cfg)
     algorithm = get_algorithm(cfg.get("algorithm"))
@@ -547,6 +566,7 @@ def _run_locked(args, *, borrowed_visual=None):
         identity["target_identity"] = frozen_identity
     digest = sha256_json(identity)
     directory = args.run_dir / "train"
+    initial_checkpoint = directory / "ckpt_init.pt"
     state_file = directory / "opd_last.pt"
     log_path = directory / "train_log.jsonl"
     if args.resume:
@@ -599,6 +619,9 @@ def _run_locked(args, *, borrowed_visual=None):
         # Diagnostics share storage without registering the optimizer's
         # master Parameters as part of the drafter checkpoint.
         attach_master_parameters({name: master.detach() for name, master in masters.items()})
+    initial_fusion = None
+    if algorithm.name == "dflare":
+        initial_fusion = _dflare_fusion_snapshot(draft, masters.get("layer_fusion_weights"))
     optimizer, scheduler = _make_optimizer_and_scheduler(list(masters.values()), train, args.steps, device)
     step, cursor = 0, 0
     elapsed = 0.0
@@ -627,11 +650,12 @@ def _run_locked(args, *, borrowed_visual=None):
     else:
         write_json(args.run_dir / "contract.json", contract)
         write_json(args.run_dir / "config.json", cfg)
-        _atomic_save(original, directory / "ckpt_init.pt")
+        _atomic_save(original, initial_checkpoint)
     export_metadata = _continuation_metadata(
         original, identity, training_backend=training_backend, draft_device=next(draft.parameters()).device,
         target_device=model.lm_head.weight.device, references_per_update=accumulation,
     )
+    export_metadata["on_policy_training"]["checkpoint_policy"] = checkpoint_policy
     if teacher is not None:
         export_metadata["on_policy_training"]["teacher"] = teacher
     proposal_policy = None
@@ -773,7 +797,7 @@ def _run_locked(args, *, borrowed_visual=None):
                          milestone_checkpoint)
         if args.save_every and step % args.save_every == 0 and step < ceiling and not budget_reached:
             save_progress(snapshot)
-    if step > resumed_step:
+    if step > resumed_step and not weights_only:
         snapshot = _clone_tree(draft.state_dict()) if snapshot is None else snapshot
         save_progress(snapshot)
     final_checkpoint = directory / "ckpt_final.pt"
@@ -784,12 +808,28 @@ def _run_locked(args, *, borrowed_visual=None):
         snapshot = _clone_tree(draft.state_dict()) if snapshot is None else snapshot
         _atomic_save({**export_metadata, "step": step, "model": snapshot}, final_checkpoint)
     records = read_jsonl(log_path) if log_path.exists() else []
+    fusion = None
+    if initial_fusion is not None:
+        fusion = {
+            "context_layer_ids": draft.context_layer_ids,
+            "initial": initial_fusion,
+            "final": _dflare_fusion_snapshot(draft, masters.get("layer_fusion_weights")),
+        }
+    checkpoint_bytes = {
+        kind: path.stat().st_size if path.is_file() else 0
+        for kind, path in (
+            ("initial_weights", initial_checkpoint), ("final_weights", final_checkpoint), ("resume_state", state_file),
+        )
+    }
     write_json(
         directory / "train_summary.json",
         {
             "run": identity,
             **({"teacher": teacher} if teacher is not None else {}),
             **({"proposal_policy": proposal_policy} if proposal_policy is not None else {}),
+            **({"dflare_fusion": fusion} if fusion is not None else {}),
+            "checkpoint_policy": checkpoint_policy,
+            "checkpoint_bytes": checkpoint_bytes,
             "stopped_at": step,
             **_update_measurements(records),
             "completed_update_wall_seconds": elapsed,

@@ -124,6 +124,11 @@ AL drops — see Ablations), layer-rich 0.0094, fixed-prior 0.0 (the knob
 verified). The export records `method: dflare`, the capture/consumed layer
 lists and the `dflare` knob block.
 
+`train-opd` records the initial and final layer-fusion logits, the probabilities
+used by the live draft forward, and the optimizer's FP32 logits when the fusion
+is trainable. The initial values come from the continuation's input checkpoint.
+These snapshots sit outside the synchronized update timer.
+
 ## Ablations
 
 - `separate_context_kv: false` — DFlash's shared context/draft K/V projections;

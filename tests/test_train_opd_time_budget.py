@@ -113,6 +113,40 @@ def test_timed_resume_trims_rolled_back_time_and_preserves_the_update_trajectory
     assert [item["checkpoint"] for item in summary["time_milestones"]] == ["ckpt_step0000003.pt"] * 2
 
 
+@pytest.mark.parametrize("moe", [False])
+def test_weights_only_matches_complete_update_trajectory_and_milestones(hybrid_inputs, tmp_path, monkeypatch):
+    common = hybrid_inputs + ["--steps", "4", "--time-budget-seconds", "3", "--time-milestones-seconds", "1", "3"]
+    complete, light = tmp_path / "complete", tmp_path / "light"
+    for destination, extra in ((complete, []), (light, ["--save-weights-only"])):
+        _set_update_clock(monkeypatch, 1, 2)
+        assert main(common + ["--run-dir", str(destination)] + extra) == 0
+    saved, weights_only = complete / "train", light / "train"
+    assert read_jsonl(saved / "train_log.jsonl") == read_jsonl(weights_only / "train_log.jsonl")
+    a, b = [torch.load(path / "ckpt_final.pt", weights_only=True) for path in (saved, weights_only)]
+    assert a["step"] == b["step"] == 2
+    assert a["training_plan_digest"] == b["training_plan_digest"]
+    assert all(torch.equal(tensor, b["model"][name]) for name, tensor in a["model"].items())
+    assert b["on_policy_training"]["checkpoint_policy"] == "weights_only"
+    assert (weights_only / "ckpt_init.pt").is_file()
+    assert (weights_only / "ckpt_final.pt").samefile(weights_only / "ckpt_step0000002.pt")
+    assert not (weights_only / "opd_last.pt").exists()
+    full_note, light_note = [read_json(path / "train_summary.json") for path in (saved, weights_only)]
+    assert full_note["checkpoint_bytes"]["resume_state"] == (saved / "opd_last.pt").stat().st_size
+    assert light_note["checkpoint_bytes"]["resume_state"] == 0
+    assert light_note["checkpoint_bytes"]["final_weights"] == (weights_only / "ckpt_final.pt").stat().st_size
+    with pytest.raises(FileNotFoundError, match="OPD resume state"):
+        main(common + ["--run-dir", str(light), "--resume"])
+
+
+@pytest.mark.parametrize("other", [["--resume"], ["--save-every", "1"]])
+def test_weights_only_rejects_resume_state_options_before_loading(tmp_path, other):
+    output = tmp_path / "run"
+    with pytest.raises(ValueError, match="--save-weights-only"):
+        main(["train-opd", "--config", "unused", "--dataset-run", "unused", "--checkpoint", "unused",
+              "--run-dir", str(output), "--steps", "2", "--save-weights-only", *other])
+    assert not output.exists()
+
+
 @pytest.mark.parametrize("flag,value", [
     ("--time-budget-seconds", "0"), ("--time-budget-seconds", "inf"),
     ("--time-milestones-seconds", "-1"), ("--time-milestones-seconds", "nan"),

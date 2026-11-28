@@ -51,3 +51,11 @@ def test_dflare_checkpoint_trains_fusion_under_visual_edr_and_cached_tv(tmp_path
     assert not torch.equal(first["model"][fusion], second["model"][fusion])
     assert second["base_checkpoint"]["sha256"] == sha256_file(first_checkpoint)
     assert second["on_policy_training"]["teacher_mode"] == "tree"
+    for run, parent, trained in zip(stages, (base, first), (first, second), strict=True):
+        snapshot = read_json(run / "train" / "train_summary.json")["dflare_fusion"]
+        assert snapshot["context_layer_ids"] == [0, 2, 3]
+        assert snapshot["initial"]["live_logits"] == parent["model"][fusion].tolist()
+        assert snapshot["final"]["live_logits"] == trained["model"][fusion].tolist()
+        assert snapshot["initial"]["master_logits"] != snapshot["final"]["master_logits"]
+        expected = torch.softmax(trained["model"][fusion], dim=-1).tolist()
+        assert snapshot["final"]["live_probabilities"] == expected

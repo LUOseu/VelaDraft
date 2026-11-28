@@ -61,6 +61,8 @@ Use `--time-budget-seconds` to stop OPD after the complete synchronized update t
 
 Use `--stop-after` inside the original horizon and then `--resume` with the same options to continue. Resume validation binds the input checkpoint, resolved config, regenerated answers, image bytes and schedule. `train/ckpt_final.pt` is a standard DFlash weights file. `train/opd_last.pt` stores the optimizer and schedule.
 
+For fixed-budget comparisons, `--save-weights-only` writes the initial, numbered and final weights with the training journal. Start a fresh optimizer by passing any numbered or final weights file as the next run's `--checkpoint`. Use the default resumable policy when the same optimizer and schedule must survive a restart. The training summary records the selected policy and the actual file sizes.
+
 On Qwen3.5 dense or MoE, `train-opd --teacher-mode indexed` captures native convolution and recurrent snapshots at the sampled anchors and batches branches sharing an anchor. The historical default `tree` uses indexed replay on this family. Off-policy TV and EDR use one cache-free reference forward. A hybrid probe must select full-attention layers from the model's `text_config.layer_types`. [GDN scoring](../vlm_dflash/target/branch_scoring_gdn.py)
 
 For Qwen3-VL borrowed-KV adaptation, select one source layer per draft layer with `--borrowed-visual-layers` and set `--borrowed-visual-budget`. The TV objectives train against the first eligible image rows within that budget and reuse the teacher prefill. The draft forward gathers the frozen K/V for differentiable SDPA. The checkpoint records the ordered targets and budget in `on_policy_training.borrowed_visual_kv`, which the no-copy generation path can replay. [Borrowing and generation](serving-bridge.md)
