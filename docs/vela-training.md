@@ -94,7 +94,7 @@ torchrun --standalone --local-addr 127.0.0.1 --nproc-per-node=2 scripts/train_vi
   --visual-rows 32768 --anchors 3 --steps 2
 ```
 
-For captured inputs the launcher accepts the matching `--features`, `--contract`, and `--checkpoint`. It memory maps feature shards at each rank, copies only owned visual rows and replicated text to the rank device, and preserves original row positions and MRoPE. Supply extra video placeholder IDs with `--visual-token-id` when they differ from the contract's image token. This launcher runs FP32 draft updates and writes warm-start weights plus a summary when given `--out`.
+For captured inputs the launcher accepts the matching `--features`, `--contract`, and `--checkpoint`. It memory maps feature shards at each rank, copies only owned visual rows and replicated text to the rank device, and preserves original row positions and MRoPE. Supply extra video placeholder IDs with `--visual-token-id` when they differ from the contract's image token. With `--out`, the launcher writes FP32 warm-start weights and a summary.
 
 ```bash
 torchrun --standalone --nproc-per-node=8 scripts/train_visual_sharded.py --backend nccl \
@@ -105,6 +105,8 @@ torchrun --standalone --nproc-per-node=8 scripts/train_visual_sharded.py --backe
 Set `--context-parallel-size 4` in the eight-rank example to run two four-rank context groups. Each group advances a different eligible captured record per update, so the store needs at least two eligible records. The launcher selects records in the store's order and records the mapping when capturing phase timings. `--cpu-threads` controls the PyTorch compute threads per rank in the Gloo launcher. [Training mesh validation](../research/vela_v2_training_mesh_4090/REPORT.md)
 
 Set `--grad-bucket-mib` to pack consecutive compatible gradients for the training-world SUM into bounded buffers. Larger tensors are reduced directly. With `--profile-phases`, the summary reports submitted parameter collectives, input bytes, and the largest packing buffer for each rank. The default cap of zero uses one reduction per parameter. The rank-local Python API accepts the same setting as `grad_bucket_bytes` in bytes. [Gradient bucket measurements](../research/vela_v2_gradient_buckets_4090/REPORT.md)
+
+Use `--draft-dtype bfloat16` for BF16 draft computation, features and frozen heads. Visual attention promotes one K/V chunk at a time and accumulates its softmax statistics in FP32. The vocabulary loss, global parameter gradient SUM, master weights and AdamW moments use FP32. The default compute dtype is FP32. The rank-local Python API takes the optimizer's FP32 parameters in draft parameter order through `master_parameters`. [Long-video precision comparison](../research/vela_v2_sharded_bf16_4090/REPORT.md)
 
 For a custom loader, choose one unpadded reference per step and replicate its token IDs, loss mask and text features. Include the `position3` coordinates for spatial RoPE. Assign each visual row and whole anchor block to one rank. Empty visual or anchor assignments are valid. Select and order features by `draft.target_layer_ids` and supply the matching frozen embedding and vocabulary head from `target_head.pt`. [Capture-layer selection](../vlm_dflash/dflash/features.py)
 
