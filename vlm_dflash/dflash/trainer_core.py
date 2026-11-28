@@ -476,6 +476,7 @@ class DFlashTrainerModule(nn.Module):
         loss_mask: torch.Tensor,
         device: torch.device,
         doc_remaining: Optional[torch.Tensor] = None,
+        anchor_counts: tuple[int, ...] | None = None,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """Randomly sample anchor positions per sample; returns ``(anchors, keep_mask)``.
 
@@ -505,7 +506,8 @@ class DFlashTrainerModule(nn.Module):
         # Draw up to the richest sample's valid count (per-sample padding is handled
         # by ``keep_mask`` below); no -1, which would spuriously raise when the
         # richest sample has exactly one valid anchor and always drop one otherwise.
-        max_n = min(self.num_anchors, int(valid_counts.max().item()))
+        richest = int(valid_counts.max()) if anchor_counts is None else max(anchor_counts)
+        max_n = min(self.num_anchors, richest)
         if max_n <= 0:
             raise NoValidAnchorsError(
                 "No valid anchor positions in this batch; every sample has fewer than "
@@ -661,6 +663,7 @@ class DFlashTrainerModule(nn.Module):
         causal: bool = False,
         anchor_table: Optional[tuple[torch.Tensor, torch.Tensor]] = None,
         defer_mask: bool = False,
+        anchor_counts: tuple[int, ...] | None = None,
     ) -> Tuple[
         torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, "torch.Tensor | BlockMask", Optional[torch.Tensor]
     ]:
@@ -698,6 +701,8 @@ class DFlashTrainerModule(nn.Module):
         bsz, seq_len = input_ids.shape
         device = input_ids.device
         packed = seq_lens is not None
+        if anchor_counts is not None and (len(anchor_counts) != bsz or packed or anchor_table is not None):
+            raise ValueError("anchor_counts must describe every row in an unpacked, sampled batch.")
         if packed and (position_ids is None or doc_remaining is None):
             # A partial set would silently drop the in-document anchor constraint
             # (cross-document supervision) or the per-document RoPE positions.
@@ -707,8 +712,9 @@ class DFlashTrainerModule(nn.Module):
             )
 
         if anchor_table is None:
+            planned = {"anchor_counts": anchor_counts} if anchor_counts is not None else {}
             anchor_positions, block_keep_mask = self._sample_anchor_positions(
-                seq_len, loss_mask, device, doc_remaining=doc_remaining if packed else None
+                seq_len, loss_mask, device, doc_remaining=doc_remaining if packed else None, **planned,
             )
         else:
             anchor_positions, block_keep_mask = anchor_table
@@ -997,6 +1003,7 @@ class DFlashTrainerModule(nn.Module):
         sample_weights: torch.Tensor | None = None,
         visual_probe: dict | None = None,
         context_indices: torch.Tensor | None = None,
+        anchor_counts: tuple[int, ...] | None = None,
     ) -> DFlashStepMetrics:
         """Parallel block-wise training forward pass.
 
@@ -1030,6 +1037,8 @@ class DFlashTrainerModule(nn.Module):
             sample_weights: Optional per-sample weights ``[B]`` multiplied into the
                 block-mask rows before the loss (preserved weights for regrouped
                 physical batches); None (default) keeps the shipped path unchanged.
+            anchor_counts: Exact eligible counts from the same unpacked CPU loss
+                mask before transfer. The sampler still draws on the model device.
 
         Returns:
             Scalar loss and additive DFlash training metrics.
@@ -1067,6 +1076,7 @@ class DFlashTrainerModule(nn.Module):
                 )
 
         custom_layout = self.anchor_layout == "compact" or self.attention_backend == "vela_attn" or context_indices is not None
+        planned = {"anchor_counts": anchor_counts} if anchor_counts is not None else {}
         anchor_positions, block_keep_mask, noise_embedding, full_position_ids, dflash_attn_mask, prefix_lengths = (
             self._prepare_block_inputs(
                 input_ids,
@@ -1077,6 +1087,7 @@ class DFlashTrainerModule(nn.Module):
                 causal=self.causal_in_block,
                 anchor_table=anchor_table,
                 defer_mask=custom_layout,
+                **planned,
             )
         )
 
@@ -1120,18 +1131,26 @@ class DFlashTrainerModule(nn.Module):
             block_mask = block_mask * sample_weights.to(
                 device=block_mask.device, dtype=block_mask.dtype
             ).view(-1, 1, 1)
-        blocks_per_sample = block_keep_mask.sum(dim=1)
-        kept_blocks = int(blocks_per_sample.sum())
+        kept_per_sample = None
+        if anchor_counts is None:
+            blocks_per_sample = block_keep_mask.sum(dim=1)
+            kept_blocks = int(blocks_per_sample.sum())
+            max_sample_blocks = int(blocks_per_sample.max())
+        else:
+            kept_per_sample = tuple(min(count, n) for count in anchor_counts)
+            kept_blocks = sum(kept_per_sample)
+            max_sample_blocks = n
+        effective_positions = (block_mask[:, :, self.first_supervised_slot :] > 0).sum()
         self.last_workload = {
             "microbatches": 1,
             "samples": bsz,
             "allocated_blocks": bsz * n,
             "kept_blocks": kept_blocks,
-            "max_sample_blocks": int(blocks_per_sample.max()),
+            "max_sample_blocks": max_sample_blocks,
             "allocated_rows": bsz * n * bs,
             "backbone_rows": bsz * n * bs,
             "kept_rows": kept_blocks * bs,
-            "effective_positions": int((block_mask[:, :, self.first_supervised_slot :] > 0).sum()),
+            "effective_positions": int(effective_positions) if anchor_counts is None else effective_positions,
         }
 
         if custom_layout:
@@ -1140,6 +1159,7 @@ class DFlashTrainerModule(nn.Module):
                 self, self._select_context_layers(hidden_states), image_mask, noise_embedding,
                 full_position_ids, full_multimodal_position_ids, anchor_positions, block_keep_mask,
                 context_indices=context_indices, visual_probe=visual_probe, document_ids=docs,
+                kept_per_sample=kept_per_sample,
             )
         else:
             output_hidden = self.draft_model(

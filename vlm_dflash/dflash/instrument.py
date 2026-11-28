@@ -133,7 +133,7 @@ class LoopInstrument:
 
     def add_workload(self, counts: dict | None) -> None:
         for key, value in (counts or {}).items():
-            self.workload[key] = self.workload.get(key, 0) + int(value)
+            self.workload[key] = self.workload.get(key, 0) + (value if torch.is_tensor(value) else int(value))
 
     def aux(self, kind: str, fn, *args, **kwargs):
         """Run validation/checkpoint work outside every timed interval."""
@@ -157,6 +157,9 @@ class LoopInstrument:
 
     def finish_update(self, step: int) -> dict:
         """Fields for the update that just completed (``step`` updates done)."""
+        for key, value in self.workload.items():
+            if torch.is_tensor(value):
+                self.workload[key] = int(value)
         now = time.perf_counter()
         interval = now - self.last_t
         update_s = interval - self.aux_in_update

@@ -132,6 +132,97 @@ def test_validation_hook_boundaries():
     assert calls[-1] == (6, False, True)
 
 
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires CUDA"
+))])
+def test_offline_anchor_counts_preserve_ragged_updates_and_window_counts(tmp_path, device):
+    def run(use_counts):
+        module = _tiny_module()
+        module.anchor_layout = "compact"
+        module.ce_chunk_size = 32
+        data = _TinyDataset(n=5)
+        data.items[1]["loss_mask"].zero_()[9:12] = 0.75
+        data.items[2]["loss_mask"].zero_()
+        data.items[4]["loss_mask"].zero_()
+        seen = []
+        module.register_forward_pre_hook(lambda _, _args, kwargs: seen.append(kwargs.get("anchor_counts")),
+                                         with_kwargs=True)
+        log_path = tmp_path / str(use_counts) / "train_log.jsonl"
+        log_path.parent.mkdir()
+        out = run_training_loop(
+            module, data, _cfg(offline_anchor_counts=use_counts, feature_mode="Offline", timing_windows=[[0, 2]]),
+            _CONTRACT, torch.device(device), total_steps=2, seed=11, shuffle=False, log_path=log_path,
+        )
+        return out, seen, [{k: v for k, v in row.items() if k.startswith("w_")} for row in _rows(log_path)]
+
+    reference, _, ref_work = run(False)
+    planned, counts, plan_work = run(True)
+    assert counts[:3] == [(33, 3), (0, 33), (0,)]
+    assert planned["history"] == reference["history"]
+    assert planned["skipped_batches"] == reference["skipped_batches"] == 1
+    assert plan_work == ref_work
+    assert planned["summary"]["instrument"]["windows"][0]["workload"] == (
+        reference["summary"]["instrument"]["windows"][0]["workload"]
+    )
+    # On CUDA the reference training path itself can vary at FP32 roundoff.
+    # RNG and logs must still match.
+    torch.testing.assert_close(planned["final_state"]["torch_rng_state"], reference["final_state"]["torch_rng_state"])
+    for actual, expected in zip(planned["final_state"]["cuda_rng_states"] or [],
+                                reference["final_state"]["cuda_rng_states"] or [], strict=True):
+        assert torch.equal(actual, expected)
+    atol = 4 * torch.finfo(torch.float32).eps if device == "cuda" else 0
+    for name, expected in reference["final_state"]["master"].items():
+        torch.testing.assert_close(planned["final_state"]["master"][name], expected, rtol=0, atol=atol)
+
+
+def test_update_boundary_loss_check_refuses_nonfinite_microbatch():
+    module = _tiny_module()
+    forwards = []
+
+    def poison_first_loss(_module, _args, output):
+        forwards.append(1)
+        if len(forwards) == 1:
+            output.loss = output.loss * float("nan")
+
+    module.register_forward_hook(poison_first_loss)
+    before = {name: parameter.detach().clone() for name, parameter in module.draft_model.named_parameters()}
+    saves = []
+    with pytest.raises(RuntimeError, match="Non-finite training loss at step 0"):
+        run_training_loop(
+            module, _TinyDataset(n=4), _cfg(check_loss_at_update=True), _CONTRACT,
+            torch.device("cpu"), total_steps=1, seed=11, shuffle=False, on_checkpoint=saves.append,
+        )
+    assert len(forwards) == 2
+    assert not saves
+    for name, parameter in module.draft_model.named_parameters():
+        assert parameter.grad is None
+        torch.testing.assert_close(parameter, before[name], rtol=0, atol=0)
+    retried = run_training_loop(
+        module, _TinyDataset(n=4), _cfg(check_loss_at_update=True), _CONTRACT,
+        torch.device("cpu"), total_steps=1, seed=11, shuffle=False,
+    )
+    assert all(parameter.isfinite().all() for parameter in retried["final_state"]["master"].values())
+
+
+def test_default_forward_preserves_existing_anchor_overrides(monkeypatch):
+    module = _tiny_module()
+    prepare = module._prepare_block_inputs
+    sample = module._sample_anchor_positions
+
+    def old_prepare(input_ids, loss_mask, *, position_ids, seq_lens, doc_remaining, causal, anchor_table, defer_mask):
+        return prepare(input_ids, loss_mask, position_ids=position_ids, seq_lens=seq_lens,
+                       doc_remaining=doc_remaining, causal=causal, anchor_table=anchor_table, defer_mask=defer_mask)
+
+    def old_sample(seq_len, loss_mask, device, doc_remaining=None):
+        return sample(seq_len, loss_mask, device, doc_remaining=doc_remaining)
+
+    monkeypatch.setattr(module, "_prepare_block_inputs", old_prepare)
+    monkeypatch.setattr(module, "_sample_anchor_positions", old_sample)
+    out = run_training_loop(module, _TinyDataset(n=4), _cfg(), _CONTRACT,
+                            torch.device("cpu"), total_steps=1, seed=11, shuffle=False)
+    assert len(out["history"]) == 1
+
+
 def test_feature_replay_reproduces_the_recorded_updates(tmp_path):
     states = {}
     _run(_cfg(), sink=lambda state: states.setdefault(state["step"], state))

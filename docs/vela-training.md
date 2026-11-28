@@ -67,6 +67,8 @@ For the matched 16-sample update on the 4090 pilot, start with `train.micro_batc
 
 For offline features, compare `train.offline_feature_mmap=true` and DataLoader workers with `train.pin_memory=true` and `train.non_blocking=true` on a CUDA device. Set `drafter.ce_chunk_size` independently to fit the available memory. The original visual probe behavior remains the default. `capture.visual_probe.entropy_chunk_size` lets the vocabulary projection use a larger chunk than `query_chunk_size`.
 
+`train.offline_anchor_counts=true` derives the compact anchor shape from the CPU loss mask in offline fixed-anchor DFlash controlled CE without regrouping. The sampler draws on the training device. `train.check_loss_at_update=true` checks all accumulated microbatch losses before AdamW when accumulation is greater than one. Both switches default to false. [4090 training comparisons](../research/vela_v2_scale_4090/REPORT.md)
+
 `drafter.vela_grouped_forward=true` packs Q heads with a shared target K/V head into the forward tile when using `drafter.attention_backend=vela_attn`. Exact attention can also use `drafter.vela_backward=kv_owner`. Compare these with the kernel sweep and the complete optimizer window. [Training benchmark](../scripts/benchmark_v2_training.py) · [Attention benchmark](../scripts/benchmark_tri_attention.py)
 
 ## Visual context parallel training

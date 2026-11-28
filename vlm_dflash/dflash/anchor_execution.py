@@ -8,15 +8,17 @@ from .visual_routing import select_anchor_visual_indices
 
 
 def _per_sample_sdpa(
-    module, hidden, image, noise, ctx_pos, draft_pos, ctx_mm, draft_mm, cutoff, keep, document_ids, anchor_docs
+    module, hidden, image, noise, ctx_pos, draft_pos, ctx_mm, draft_mm, cutoff, keep, document_ids, anchor_docs,
+    kept_per_sample=None,
 ):
     """Keep the native dense mask within one example when flattening would enlarge it."""
     batch, count = keep.shape
     length = module.block_size
     outputs = []
     where = []
+    slots = None if kept_per_sample is None else torch.arange(count, device=keep.device)
     for row in range(batch):
-        selected = keep[row].nonzero(as_tuple=True)[0]
+        selected = keep[row].nonzero(as_tuple=True)[0] if slots is None else slots[:kept_per_sample[row]]
         if not selected.numel():
             continue
         tokens = (selected[:, None] * length + torch.arange(length, device=keep.device)).flatten()
@@ -64,6 +66,7 @@ def run_anchor_backbone(
     context_indices=None,
     visual_probe=None,
     document_ids=None,
+    kept_per_sample=None,
 ):
     bsz, seq = hidden.shape[:2]
     n, block = anchors.size(1), module.block_size
@@ -135,8 +138,12 @@ def run_anchor_backbone(
                 keep,
                 document_ids,
                 anchor_docs,
+                kept_per_sample,
             )
-        owners, slots = keep.nonzero(as_tuple=True)
+        if kept_per_sample is not None and keep.device.type in ("cpu", "cuda"):
+            owners, slots = torch.nonzero_static(keep, size=rows // block).unbind(1)
+        else:
+            owners, slots = keep.nonzero(as_tuple=True)
         block_ids = owners * n + slots
         cutoff = (owners * ctx_len + cutoff[owners, slots]).unsqueeze(0)
         local_keep = torch.ones_like(cutoff, dtype=torch.bool)

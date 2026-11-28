@@ -479,13 +479,29 @@ def run_training_loop(
     accumulation = max(1, int(train_cfg.get("grad_accumulation_steps", 1)))
     log_every = int(train_cfg.get("log_every_steps", 10))
     max_grad_norm = float(train_cfg.get("max_grad_norm", 1.0))
+    offline_anchor_counts = bool(train_cfg.get("offline_anchor_counts", False))
+    check_loss_at_update = accumulation > 1 and bool(train_cfg.get("check_loss_at_update", False))
     master_copy_foreach = bool(train_cfg.get("master_copy_foreach", False))
     if master_copy_foreach and not hasattr(torch, "_foreach_copy_"):
         raise ValueError("train.master_copy_foreach requires a PyTorch build with foreach copy.")
     regroup_cfg = train_cfg.get("regroup") or {}
     regroup_mode = regroup_cfg.get("mode") if isinstance(regroup_cfg, dict) else None
+    use_regroup = regroup_mode not in (None, "", "null", "none", "off")
+    from .trainer_core import DFlashTrainerModule, NoValidAnchorsError
+
+    base_dataset = _unwrap_subset(dataset)
+    online_source = getattr(base_dataset, "require_main_process", False)
+    if offline_anchor_counts and (
+        online_source
+        or use_regroup
+        or type(module) is not DFlashTrainerModule
+        or module.loss_type != "dflash"
+        or module.sample_from_anchor
+        or module._recipe_active()
+    ):
+        raise ValueError("train.offline_anchor_counts requires offline, fixed-anchor DFlash controlled CE without regrouping.")
     regroup = None
-    if regroup_mode not in (None, "", "null", "none", "off"):
+    if use_regroup:
         if getattr(module, "loss_type", None) != "dflash" or getattr(module, "sample_from_anchor", False):
             raise ValueError(
                 "train.regroup supports the fixed-anchor dflash objective only "
@@ -537,8 +553,7 @@ def run_training_loop(
     # Checked before anything touches the module so a misconfigured run fails
     # fast with the actionable error.
     num_workers = int(train_cfg.get("num_workers", 0))
-    base_dataset = _unwrap_subset(dataset)
-    if getattr(base_dataset, "require_main_process", False) and num_workers != 0:
+    if online_source and num_workers != 0:
         raise ValueError(
             "feature_mode=online requires train.num_workers=0: the target model cannot be copied "
             f"into DataLoader workers (got train.num_workers={num_workers})."
@@ -702,7 +717,6 @@ def run_training_loop(
     runtime.synchronize(device)
     started = time.time()
     epoch_wall_seconds: list[float] = []
-    from .trainer_core import NoValidAnchorsError
 
     skippable_errors = tuple(getattr(module, "skippable_errors", ()) or ()) or (NoValidAnchorsError,)
     optimizer.zero_grad(set_to_none=True)
@@ -775,6 +789,7 @@ def run_training_loop(
     if validation_hook is not None:
         instrument.aux("validation", validation_hook, step, epoch_end=False, final=step >= total_steps)
     stopping = stop_at_step is not None and step >= stop_at_step
+    pending_losses = []
     while step < total_steps and not stopping:
         # Epochs may end before the accumulation window is full: with a small
         # dataset, one optimizer step can span several epochs. The stall guard
@@ -797,6 +812,11 @@ def run_training_loop(
                 recorder["index"] += 1
                 recorder["left"] -= 1
             batch_lengths = batch.get("lengths")
+            anchor_options = {}
+            if offline_anchor_counts:
+                mask = batch["loss_mask"]
+                candidate_end = max(mask.size(1) - module.block_size, 0) + 1
+                anchor_options["anchor_counts"] = tuple((mask[:, :candidate_end] > 0.5).sum(dim=1).tolist())
             batch = {key: value for key, value in batch.items() if key != "lengths"}
             batch = {
                 key: value.to(device, non_blocking=bool(train_cfg.get("non_blocking", False)))
@@ -822,6 +842,7 @@ def run_training_loop(
                         # states for distillation objectives (JetSpec); older stores
                         # do not have the key and pass None.
                         teacher_hidden=batch.get("final_hidden"),
+                        **anchor_options,
                         **visual_probe_kwargs(module, batch),
                     )
                 else:
@@ -836,8 +857,11 @@ def run_training_loop(
                 continue
             valid_micro += 1
             loss = metrics.loss
-            if not torch.isfinite(loss):
+            if check_loss_at_update:
+                pending_losses.append(loss.detach())
+            elif not torch.isfinite(loss):
                 nan_seen = True
+                module.draft_model.zero_grad(set_to_none=True)
                 raise RuntimeError(f"Non-finite training loss at step {step}: {loss.item()}")
             if regroup is None:
                 # Regrouped forwards backprop per physical group inside
@@ -850,6 +874,15 @@ def run_training_loop(
             instrument.samples += int(batch["input_ids"].shape[0])
             micro_step += 1
             if micro_step % accumulation == 0:
+                if pending_losses:
+                    losses_to_check = torch.stack(pending_losses)
+                    pending_losses.clear()
+                    if not torch.isfinite(losses_to_check).all():
+                        nan_seen = True
+                        # A retry may reuse this module after the failed window.
+                        module.draft_model.zero_grad(set_to_none=True)
+                        bad_loss = next(value for value in losses_to_check.tolist() if not math.isfinite(value))
+                        raise RuntimeError(f"Non-finite training loss at step {step}: {bad_loss}")
                 if step == coverage_audit_step:
                     # Gradient coverage audit (GOAL §13): a new head that never
                     # receives a gradient still trains the rest of the model and
