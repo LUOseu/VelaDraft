@@ -127,6 +127,69 @@ def test_visual_proposer_retains_runner_when_upstream_only_accepts_it():
     assert observed == (["live"], "owner", ["pages"])
 
 
+@pytest.mark.parametrize("borrow_visual", [False, True])
+def test_vllm_draft_head_chunks_keep_native_order_and_empty_rows(borrow_visual):
+    from tests.test_shared_visual_proposer import tiny_draft
+    from tests.test_vllm_visual_worker import _metadata, _owner
+    from vlm_dflash.serving.vllm_visual_worker import CompactTextDraft
+
+    draft = tiny_draft()
+    embed = torch.nn.Embedding(draft.config.vocab_size, draft.config.hidden_size)
+    head = torch.nn.Linear(draft.config.hidden_size, draft.config.vocab_size)
+    # Let the request context distinguish the scores in this untrained fixture.
+    with torch.no_grad():
+        embed.weight[draft.mask_token_id].zero_()
+    calls = []
+
+    def score(hidden):
+        calls.append(hidden.size(0))
+        return head(hidden)
+
+    options = {"image_token_id": 5, "visual_budget": 2, "borrow_visual": borrow_visual}
+    single = CompactTextDraft(draft, embed, head, **options)
+    batched = CompactTextDraft(draft, embed, score, draft_head_batch_size=2, **options)
+    prompts = {"a": [1, 5, 2], "b": [3, 5, 4, 8], "c": [5, 9], "missing": [4, 5, 2], "empty": [6]}
+    pages = {req: idx for idx, req in enumerate(prompts, start=2)}
+    pools = [torch.randn(2, 7, 16, 2, 8) for _ in draft.layers]
+
+    def compare(order, lengths, starts, positions, anchors, rejected=None):
+        table = torch.tensor([[pages[req]] for req in order], dtype=torch.int32)
+        args = (
+            order, prompts, anchors, _metadata(table, lengths, starts), _owner(table), pools,
+            torch.tensor(positions).expand(3, -1), torch.randn(starts[-1], draft.fc.in_features),
+        )
+        kwargs = {"num_rejected_tokens": rejected, "skip_missing_prefix": True}
+        expected = single.propose(*args, **kwargs)
+        actual = batched.propose(*args, **kwargs)
+        if isinstance(expected, torch.Tensor):
+            assert torch.equal(actual, expected)
+        else:
+            assert actual == expected
+        assert batched.cache_lengths() == single.cache_lengths()
+        return actual
+
+    compare(
+        ["a", "b", "c"], [3, 4, 2], [0, 3, 7, 9],
+        [0, 1, 2, 0, 1, 2, 3, 0, 1], [6, 7, 8],
+    )
+    result = compare(
+        ["c", "missing", "a", "empty", "b"], [4, 4, 5, 1, 5], [0, 2, 3, 5, 6, 7],
+        [2, 3, 3, 3, 4, 0, 4], [9, 10, 11, -1, 12], torch.tensor([1, 0, 0, 1, 0]),
+    )
+    assert result[1] == result[3] == []
+    assert len({tuple(result[i]) for i in (0, 2, 4)}) == 3
+    rows = draft.block_size - 1
+    assert calls == [2 * rows, rows, 2 * rows, rows]
+    stats = batched.cache_stats()
+    assert stats["skipped_missing_prefix"] == 1
+    assert stats["proposal_requests"] == 6
+    assert stats["draft_head_batch_size"] == 2
+    assert stats["draft_head_calls"] == 4
+    assert stats["draft_head_max_rows_per_call"] == 2 * rows
+    assert single.cache_stats()["draft_head_calls"] == 6
+    assert single.cache_stats()["draft_head_max_rows_per_call"] == rows
+
+
 def test_vllm_flash_layout_uses_current_group_rows_and_reserved_kernel_pages():
     from vlm_dflash.serving.native_visual_kv import borrow_vllm_v1_visual_round
 

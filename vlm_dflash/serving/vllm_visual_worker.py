@@ -49,19 +49,24 @@ class CompactTextDraft:
 
     def __init__(
         self, draft, embed_tokens, compute_logits, *, image_token_id: int, visual_budget: int,
-        video_token_id: int | None = None, borrow_visual: bool = True,
+        video_token_id: int | None = None, borrow_visual: bool = True, draft_head_batch_size: int = 1,
     ):
         if visual_budget < 1:
             raise ValueError("The native visual budget must be positive.")
+        if type(draft_head_batch_size) is not int or draft_head_batch_size < 1:
+            raise ValueError("The draft head batch size must be a positive integer.")
         self.draft = draft
         self.embed_tokens = embed_tokens
         self.compute_logits = compute_logits
         self.visual_token_ids = {image_token_id, video_token_id} - {None}
         self.visual_budget = visual_budget
         self.borrow_visual = borrow_visual
+        self.draft_head_batch_size = draft_head_batch_size
         self._states: dict[str, _TextState] = {}
         self.proposal_batches = 0
         self.proposal_requests = 0
+        self.draft_head_calls = 0
+        self.draft_head_max_rows_per_call = 0
         self.committed_visual_rows = 0
         self.skipped_missing_prefix = 0
         self.peak_private_text_rows = 0
@@ -93,11 +98,25 @@ class CompactTextDraft:
             "private_text_rows": {req: state.text_length(state.prefix) for req, state in self._states.items()},
             "proposal_batches": self.proposal_batches,
             "proposal_requests": self.proposal_requests,
+            "draft_head_batch_size": self.draft_head_batch_size,
+            "draft_head_calls": self.draft_head_calls,
+            "draft_head_max_rows_per_call": self.draft_head_max_rows_per_call,
             "committed_visual_rows": self.committed_visual_rows,
             "skipped_missing_prefix": self.skipped_missing_prefix,
             "peak_private_text_rows_at_proposal_boundary": self.peak_private_text_rows,
             "peak_private_visual_rows_at_proposal_boundary": self.peak_private_visual_rows,
         }
+
+    def _score_head(self, pending, proposals) -> None:
+        hidden = pending[0][1] if len(pending) == 1 else torch.cat([rows for _, rows in pending], dim=0)
+        self.draft_head_calls += 1
+        self.draft_head_max_rows_per_call = max(self.draft_head_max_rows_per_call, hidden.size(0))
+        logits = self.compute_logits(hidden)
+        if logits is None:
+            raise RuntimeError("The target vocabulary head is not available on the DFlash worker.")
+        tokens = logits.argmax(-1).reshape(len(pending), self.draft.block_size - 1)
+        for (row, _), proposal in zip(pending, tokens.unbind(0), strict=True):
+            proposals[row] = proposal
 
     @torch.inference_mode()
     def propose(
@@ -183,10 +202,10 @@ class CompactTextDraft:
         )
         anchors = torch.as_tensor(next_token_ids, device=device, dtype=torch.long)
         offsets = torch.arange(block, device=device, dtype=torch.long)
-        proposals = []
+        proposals = [None] * batch
+        pending = []
         for row, request in enumerate(rows):
             if request is None or request[1] == request[2]:
-                proposals.append(None)
                 continue
             state, start, stop, base, committed = request
             visual_set = set(state.visual[bisect_left(state.visual, base):bisect_left(state.visual, committed)])
@@ -215,10 +234,12 @@ class CompactTextDraft:
             )
             state.truncate(committed)
             self.committed_visual_rows += bisect_left(state.visual, committed) - bisect_left(state.visual, base)
-            logits = self.compute_logits(output[0, 1:])
-            if logits is None:
-                raise RuntimeError("The target vocabulary head is not available on the DFlash worker.")
-            proposals.append(logits.argmax(-1))
+            pending.append((row, output[0, 1:]))
+            if len(pending) == self.draft_head_batch_size:
+                self._score_head(pending, proposals)
+                pending.clear()
+        if pending:
+            self._score_head(pending, proposals)
         self.proposal_batches += 1
         self.proposal_requests += sum(value is not None for value in proposals)
         text_rows = sum(state.text_length(state.prefix) for state in self._states.values())
@@ -319,6 +340,7 @@ class _VisualDFlashMixin:
             image_token_id=target_config.image_token_id, visual_budget=options["visual_budget"],
             video_token_id=getattr(target_config, "video_token_id", None),
             borrow_visual=options.get("representation", "borrowed") == "borrowed",
+            draft_head_batch_size=options.get("draft_head_batch_size", 1),
         )
         self._draft_attn_layer_names = set()
         self.supports_mm_inputs = False
@@ -354,6 +376,12 @@ class _VisualDFlashMixin:
         # and one expanding request's old and new buffers during a forward.
         rows = (self.max_batch_size + 2) * (self.max_model_len + self.model.block_size)
         elements = rows * 2 * cfg.num_hidden_layers * cfg.num_key_value_heads * cfg.head_dim
+        if self._visual_draft.draft_head_batch_size > 1:
+            batch_size = min(self._visual_draft.draft_head_batch_size, self.max_batch_size)
+            head_rows = batch_size * (self.model.block_size - 1)
+            # Allow two FP32 buffers each for logits and staged/concatenated hidden rows.
+            head_bytes = 2 * torch.float32.itemsize * head_rows * (cfg.vocab_size + cfg.hidden_size)
+            elements += head_bytes // self.dtype.itemsize
         torch.empty(elements, dtype=self.dtype, device=self.device)
 
     def propose(
@@ -444,8 +472,10 @@ class NativeVisualWorkerStats:
 
 
 def prepare(checkpoint: Path, out: Path, target_layers: list[int], visual_budget: int,
-            representation="borrowed") -> None:
+            representation="borrowed", draft_head_batch_size: int = 1) -> None:
     """Create native dispatch metadata while keeping the original draft weights."""
+    if type(draft_head_batch_size) is not int or draft_head_batch_size < 1:
+        raise ValueError("The draft head batch size must be a positive integer.")
     checkpoint = checkpoint.resolve()
     payload = torch.load(checkpoint, map_location="cpu", mmap=True, weights_only=True)
     if payload.get("format") != "vlm-dflash-ckpt-v1" or payload.get("algorithm", "dflash") != "dflash":
@@ -468,6 +498,8 @@ def prepare(checkpoint: Path, out: Path, target_layers: list[int], visual_budget
         "checkpoint": str(checkpoint), "checkpoint_sha256": sha256_file(checkpoint),
         "target_layers": target_layers, "visual_budget": visual_budget, "representation": representation,
     }
+    if draft_head_batch_size > 1:
+        settings[_MARKER]["draft_head_batch_size"] = draft_head_batch_size
     out.mkdir(parents=True, exist_ok=False)
     (out / "config.json").write_text(json.dumps(config, indent=2) + "\n")
 
@@ -479,8 +511,11 @@ def main():
     parser.add_argument("--target-layers", type=int, nargs="+", required=True)
     parser.add_argument("--visual-budget", type=int, default=128)
     parser.add_argument("--representation", choices=("borrowed", "projected"), default="borrowed")
+    parser.add_argument("--draft-head-batch-size", type=int, default=1,
+                        help="Maximum requests per draft vocabulary-head call. Defaults to %(default)s.")
     args = parser.parse_args()
-    prepare(args.checkpoint, args.out, args.target_layers, args.visual_budget, args.representation)
+    prepare(args.checkpoint, args.out, args.target_layers, args.visual_budget, args.representation,
+            draft_head_batch_size=args.draft_head_batch_size)
 
 
 if __name__ == "__main__":

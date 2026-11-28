@@ -53,6 +53,57 @@ def test_native_report_preserves_options_when_engine_mutates_speculative_config(
     assert result["measurements"][0]["tokens"] == {"request": [7, 9]}
 
 
+def test_native_logprob_replays_keep_timing_and_worker_readout_separate(monkeypatch, tmp_path):
+    from scripts import benchmark_native_visual_vllm as bench
+
+    calls = []
+
+    class LLM:
+        def __init__(self, **options):
+            pass
+
+        def generate(self, inputs, params, use_tqdm=False):
+            width = getattr(params, "logprobs", None)
+            calls.append((list(inputs), width))
+            return [SimpleNamespace(
+                prompt_token_ids=[1, value], outputs=[SimpleNamespace(
+                    token_ids=[7], finish_reason="length",
+                    logprobs=[{9: SimpleNamespace(rank=2, logprob=-1.5),
+                               7: SimpleNamespace(rank=1, logprob=-0.3)}] if width else None,
+                )],
+            ) for value in inputs]
+
+        def collective_rpc(self, *args, **kwargs):
+            calls.append("worker")
+            return [{"active": False}]
+
+    monkeypatch.setitem(sys.modules, "vllm", SimpleNamespace(
+        __version__="0.22.1", LLM=LLM, SamplingParams=SimpleNamespace,
+    ))
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda: "test GPU")
+    monkeypatch.setattr(bench, "load_sessions", lambda *args: [
+        {"id": "first", "image_sha256": "image-a"}, {"id": "second", "image_sha256": "image-b"},
+    ])
+    monkeypatch.setattr(bench, "visual_vllm_options", lambda *args: {})
+    monkeypatch.setattr(bench, "target_stop_token_ids", lambda *args: [])
+    monkeypatch.setattr(bench, "prepare_visual_requests", lambda *args: [21, 22])
+    monkeypatch.setattr(bench, "digest", lambda *args: "sha256")
+    args = SimpleNamespace(output=tmp_path / "out.json", draft=None, target=tmp_path, source=tmp_path,
+                           images_dir=tmp_path, limit=2, batch=2, new_tokens=1, warmup=0, repeats=1,
+                           trace_logprobs=5)
+    bench.run(args)
+    result = json.loads(args.output.read_text())
+
+    assert calls == [([21, 22], None), "worker", ([21, 22], 5), ([21], 5), ([22], 5)]
+    trace = result["logprob_replay"]
+    assert trace["batched"]["second"]["prompt_token_ids"] == [1, 22]
+    assert trace["single_request"]["first"]["tokens"] == [7]
+    assert trace["batched"]["first"]["logprobs"][0] == [
+        {"token_id": 7, "rank": 1, "logprob": -0.3},
+        {"token_id": 9, "rank": 2, "logprob": -1.5},
+    ]
+
+
 def test_stream_metrics_use_visible_deltas_and_native_admission():
     from scripts import benchmark_native_visual_vllm_load as bench
 

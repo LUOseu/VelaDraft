@@ -8,6 +8,7 @@ import json
 import sys
 import time
 from copy import deepcopy
+from math import isfinite
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -15,6 +16,27 @@ from vlm_dflash.eval.native import digest, load_sessions, target_stop_token_ids
 from vlm_dflash.eval.native_runtime import (
     configure_visual_vllm, metric_delta, metrics, prepare_visual_requests, visual_vllm_options,
 )
+
+
+def _logprob_trace(output):
+    completion, = output.outputs
+    tokens = list(completion.token_ids)
+    if completion.logprobs is None or len(completion.logprobs) != len(tokens):
+        raise RuntimeError("The native engine did not return one logprob row per generated token.")
+    rows = []
+    for token, alternatives in zip(tokens, completion.logprobs, strict=True):
+        if token not in alternatives:
+            raise RuntimeError("The native logprob row omitted the generated token.")
+        ranked = sorted(alternatives.items(), key=lambda item: (-item[1].logprob, item[0]))
+        rows.append([
+            {"token_id": int(candidate), "rank": int(value.rank) if value.rank is not None else None,
+             "logprob": float(value.logprob) if isfinite(value.logprob) else None}
+            for candidate, value in ranked
+        ])
+    return {
+        "prompt_token_ids": list(output.prompt_token_ids), "tokens": tokens,
+        "finish_reason": completion.finish_reason, "logprobs": rows,
+    }
 
 
 def run(args):
@@ -32,7 +54,8 @@ def run(args):
     # The engine inserts resolved ModelConfig objects into nested options.
     engine = LLM(**deepcopy(options))
     stop_ids = target_stop_token_ids(args.target)
-    params = SamplingParams(temperature=0.0, max_tokens=args.new_tokens, stop_token_ids=stop_ids)
+    sampling = dict(temperature=0.0, max_tokens=args.new_tokens, stop_token_ids=stop_ids)
+    params = SamplingParams(**sampling)
     inputs = prepare_visual_requests(args.target, sessions)
 
     if args.warmup:
@@ -65,6 +88,16 @@ def run(args):
         "session_images": {session["id"]: session["image_sha256"] for session in sessions},
         "measurements": measured, "worker": telemetry,
     }
+    if (width := getattr(args, "trace_logprobs", None)) is not None:
+        trace_params = SamplingParams(**sampling, logprobs=width)
+        replay = engine.generate(inputs, trace_params, use_tqdm=False)
+        result["logprob_replay"] = {
+            "requested_top_k": width,
+            "batched": {session["id"]: _logprob_trace(output)
+                        for session, output in zip(sessions, replay, strict=True)},
+            "single_request": {session["id"]: _logprob_trace(engine.generate([prompt], trace_params, use_tqdm=False)[0])
+                               for session, prompt in zip(sessions, inputs, strict=True)},
+        }
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
 
@@ -84,10 +117,14 @@ def main():
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.6)
     parser.add_argument("--warmup", type=int, default=1)
     parser.add_argument("--repeats", type=int, default=1)
+    parser.add_argument("--trace-logprobs", type=int,
+                        help="Trace top token logprobs in batched and single-request replays after timing.")
     parser.add_argument("--target-graph", action="store_true")
     args = parser.parse_args()
     if min(args.limit, args.batch, args.repeats, args.new_tokens) < 1 or args.warmup < 0:
         parser.error("request, batch, continuation and repeat sizes must be positive")
+    if args.trace_logprobs is not None and args.trace_logprobs < 2:
+        parser.error("--trace-logprobs must be at least two")
     configure_visual_vllm(args.draft)
     run(args)
 
