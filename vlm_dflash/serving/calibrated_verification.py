@@ -1,12 +1,14 @@
-"""Fit visual-aware prefix survival and choose widths for one fixed verifier batch."""
+"""Fit visual-aware verifier progress and choose a measured verification shape."""
 
 from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
+from fractions import Fraction
 from types import MappingProxyType
 
+from .proposal_tree import ProposalTreeConfig
 from .verify_budget import (
     PrefixCalibration,
     VerifyAllocation,
@@ -271,3 +273,136 @@ def select_verification_widths(
         )
     allocation = allocate_verifier_budget(rows, capacity, profile.cost_by_total, minimum_widths=minimums)
     return VerificationSelection(allocation, predictions, calibration.calibration_id, profile)
+
+
+@dataclass(frozen=True)
+class TreeVerificationProfile:
+    """Measured target time and separate path survival for one exact tree shape.
+
+    Record calibration events from this same depth, branch factor and node cap.
+    The context bucket and measurement ID identify the hardware workload and
+    verifier settings, including dtype, backend and any sequential fallback.
+    """
+
+    hardware: str
+    batch_size: int
+    context_bucket: str
+    measurement_id: str
+    tree: ProposalTreeConfig
+    depth: int
+    profiled_time_s: float
+    calibration: VerificationCalibration
+
+    def __post_init__(self):
+        _identifier(self.hardware, "hardware")
+        _identifier(self.context_bucket, "context bucket")
+        _identifier(self.measurement_id, "measurement ID")
+        batch = _count(self.batch_size, "tree profile batch size")
+        depth = _count(self.depth, "tree depth")
+        elapsed = _finite(self.profiled_time_s, "tree verifier time")
+        if not batch or not depth or elapsed <= 0:
+            raise ValueError("Tree profiles require positive batch size, depth and measured time.")
+        if not isinstance(self.tree, ProposalTreeConfig) or self.tree.node_count(depth) <= depth + 1:
+            raise ValueError("Tree profiles require a feasible spine and at least one branch at the measured depth.")
+        if self.calibration.pooled.max_offered_width > depth:
+            raise ValueError("Tree calibration cannot contain offers deeper than the measured tree shape.")
+        object.__setattr__(self, "batch_size", batch)
+        object.__setattr__(self, "depth", depth)
+        object.__setattr__(self, "profiled_time_s", elapsed)
+
+    @property
+    def drafted_slots(self) -> int:
+        return self.tree.node_count(self.depth) - 1
+
+    def to_payload(self) -> dict:
+        return {
+            "format": "tree-verification-profile-v1",
+            "hardware": self.hardware,
+            "batch_size": self.batch_size,
+            "context_bucket": self.context_bucket,
+            "measurement_id": self.measurement_id,
+            "tree": asdict(self.tree),
+            "depth": self.depth,
+            "profiled_time_s": self.profiled_time_s,
+            "calibration": self.calibration.to_payload(),
+        }
+
+    @classmethod
+    def from_payload(cls, payload: Mapping) -> TreeVerificationProfile:
+        if payload.get("format") != "tree-verification-profile-v1":
+            raise ValueError("Unrecognized tree verifier profile format.")
+        return cls(
+            payload["hardware"], payload["batch_size"], payload["context_bucket"], payload["measurement_id"],
+            ProposalTreeConfig(**payload["tree"]), payload["depth"], payload["profiled_time_s"],
+            VerificationCalibration.from_payload(payload["calibration"]),
+        )
+
+
+@dataclass(frozen=True)
+class VerificationModeSelection:
+    """Chosen shape, projected progress and the compatible linear allocation."""
+
+    linear: VerificationSelection
+    expected_progress: float
+    profiled_time_s: float
+    tree: TreeVerificationProfile | None = None
+    tree_prediction: VerificationPrediction | None = None
+
+    @classmethod
+    def from_linear(cls, linear: VerificationSelection) -> VerificationModeSelection:
+        return cls(linear, linear.allocation.expected_progress, linear.allocation.profiled_time_s)
+
+    @property
+    def mode(self) -> str:
+        return "tree" if self.tree is not None else "linear"
+
+    @property
+    def expected_tokens_per_second(self) -> float:
+        return self.expected_progress / self.profiled_time_s
+
+
+def select_verification_mode(
+    calibration: VerificationCalibration,
+    requests: Sequence[VerificationRequest],
+    *,
+    capacity: int,
+    hardware: str,
+    context_bucket: str,
+    profile: VerifierCostProfile | None = None,
+    tree_profiles: Sequence[TreeVerificationProfile] = (),
+) -> VerificationModeSelection:
+    """Compare a measured linear allocation with measured trees at batch one.
+
+    Capacity counts physical drafted rows. Every tree candidate has its own
+    calibration and measured cost. A higher or equal linear rate keeps the
+    original allocation. Tied tree rates prefer fewer physical rows.
+    """
+    linear = select_verification_widths(
+        calibration, requests, capacity=capacity, hardware=hardware, context_bucket=context_bucket, profile=profile,
+    )
+    chosen = VerificationModeSelection.from_linear(linear)
+    if len(requests) != 1:
+        return chosen
+    request = requests[0]
+    supported = (
+        candidate for candidate in tree_profiles
+        if (candidate.hardware, candidate.batch_size, candidate.context_bucket) == (hardware, 1, context_bucket)
+        and request.min_width <= candidate.depth <= request.max_width and candidate.drafted_slots <= capacity
+    )
+    best_rate = Fraction(chosen.expected_progress) / Fraction(chosen.profiled_time_s)
+    for candidate in sorted(supported, key=lambda item: (item.drafted_slots, item.depth, item.measurement_id)):
+        tree_request = VerificationRequest(request.prior_visual_mass, request.first_slot_margin, 0, candidate.depth)
+        prediction = _predict(candidate.calibration, tree_request)
+        if not prediction.at_risk or prediction.at_risk[0] < candidate.calibration.min_at_risk:
+            continue
+        survival, progress = 1., 1.
+        for probability in prediction.conditional_success:
+            survival *= probability
+            progress += survival
+        if len(prediction.conditional_success) < candidate.depth and survival > 0.:
+            continue  # A deeper slot with censored survival has no measured evidence.
+        rate = Fraction(progress) / Fraction(candidate.profiled_time_s)
+        if rate > best_rate:
+            chosen = VerificationModeSelection(linear, progress, candidate.profiled_time_s, candidate, prediction)
+            best_rate = rate
+    return chosen

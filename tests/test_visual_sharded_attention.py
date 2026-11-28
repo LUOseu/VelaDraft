@@ -1,5 +1,6 @@
 from datetime import timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 import torch
@@ -56,17 +57,51 @@ def _distributed_case(rank, port_path, empty):
             cutoff[1] = cutoff[1][:0]
             visibility[1] = visibility[1][:0]
         dy = [make(q.shape).detach() for q in qs]
-        got = visual_sharded_attention(
-            qs[rank],
-            cutoff[rank],
-            ks[rank],
-            vs[rank],
-            orig[rank],
-            lk[rank],
-            lv[rank],
-            visibility[rank],
-            chunk_rows=2,
-        )
+        events = []
+        native_gather, native_reduce, native_einsum = dist.all_gather, dist.all_reduce, torch.einsum
+
+        class TracedWork:
+            def __init__(self, work, name):
+                self.work = work
+                self.name = name
+
+            def wait(self):
+                events.append(f"wait_{self.name}")
+                return self.work.wait()
+
+        def gather(outputs, payload, **kwargs):
+            work = native_gather(outputs, payload, **kwargs)
+            if kwargs.get("async_op"):
+                name = "queries" if payload.ndim == 3 else "cutoffs"
+                events.append(f"launch_{name}")
+                return TracedWork(work, name)
+            return work
+
+        def reduce(payload, **kwargs):
+            work = native_reduce(payload, **kwargs)
+            if kwargs.get("async_op") and kwargs["op"] == dist.ReduceOp.MAX:
+                events.append("launch_peak")
+                return TracedWork(work, "peak")
+            return work
+
+        def einsum(equation, *operands):
+            if operands[1].size(1) == lk[rank].size(1):
+                # Every visual chunk has at most two keys, while private K/V has six.
+                events.append("private_scores" if equation == "whgqd,hkd->whgqk" else "private_values")
+            return native_einsum(equation, *operands)
+
+        with (
+            patch.object(dist, "all_gather", gather),
+            patch.object(dist, "all_reduce", reduce),
+            patch.object(torch, "einsum", einsum),
+        ):
+            got = visual_sharded_attention(
+                qs[rank], cutoff[rank], ks[rank], vs[rank], orig[rank], lk[rank], lv[rank], visibility[rank],
+                chunk_rows=2,
+            )
+        assert events[:3] == ["launch_queries", "launch_cutoffs", "private_scores"]
+        assert set(events[3:5]) == {"wait_queries", "wait_cutoffs"}
+        assert events[5:] == ["launch_peak", "private_values", "wait_peak"]
         expected = [
             _dense(
                 qs[r],

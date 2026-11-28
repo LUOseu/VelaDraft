@@ -177,3 +177,52 @@ hidden = draft(
 ```
 
 Use a single full-attention target cache group on vLLM and direct, unquantized pools on SGLang. The proposer supplies its local text and noise and aligns its queries with the target cache's positional coordinates. For a padded local batch, bind Boolean `local_visibility` with shape `[batch, query_rows, local_kv_rows]`. Set it for real local context and the permitted positions of each noise block. Keep the scheduler's pages resident through the last read and bind again after the row order or mapping changes. Tests cover ragged DFlash forwards, pointer identity, shared prefixes, and CUDA Graph replay with updated metadata on representative layouts. Stock-engine registration, accepted-prefix handoff, and page lifetime under preemption or concurrent requests still require native-engine validation. [Binding tests](../tests/test_native_visual_kv.py)
+
+### SGLang 0.5.23 VelaServe worker
+
+The `velaserve` plugin replaces the proposal path in SGLang's `DFlashWorkerV2`. It projects the prompt's text rows and the verifier's committed input rows into request-owned draft K/V. Each proposal reads the target's current image or video slots alongside that text and the new noise block. SGLang runs the target forward, greedy rejection, and cache commit. The pinned Qwen3-VL wrapper also needs a capture callback on its language model. The plugin installs it on the target worker instance before SGLang initializes target attention. [Worker](../vlm_dflash/serving/sglang_worker.py) · [Pinned Qwen3-VL model](https://github.com/sgl-project/sglang/blob/v0.5.23/python/sglang/srt/models/qwen3_vl.py)
+
+Install this repository in the pinned SGLang environment to register the plugin. Convert a local `vlm-dflash export` directory and supply one zero-based target attention layer ID per draft layer. `VISUAL_LAYERS` controls the borrowed pages. The converter preserves the checkpoint's separate hidden-state capture IDs and verifies the recorded local target and processor fingerprints, full tensor shapes, and MRoPE geometry. `bridge.json` records the mapping and the SHA-256 of the unchanged draft weights. [Converter](../scripts/export_sglang_draft.py)
+
+```bash
+python -m pip install -e .
+python scripts/export_sglang_draft.py --export "$VELA_EXPORT" --out "$SGLANG_DRAFT" \
+  --target "$TARGET" --visual-layer-ids "$VISUAL_LAYERS"
+
+SGLANG_PLUGINS=velaserve VELA_SGLANG_TARGET_LAYERS="$VISUAL_LAYERS" \
+  python -m sglang.launch_server --model-path "$TARGET" --dtype bfloat16 \
+  --speculative-algorithm DFLASH --speculative-draft-model-path "$SGLANG_DRAFT" \
+  --disable-radix-cache --disable-overlap-schedule
+```
+
+Use greedy requests with `temperature=0`. This stage covers one NVIDIA CUDA replica, dense Qwen3-VL and resident unquantized attention pools. It uses eager proposals with request-sized text allocations. Disabling reusable radix prefixes ensures SGLang captures the text needed for each request. The first visual proposal logs the borrowed slot count, live draft text tensor bytes and zero stock draft pool bytes. Engine admission and transient attention memory require separate measurement. The tests cover the worker handoff and page reads on CPU. End-to-end SGLang GPU correctness and throughput remain unmeasured. [Worker tests](../tests/test_sglang_worker.py) · [Conversion tests](../tests/test_export_sglang_bridge.py)
+
+### vLLM V1 0.22.1 visual DFlash worker
+
+The `vela_visual_kv` general plugin binds to the pinned official DFlash worker and uses its target sampler and rejection/commit flow. In the opt-in lane the worker loads the original DFlash weights through the Vela module, registers no draft layers in the target's native KV allocator, and keeps projected text K/V in request-owned caches. Target vision rows are selected on the original token axis, then mapped through the current target table. Rejection counts are applied before text projection, and each request's KV is cropped to the committed text prefix. The Vela draft proposal itself is eager and supports independent requests within a native batch. The target CUDA Graph policy is separately selectable. [Worker source](../vlm_dflash/serving/vllm_visual_worker.py) · [Official V1 DFlash proposer](https://github.com/vllm-project/vllm/blob/v0.22.1/vllm/v1/spec_decode/dflash.py)
+
+Install the VelaDraft wheel in the vLLM 0.22.1 environment so every worker process sees the general plugin. Prepare a dispatch directory from a trusted local spatial DFlash checkpoint. The metadata stores its path and SHA-256 and uses the original tensors at worker load. A borrowed-visual adaptation should use the layer order and budget recorded during training.
+
+```bash
+python -m vlm_dflash.serving.vllm_visual_worker --checkpoint "$CHECKPOINT" \
+  --target-layers 1 17 33 --visual-budget 128 --out "$VLLM_DISPATCH"
+python -m vlm_dflash.serving.vllm_visual_worker --checkpoint "$CHECKPOINT" \
+  --target-layers 1 17 33 --representation projected --out "$VLLM_PROJECTED"
+
+python scripts/benchmark_native_visual_vllm.py --target "$TARGET" --source "$VAL_ROWS" \
+  --images-dir "$IMAGES" --output "$RUNS/native-ar.json" --batch 2 --limit 4 --new-tokens 32
+python scripts/benchmark_native_visual_vllm.py --target "$TARGET" --source "$VAL_ROWS" \
+  --images-dir "$IMAGES" --output "$RUNS/native-visual.json" --draft "$VLLM_DISPATCH" \
+  --batch 2 --limit 4 --new-tokens 32
+python scripts/benchmark_native_visual_vllm.py --target "$TARGET" --source "$VAL_ROWS" \
+  --images-dir "$IMAGES" --output "$RUNS/native-projected.json" --draft "$VLLM_PROJECTED" \
+  --batch 2 --limit 4 --new-tokens 32
+```
+
+The projected arm uses the same worker and checkpoint with ordinary DFlash projection of image and text rows. The runner uses vLLM's greedy target, records output token arrays and native acceptance counters, and queries cache telemetry. The first integration scope is one unquantized Qwen3-VL replica with `FLASH_ATTN`, padded native DFlash, synchronous scheduling, and disabled prefix caching. The private cache requires actual prefill rows. If the stock runner skips proposal generation near its context limit, a request missing captured rows uses AR until re-prefill. Finished or preempted requests release their caches through the runner lifecycle. Control the conservative reservation with engine `max_model_len` and `max_num_seqs`, exposed by the benchmark as `--max-model-len` and `--batch`. Compare native block capacity and measured device memory separately from the private visual row count. [Paired native runner](../scripts/benchmark_native_visual_vllm.py)
+
+### HF live visual selection and verification mode
+
+`VisualRoundConfig` reads target post-MRoPE Q/K from the same forward. The probe reduces the last committed query over its original visible keys. In a packed tree it follows the accepted ancestry, including an accepted sibling, and drops the other branches. The next draft may borrow the selected visual rows without another target pass. In a strict fallback the signal comes from the replayed query. [Visual observer](../vlm_dflash/serving/visual_round.py) · [Tree verifier](../vlm_dflash/target/proposal_tree.py)
+
+Use `verification_mode_policy` to compare an independently calibrated tree budget against the linear width from the matching hardware profile. The measured tree path currently applies to a single greedy HF request. Strict token equivalence uses sequential verification. Packed verification with a margin guard is a performance experiment because BF16 shape changes can alter the target choice. [Mode profiles](../vlm_dflash/serving/calibrated_verification.py)

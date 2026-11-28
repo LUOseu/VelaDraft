@@ -29,7 +29,7 @@ from ..target.load import load_target, require_single_device_target
 from ..target.sample_capture import extend_mm_token_type_ids, prepare_sample_record
 from ..target.visual_probe import SinglePassVisualProbe, visual_probe_from_config
 from ..utils import append_jsonl, read_jsonl, sha256_file, sha256_json, write_json
-from .factory import load_checkpoint, model_attention_implementation
+from .factory import model_attention_implementation
 from .on_policy import branch_tv_objective, draft_anchor_states, reference_distribution_stats, sample_proposals
 from .train import _clone_tree, _make_optimizer_and_scheduler, _reconcile_train_log
 
@@ -304,17 +304,18 @@ def exclusive_run_directory(path):
 
 
 def validate_opd_config(cfg):
-    if get_algorithm(cfg.get("algorithm")).name != "dflash":
-        raise ValueError("train-opd uses the fixed-anchor DFlash checkpoint format.")
+    method = get_algorithm(cfg.get("algorithm")).name
+    if method not in {"dflash", "dflare"}:
+        raise ValueError("train-opd requires fixed-anchor DFlash or DFlare.")
     drafter = cfg.get("drafter") or {}
     backend = str(drafter.get("attention_backend", "flex_attention"))
-    recipe = resolve_recipe(cfg, "dflash")
+    recipe = resolve_recipe(cfg, method)
     if (
         backend not in {"vela_attn", "flex_attention", "sdpa"}
         or drafter.get("visual_top_k")
         or (recipe is not None and recipe.name != "controlled_ce")
     ):
-        raise ValueError("Use a full-context DFlash config and vela_attn, flex_attention or sdpa.")
+        raise ValueError("Use a full-context config and vela_attn, flex_attention or sdpa.")
     regroup = (cfg.get("train") or {}).get("regroup") or {}
     if drafter.get("visual_loss_lambda") or regroup.get("mode") not in (None, "", "null", "none", "off"):
         raise ValueError("The branch objective manages its own anchor weights and physical layout.")
@@ -357,7 +358,7 @@ def _shared_training_device(cfg):
 def _continuation_metadata(original, identity, *, training_backend, draft_device, target_device, references_per_update):
     """Keep the inference contract and describe which training produced the new weights."""
     inference_fields = ("format", "algorithm", "draft_config", "head", "identity", "mask_token_id", "block_size",
-                        "target_layer_ids", "capture_layer_ids")
+                        "target_layer_ids", "capture_layer_ids", "dflare")
     metadata = {k: original[k] for k in inference_fields if k in original}
     prior = {k: v for k, v in original.items() if k not in inference_fields and k != "model"}
     prior["sha256"] = identity["draft_checkpoint_sha256"]
@@ -413,6 +414,7 @@ def run(args):
 def _run_locked(args, *, borrowed_visual=None):
     cfg = apply_overrides(load_config(args.config), args.set)
     backend = validate_opd_config(cfg)
+    algorithm = get_algorithm(cfg.get("algorithm"))
     training_backend = "gathered_sdpa" if borrowed_visual is not None else backend
     device = _shared_training_device(cfg)
     train = cfg.get("train") or {}
@@ -428,6 +430,8 @@ def _run_locked(args, *, borrowed_visual=None):
     contract = resolve_contract(cfg["target"]["model"], contract_defaults_from_config(cfg))
     model_type = contract["target"]["model_type"]
     if borrowed_visual is not None:
+        if algorithm.name != "dflash":
+            raise ValueError("Borrowed visual KV training requires a plain DFlash checkpoint.")
         if model_type != "qwen3_vl":
             raise ValueError("Borrowed visual KV training requires a Qwen3-VL target.")
         if max(borrowed_visual["target_layer_ids"]) >= contract["text"]["num_target_layers"]:
@@ -481,10 +485,10 @@ def _run_locked(args, *, borrowed_visual=None):
             raise FileExistsError("Use a fresh continuation directory or request --resume.")
         saved = None
 
-    draft, original = load_checkpoint(args.checkpoint)
+    draft, original = algorithm.load_decoder(args.checkpoint)
     assert_identity(frozen_identity, original["identity"], "on-policy checkpoint")
-    if original.get("algorithm", "dflash") != "dflash" or original.get("block_size") != int(drafter["block_size"]):
-        raise ValueError("Continuation requires a DFlash checkpoint with the configured block size.")
+    if original.get("algorithm", "dflash") != algorithm.name or original.get("block_size") != int(drafter["block_size"]):
+        raise ValueError("Continuation requires the configured checkpoint algorithm and block size.")
     if getattr(draft.config, "attention_dropout", 0):
         raise ValueError("Branch checkpoint replay requires a deterministic drafter with zero attention dropout.")
     if borrowed_visual is not None:
@@ -517,6 +521,11 @@ def _run_locked(args, *, borrowed_visual=None):
     masters = {
         name: torch.nn.Parameter(p.detach().float().clone()) for name, p in params.items() if p.requires_grad
     }
+    attach_master_parameters = getattr(draft, "set_master_parameters", None)
+    if attach_master_parameters is not None:
+        # Diagnostics share storage without registering the optimizer's
+        # master Parameters as part of the drafter checkpoint.
+        attach_master_parameters({name: master.detach() for name, master in masters.items()})
     optimizer, scheduler = _make_optimizer_and_scheduler(list(masters.values()), train, args.steps, device)
     step, cursor = 0, 0
     directory.mkdir(parents=True, exist_ok=True)

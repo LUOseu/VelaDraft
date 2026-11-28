@@ -1,0 +1,365 @@
+"""Exercise the pinned worker hooks with CPU tensors and a stock-shaped handoff."""
+
+import sys
+from types import ModuleType
+from types import SimpleNamespace as NS
+
+import pytest
+import torch
+from torch.nn import functional as F
+
+from vlm_dflash.serving.sglang_worker import (
+    _AcceptedTextKV,
+    _layer_mapping,
+    _VelaWorker,
+)
+
+
+class _Request:
+    def __init__(self, row, length, *, multimodal_inputs=None):
+        self.rid = f"request-{row}"
+        self.kv = NS(req_pool_idx=row)
+        self.origin_input_ids = [0] * length
+        self.multimodal_inputs = multimodal_inputs
+
+
+def _vision_request(row):
+    mrope = torch.tensor([[0, 1, 1, 3, 4, 5], [0, 1, 2, 3, 4, 5], [0, 2, 1, 3, 4, 5]])
+    media = NS(is_image=lambda: True, is_video=lambda: False, offsets=[(1, 2)])
+    return _Request(
+        row,
+        6,
+        multimodal_inputs=NS(
+            mm_items=[media],
+            mrope_positions=mrope,
+            mrope_position_delta=torch.tensor([[-2]]),
+        ),
+    )
+
+
+class _Draft:
+    def __init__(self):
+        self.projected_inputs = []
+        self.attn = NS(forward=None)
+        self.layers = [
+            NS(
+                self_attn=NS(
+                    kv_proj_only=lambda hidden: (hidden.clone(), hidden + 100),
+                    apply_k_norm=lambda x: x,
+                    apply_k_rope=lambda pos, k: k + pos[:, None],
+                    num_kv_heads=1,
+                    head_dim=2,
+                    num_heads=1,
+                    scaling=0.5,
+                    attn=self.attn,
+                )
+            )
+        ]
+
+    def project_target_hidden(self, hidden):
+        self.projected_inputs.append(hidden[:, 0].tolist())
+        return hidden
+
+    def prepare_context_hidden_for_kv(self, layer, hidden):
+        return hidden
+
+    def __call__(self, input_ids, positions, forward_batch, input_embeds):
+        self.positions = positions.clone()
+        hidden = self.attn.forward(
+            input_embeds, input_embeds, input_embeds, forward_batch
+        )
+        return NS(hidden_states=hidden)
+
+
+def _hidden(rows, *, device="cpu", dtype=torch.float64):
+    return torch.tensor(rows, dtype=dtype, device=device)[:, None].expand(-1, 2)
+
+
+def _batch(reqs, lengths, *, prefixes=None, extends=False, device="cpu"):
+    rows = torch.tensor([req.kv.req_pool_idx for req in reqs])
+    return NS(
+        reqs=reqs,
+        req_pool_indices=rows.to(device),
+        req_pool_indices_cpu=rows,
+        seq_lens=torch.tensor(lengths, device=device),
+        prefix_lens=prefixes,
+        extend_lens=[length - start for length, start in zip(lengths, prefixes)]
+        if prefixes is not None
+        else None,
+        forward_mode=NS(is_extend=lambda: extends, is_idle=lambda: False),
+        is_extend_in_batch=False,
+        sampling_info=NS(is_all_greedy=True),
+    )
+
+
+def _target_runner(*, device="cpu", dtype=torch.float64):
+    table = torch.zeros((6, 16), dtype=torch.long)
+    table[3, :8] = torch.tensor([4, 9, 13, 5, 6, 7, 18, 19])
+    table[1, :5] = torch.tensor([12, 15, 16, 17, 21])
+    table = table.to(device)
+    keys = torch.zeros((24, 1, 2), dtype=dtype)
+    values = torch.zeros_like(keys)
+    keys[9, 0] = torch.tensor([0.6, 0.1])
+    keys[13, 0] = torch.tensor([0.1, 0.5])
+    values[9, 0] = torch.tensor([4.0, 2.0])
+    values[13, 0] = torch.tensor([7.0, 6.0])
+    keys, values = keys.to(device), values.to(device)
+    return NS(
+        dtype=dtype,
+        is_draft_worker=False,
+        req_to_token_pool=NS(req_to_token=table),
+        kv_index_translator=NS(req_to_token=table, needs_read_translate=False),
+        token_to_kv_pool=NS(
+            page_size=4,
+            size=20,
+            start_layer=0,
+            layer_num=1,
+            dtype=keys.dtype,
+            store_dtype=keys.dtype,
+            kv_cache_layout="nhd",
+            is_quantized_kv_cache=False,
+            get_kv_buffer=lambda layer_index: (keys, values),
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda",
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available() or torch.version.hip is not None,
+                reason="requires NVIDIA CUDA",
+            ),
+        ),
+    ],
+)
+def test_chunked_prefill_and_verify_store_exactly_the_text_rows(device):
+    draft = _Draft()
+    cache = _AcceptedTextKV(draft)
+    dtype = torch.float32 if device == "cuda" else torch.float64
+
+    def hidden(rows):
+        return _hidden(rows, device=device, dtype=dtype)
+
+    vision, text = _vision_request(3), _Request(1, 2)
+    cache.prefill(
+        _batch([vision, text], [3, 2], prefixes=[0, 0]), hidden([0, 98, 99, 10, 11]), 5
+    )
+    cache.prefill(_batch([vision], [6], prefixes=[3]), hidden([3, 4, 5, 88]), 3)
+    # The two target blocks are padded to the same width. Only the already
+    # verified input prefix in each block becomes visible in the next proposal.
+    cache.commit(
+        [text, vision],
+        hidden([12, 90, 91, 6, 7, 92]),
+        torch.tensor([1, 2], device=device),
+        3,
+    )
+    assert draft.projected_inputs == [[0, 10, 11], [3, 4, 5], [12, 6, 7]]
+    assert cache.usage() == {
+        "text_tokens": 9,
+        "text_kv_bytes": 9 * 2 * 2 * dtype.itemsize,
+    }
+
+    target = _target_runner(device=device, dtype=dtype)
+    round_ = cache.proposal(
+        target, _batch([text, vision], [3, 8], device=device), (0,), 3
+    )
+    assert round_.borrowed.slots.tolist() == [[-1, -1], [9, 13]]
+    key, value = target.token_to_kv_pool.get_kv_buffer(0)
+    assert round_.borrowed.pages[0][0].data_ptr() == key.data_ptr()
+    assert round_.borrowed.pages[0][1].data_ptr() == value.data_ptr()
+    assert round_.rope_deltas.tolist() == [[0], [-2]]
+
+    rng = torch.Generator(device=device).manual_seed(228)
+    q, k, v = (
+        torch.randn((6, 2), dtype=dtype, device=device, generator=rng) for _ in range(3)
+    )
+    output = round_.attend(0, q, k, v, draft.layers[0].self_attn)
+    expected = []
+    for row, (keys, values, visual_slots) in enumerate(
+        (
+            ([10, 12, 14], [110, 111, 112], []),
+            ([0, 6, 8, 10, 10, 12], [100, 103, 104, 105, 106, 107], [9, 13]),
+        )
+    ):
+        sl = slice(3 * row, 3 * (row + 1))
+        all_k = torch.cat((hidden(keys), k[sl], key[visual_slots, 0]))
+        all_v = torch.cat((hidden(values), v[sl], value[visual_slots, 0]))
+        expected.append(F.scaled_dot_product_attention(q[sl], all_k, all_v, scale=0.5))
+    tolerance = 1e-5 if device == "cuda" else 1e-12
+    torch.testing.assert_close(
+        output, torch.cat(expected), rtol=tolerance, atol=tolerance
+    )
+
+
+def test_request_reorder_prefix_checks_and_reuse_after_retraction():
+    cache = _AcceptedTextKV(_Draft())
+    req = _Request(1, 2)
+    cache.prefill(_batch([req], [2], prefixes=[0]), _hidden([10, 11]), 2)
+    with pytest.raises(ValueError, match="committed prefix"):
+        cache.proposal(_target_runner(), _batch([req], [3]), (0,), 3)
+    req.kv.req_pool_idx = None
+    cache.release_inactive()
+    assert cache.usage() == {"text_tokens": 0, "text_kv_bytes": 0}
+    req.kv.req_pool_idx = 3
+    with pytest.raises(ValueError, match="missing.*prefix"):
+        cache.prefill(_batch([req], [2], prefixes=[1]), _hidden([11]), 1)
+    cache.prefill(_batch([req], [2], prefixes=[0]), _hidden([10, 11]), 2)
+    assert cache.usage()["text_tokens"] == 2
+
+
+def test_native_worker_handoff_uses_proposal_and_stock_verify_result(monkeypatch):
+    import vlm_dflash.serving.sglang_worker as bridge
+
+    monkeypatch.setattr(
+        bridge,
+        "_runner_output",
+        lambda logits_output: NS(logits_output=logits_output, can_run_graph=False),
+    )
+
+    class Stock:
+        def forward_batch_generation(self, batch, **kwargs):
+            self.phases.append(
+                "stock prefill" if batch.forward_mode.is_extend() else "stock draft"
+            )
+            if batch.forward_mode.is_extend():
+                self._append_target_hidden_to_draft_kv_by_loc(
+                    target_hidden=_hidden([0, 98, 99, 3, 4, 5]),
+                    cache_loc=torch.arange(6),
+                    positions=torch.arange(6),
+                    extend_lens=torch.tensor([6]),
+                )
+                return "stock prefill result"
+            proposal = self.draft_model_runner.forward(
+                NS(
+                    input_ids=torch.tensor([19, 0, 0]),
+                    positions=torch.arange(6, 9),
+                    input_embeds=_hidden([0.1, 0.2, 0.3]),
+                )
+            )
+            assert proposal.logits_output.hidden_states.shape == (3, 2)
+            assert proposal.can_run_graph is False
+            self.phases.append("stock verify and accept")
+            self._append_target_hidden_to_draft_kv_by_loc(
+                target_hidden=_hidden([6, 9, 8]),
+                cache_loc=torch.tensor([21, 22, 23]),
+                positions=torch.arange(6, 9),
+                commit_lens=torch.tensor([1]),
+            )
+            return ("stock decode result", proposal.logits_output.hidden_states)
+
+    class Worker(_VelaWorker, Stock):
+        def __init__(self):
+            self.phases = []
+            self.block_size = 3
+            self.model_runner = _target_runner()
+            self.draft_model = _Draft()
+            self.draft_model_runner = NS()
+            self._vela_configure((0,))
+
+    worker = Worker()
+    worker.alloc_memory_pool(req_to_token_pool=worker.model_runner.req_to_token_pool)
+    assert worker.draft_model_runner.token_to_kv_pool is None
+    assert (
+        worker.draft_model_runner.kv_index_translator
+        is worker.model_runner.kv_index_translator
+    )
+    vision = _vision_request(3)
+    assert (
+        worker.forward_batch_generation(
+            _batch([vision], [6], prefixes=[0], extends=True)
+        )
+        == "stock prefill result"
+    )
+    result, first = worker.forward_batch_generation(_batch([vision], [6]))
+    assert result == "stock decode result"
+    assert first.isfinite().all()
+    assert worker.draft_model.positions.tolist() == [4, 5, 6]
+    assert worker.phases == ["stock prefill", "stock draft", "stock verify and accept"]
+    assert worker.draft_model.projected_inputs == [[0, 3, 4, 5], [6]]
+    assert worker.vela_cache_usage["text_tokens"] == 5
+    assert worker.vela_cache_usage["text_kv_bytes"] == 5 * 2 * 2 * 8
+    assert worker.vela_cache_usage["stock_draft_kv_pool_bytes"] == 0
+    worker.note_request_finished(rid=vision.rid, natural_stop=True)
+    assert worker.vela_cache_usage["text_kv_bytes"] == 0
+
+
+def test_opt_in_mapping_is_explicit_and_has_one_layer_per_entry():
+    assert _layer_mapping("4, 8,12") == (4, 8, 12)
+    for invalid in ("", "1,", "-2", "3,three"):
+        with pytest.raises(ValueError, match="VELA_SGLANG_TARGET_LAYERS"):
+            _layer_mapping(invalid)
+
+
+def test_registered_factory_delegates_other_algorithms_and_checks_sglang_pin(
+    monkeypatch,
+):
+    import vlm_dflash.serving.sglang_worker as bridge
+
+    hooks = {}
+    registry = ModuleType("sglang.srt.plugins.hook_registry")
+    registry.HookRegistry = NS(
+        register=lambda target, fn, kind: hooks.update({target: (fn, kind)})
+    )
+    registry.HookType = NS(AROUND="around")
+    monkeypatch.setitem(sys.modules, registry.__name__, registry)
+
+    class Stock:
+        pass
+
+    upstream = ModuleType("sglang.srt.speculative.dflash_worker_v2")
+    upstream.DFlashWorkerV2 = Stock
+    monkeypatch.setitem(sys.modules, upstream.__name__, upstream)
+    monkeypatch.delenv("VELA_SGLANG_TARGET_LAYERS", raising=False)
+    bridge.register_sglang_worker()
+    assert hooks == {}
+    monkeypatch.setenv("VELA_SGLANG_TARGET_LAYERS", "0")
+    bridge.register_sglang_worker()
+    select, around = hooks[
+        "sglang.srt.speculative.spec_info.SpeculativeAlgorithm.create_worker"
+    ]
+    assert around == "around"
+    assert "sglang.srt.managers.scheduler.validate_dflash_request" in hooks
+
+    dflash = NS(is_dflash=lambda: True)
+    other = NS(is_dflash=lambda: False)
+
+    def original(algorithm, server_args):
+        return Stock if algorithm.is_dflash() else dict
+
+    monkeypatch.setattr(bridge, "version", lambda _: "0.5.24")
+    assert select(original, other, None) is dict
+    with pytest.raises(ValueError, match="SGLang 0.5.23"):
+        select(original, dflash, None)
+    monkeypatch.setattr(bridge, "version", lambda _: "0.5.23")
+    selected = select(original, dflash, None)
+    assert issubclass(selected, Stock)
+    assert issubclass(selected, _VelaWorker)
+
+
+def test_qwen3_vl_capture_uses_native_before_layer_coordinates():
+    from vlm_dflash.serving.sglang_worker import _wire_qwen3_vl_capture
+
+    class NativeTarget:
+        model = NS(layers=[None] * 6, layers_to_capture=[])
+
+        def set_dflash_layers_to_capture(self, layer_ids):
+            self.capture_aux_hidden_states = True
+            self.model.set_dflash_layers_to_capture(
+                [layer_id + 1 for layer_id in layer_ids]
+            )
+
+    target = NativeTarget()
+    with pytest.raises(AttributeError, match="set_dflash_layers_to_capture"):
+        target.set_dflash_layers_to_capture([1, 4])
+    _wire_qwen3_vl_capture(target, [1, 4])
+    target.set_dflash_layers_to_capture([1, 4])
+    assert target.capture_aux_hidden_states is True
+    assert target.model.layers_to_capture == [2, 5]
+    with pytest.raises(ValueError, match="ordered.*capture"):
+        _wire_qwen3_vl_capture(target, [4, 1])
+    with pytest.raises(ValueError, match="capture"):
+        _wire_qwen3_vl_capture(target, [4, 5])

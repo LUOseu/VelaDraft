@@ -1,0 +1,692 @@
+"""Opt-in VelaServe draft plugin for SGLang 0.5.23's DFlashWorkerV2."""
+
+from __future__ import annotations
+
+import logging
+import os
+from dataclasses import dataclass, field
+from functools import partial
+from importlib.metadata import version
+from weakref import WeakKeyDictionary
+
+import torch
+
+from .native_visual_kv import NativeVisualRound, borrow_sglang_visual_round
+
+SGLANG_PIN = "0.5.23"
+_LAYER_ENV = "VELA_SGLANG_TARGET_LAYERS"
+_LOGGER = logging.getLogger(__name__)
+
+
+def _layer_mapping(value):
+    try:
+        layers = tuple(int(item) for item in value.split(","))
+        if any(layer < 0 for layer in layers):
+            raise ValueError
+    except ValueError as exc:
+        raise ValueError(
+            f"{_LAYER_ENV} requires comma-separated nonnegative layer IDs."
+        ) from exc
+    return layers
+
+
+@dataclass
+class _RequestText:
+    visual_positions: tuple[int, ...]
+    rope_delta: int
+    prefix_len: int = 0
+    text_tokens: int = 0
+    chunks: list[torch.Tensor] = field(default_factory=list)
+
+    @classmethod
+    def from_request(cls, request):
+        media = request.multimodal_inputs
+        if media is None:
+            return cls((), 0)
+        if (
+            not isinstance(media.mrope_position_delta, torch.Tensor)
+            or media.mrope_position_delta.numel() != 1
+        ):
+            raise ValueError(
+                "VelaServe requires SGLang's Qwen3-VL rotary position delta."
+            )
+        spans = []
+        for item in media.mm_items:
+            if not (item.is_image() or item.is_video()) or not item.offsets:
+                raise ValueError(
+                    "VelaServe requires Qwen3-VL image or video prompt offsets."
+                )
+            spans.extend(item.offsets)
+        visual = []
+        for start, end in sorted(spans):
+            if not 0 <= start <= end < len(request.origin_input_ids) or (
+                visual and start <= visual[-1]
+            ):
+                raise ValueError(
+                    "VelaServe got invalid or overlapping visual token offsets."
+                )
+            visual.extend(range(start, end + 1))
+        return cls(tuple(visual), int(media.mrope_position_delta.item()))
+
+
+@dataclass(frozen=True)
+class _TextAppend:
+    request: _RequestText
+    end: int
+    feature_rows: torch.Tensor
+    rope_positions: torch.Tensor
+
+
+@dataclass(frozen=True)
+class _ProposalRound:
+    borrowed: NativeVisualRound
+    requests: tuple[_RequestText, ...]
+    rope_deltas: torch.Tensor
+    text_width: int
+    block_size: int
+
+    def attend(self, layer_index, q, k, v, attention):
+        batch_size = len(self.requests)
+        block_size = self.block_size
+        query = q.reshape(
+            batch_size, block_size, attention.num_heads, attention.head_dim
+        )
+        local = k.new_zeros(
+            (
+                batch_size,
+                2,
+                self.text_width + block_size,
+                attention.num_kv_heads,
+                attention.head_dim,
+            )
+        )
+        local[:, 0, self.text_width :].copy_(
+            k.reshape_as(local[:, 0, self.text_width :])
+        )
+        local[:, 1, self.text_width :].copy_(
+            v.reshape_as(local[:, 1, self.text_width :])
+        )
+        for row, request in enumerate(self.requests):
+            if request.chunks:
+                torch.cat(
+                    [chunk[layer_index] for chunk in request.chunks],
+                    dim=1,
+                    out=local[row, :, : request.text_tokens],
+                )
+        attended = self.borrowed.attend(
+            layer_index,
+            query.transpose(1, 2),
+            local[:, 0].transpose(1, 2),
+            local[:, 1].transpose(1, 2),
+            attention.scaling,
+        )
+        return attended.transpose(1, 2).reshape_as(q)
+
+
+class _AcceptedTextKV:
+    """Request-owned text chunks, with exact-size persistent K/V allocation."""
+
+    def __init__(self, draft_model):
+        self.draft = draft_model
+        self.requests = WeakKeyDictionary()
+
+    def release_inactive(self):
+        # The same Req can be queued for re-prefill after the scheduler frees
+        # its old pool row. Drop its chunks before using the newly allocated row.
+        for request in list(self.requests):
+            if request.kv.req_pool_idx is None:
+                del self.requests[request]
+
+    def release_finished(self, rid):
+        for request in list(self.requests):
+            if request.rid == rid:
+                del self.requests[request]
+
+    def usage(self):
+        entries = tuple(self.requests.values())
+        return {
+            "text_tokens": sum(entry.text_tokens for entry in entries),
+            "text_kv_bytes": sum(
+                chunk.numel() * chunk.element_size()
+                for entry in entries
+                for chunk in entry.chunks
+            ),
+        }
+
+    @torch.inference_mode()
+    def prefill(self, batch, hidden, native_rows):
+        if len(batch.reqs) != len(batch.prefix_lens) or len(batch.reqs) != len(
+            batch.extend_lens
+        ):
+            raise ValueError(
+                "VelaServe requires aligned SGLang prefill request lengths."
+            )
+        if sum(batch.extend_lens) != native_rows or hidden.size(0) < native_rows:
+            raise ValueError(
+                "VelaServe prefill hidden rows do not match SGLang's write plan."
+            )
+        pending = []
+        replacements = []
+        offset = 0
+        for request, start, count in zip(
+            batch.reqs, batch.prefix_lens, batch.extend_lens
+        ):
+            if start == 0:
+                entry = _RequestText.from_request(request)
+                replacements.append((request, entry))
+            else:
+                entry = self.requests.get(request)
+            if entry is None or entry.prefix_len != start:
+                raise ValueError("VelaServe is missing text K/V for a prefill prefix.")
+            end = start + count
+            original = torch.arange(start, end, dtype=torch.long)
+            if entry.visual_positions:
+                visual = torch.tensor(entry.visual_positions, dtype=torch.long)
+                original = original[~torch.isin(original, visual)]
+            media = request.multimodal_inputs
+            if media is None:
+                rope = original
+            else:
+                all_rope = media.mrope_positions
+                if (
+                    not isinstance(all_rope, torch.Tensor)
+                    or all_rope.ndim != 2
+                    or all_rope.size(0) != 3
+                    or all_rope.size(1) < end
+                ):
+                    raise ValueError(
+                        "VelaServe requires SGLang's complete Qwen3-VL prefill MRoPE positions."
+                    )
+                text_rope = all_rope.index_select(1, original.to(all_rope.device))
+                if not torch.equal(text_rope, text_rope[:1].expand_as(text_rope)):
+                    raise ValueError(
+                        "VelaServe requires equal-axis rotary coordinates for text."
+                    )
+                rope = text_rope[0]
+            pending.append(_TextAppend(entry, end, original + (offset - start), rope))
+            offset += count
+        self._append(hidden, pending)
+        self.requests.update(replacements)
+
+    @torch.inference_mode()
+    def commit(self, requests, hidden, commit_lens, block_size):
+        counts = commit_lens.tolist()
+        if len(requests) != len(counts) or any(
+            not 1 <= count <= block_size for count in counts
+        ):
+            raise ValueError(
+                "VelaServe received invalid SGLang committed block lengths."
+            )
+        if hidden.size(0) != len(requests) * block_size:
+            raise ValueError(
+                "VelaServe verify hidden rows do not match SGLang's fixed block size."
+            )
+        pending = []
+        for row, (request, count) in enumerate(zip(requests, counts)):
+            entry = self.requests[request]
+            ids = torch.arange(count, dtype=torch.long)
+            start = entry.prefix_len
+            pending.append(
+                _TextAppend(
+                    entry,
+                    start + count,
+                    ids + row * block_size,
+                    ids + start + entry.rope_delta,
+                )
+            )
+        self._append(hidden, pending)
+
+    def _append(self, hidden, pending):
+        live = [part for part in pending if part.feature_rows.numel()]
+        if live:
+            indices = torch.cat([part.feature_rows for part in live]).to(hidden.device)
+            positions = torch.cat(
+                [part.rope_positions.to(hidden.device) for part in live]
+            )
+            context = self.draft.project_target_hidden(hidden.index_select(0, indices))
+            first_attention = self.draft.layers[0].self_attn
+            counts = [part.feature_rows.numel() for part in live]
+            # Independent, exact-sized allocations let finished requests release
+            # their bytes even when other rows of the original batch are live.
+            chunks = [
+                context.new_empty(
+                    (
+                        len(self.draft.layers),
+                        2,
+                        count,
+                        first_attention.num_kv_heads,
+                        first_attention.head_dim,
+                    )
+                )
+                for count in counts
+            ]
+            for index, layer in enumerate(self.draft.layers):
+                attn = layer.self_attn
+                features = self.draft.prepare_context_hidden_for_kv(layer, context)
+                key, value = attn.kv_proj_only(features)
+                key = attn.apply_k_rope(positions, attn.apply_k_norm(key))
+                shape = (-1, attn.num_kv_heads, attn.head_dim)
+                keys = key.reshape(shape).split(counts)
+                values = value.reshape(shape).split(counts)
+                for chunk, part_key, part_value in zip(chunks, keys, values):
+                    chunk[index, 0].copy_(part_key)
+                    chunk[index, 1].copy_(part_value)
+            for part, count, chunk in zip(live, counts, chunks):
+                part.request.chunks.append(chunk)
+                part.request.text_tokens += count
+        for part in pending:
+            part.request.prefix_len = part.end
+
+    def proposal(self, runner, batch, target_layers, block_size):
+        requests = tuple(self.requests.get(request) for request in batch.reqs)
+        if any(request is None for request in requests) or tuple(
+            request.prefix_len for request in requests
+        ) != tuple(batch.seq_lens.tolist()):
+            raise ValueError(
+                "VelaServe draft text does not cover the current committed prefix."
+            )
+        if any(
+            request.visual_positions
+            and request.visual_positions[-1] >= request.prefix_len
+            for request in requests
+        ):
+            raise ValueError(
+                "VelaServe requires the full visual prompt before its first proposal."
+            )
+        visual_width = max(
+            1, max(len(request.visual_positions) for request in requests)
+        )
+        text_width = max(request.text_tokens for request in requests)
+        device = batch.seq_lens.device
+        visual_positions = torch.tensor(
+            [
+                request.visual_positions
+                + (-1,) * (visual_width - len(request.visual_positions))
+                for request in requests
+            ],
+            dtype=torch.long,
+            device=device,
+        )
+        rope_deltas = torch.tensor(
+            [[request.rope_delta] for request in requests],
+            dtype=torch.long,
+            device=device,
+        )
+        text_lengths = torch.tensor(
+            [request.text_tokens for request in requests], device=device
+        )
+        visible = torch.cat(
+            (
+                torch.arange(text_width, device=device) < text_lengths[:, None],
+                torch.ones(
+                    (len(requests), block_size), dtype=torch.bool, device=device
+                ),
+            ),
+            dim=1,
+        )
+        borrowed = borrow_sglang_visual_round(
+            runner,
+            batch,
+            target_layers,
+            visual_positions,
+            committed_lens=batch.seq_lens,
+            anchor_positions=batch.seq_lens,
+            local_visibility=visible[:, None, :].expand(-1, block_size, -1),
+        )
+        return _ProposalRound(borrowed, requests, rope_deltas, text_width, block_size)
+
+
+def _runner_output(logits_output):
+    from sglang.srt.model_executor.model_runner import ModelRunnerOutput
+
+    return ModelRunnerOutput(logits_output=logits_output, can_run_graph=False)
+
+
+def _rope_signature(rotary):
+    return rotary.head_size, rotary.rotary_dim, rotary.base, rotary.is_neox_style
+
+
+def _wire_qwen3_vl_capture(target, layer_ids):
+    language = target.model
+    layers = list(layer_ids or ())
+    if (
+        not layers
+        or layers != sorted(set(layers))
+        or layers[0] < 0
+        or layers[-1] >= len(language.layers) - 1
+    ):
+        raise ValueError(
+            "VelaServe requires ordered Qwen3-VL capture layers before the final decoder layer."
+        )
+    # The pinned outer VL model sets the flag and translates layer-output IDs
+    # to before-layer coordinates, but calls a missing callback on its backbone.
+    if not hasattr(language, "set_dflash_layers_to_capture"):
+        language.set_dflash_layers_to_capture = partial(
+            setattr, language, "layers_to_capture"
+        )
+
+
+class _VelaWorker:
+    """Mixin over the pinned worker. All verify and scheduler outputs are upstream."""
+
+    def __init__(self, server_args, gpu_id, nccl_port, target_worker):
+        from sglang.srt.layers.rotary_embedding.base import RotaryEmbedding
+        from sglang.srt.layers.rotary_embedding.mrope import MRotaryEmbedding
+        from sglang.srt.models.dflash import DFlashDraftModel
+        from sglang.srt.models.qwen3_vl import Qwen3VLForConditionalGeneration
+        from sglang.srt.runtime_context import (
+            get_disagg,
+            get_exec,
+            get_memory,
+            get_parallel,
+            get_schedule,
+            get_spec,
+        )
+        from sglang.srt.speculative.spec_utils import SIMULATE_ACC_LEN
+
+        parallel, schedule, memory, disagg = (
+            get_parallel(),
+            get_schedule(),
+            get_memory(),
+            get_disagg(),
+        )
+        if (
+            torch.device(target_worker.device).type != "cuda"
+            or torch.version.hip is not None
+            or any(
+                size != 1
+                for size in (
+                    parallel.tp_size,
+                    parallel.pp_size,
+                    parallel.dp_size,
+                    parallel.attn_cp_size,
+                    parallel.attn_dcp_size,
+                )
+            )
+        ):
+            raise ValueError(
+                "VelaServe requires one NVIDIA CUDA replica without model or cache sharding."
+            )
+        if not memory.disable_radix_cache or not schedule.disable_overlap_schedule:
+            raise ValueError(
+                "VelaServe requires --disable-radix-cache and --disable-overlap-schedule."
+            )
+        if (
+            schedule.enable_mixed_chunk
+            or memory.enable_hierarchical_cache
+            or memory.enable_unified_memory
+            or memory.enable_unified_cache_external_linker
+            or memory.enable_session_radix_cache
+            or disagg.disaggregation_mode != "null"
+            or disagg.disaggregation_decode_enable_offload_kvcache
+            or SIMULATE_ACC_LEN > 0
+            or get_exec().deterministic.rl_on_policy_target is not None
+            or get_spec().speculative_draft_window_size is not None
+        ):
+            raise ValueError(
+                "VelaServe requires resident full attention, separate prefill/decode batches and real acceptance."
+            )
+
+        target_runner = target_worker.model_runner
+        target = target_runner.model
+        if (
+            type(target) is not Qwen3VLForConditionalGeneration
+            or not target.is_mrope_enabled
+        ):
+            raise ValueError("VelaServe requires a dense Qwen3-VL target using MRoPE.")
+        super().__init__(server_args, gpu_id, nccl_port, target_worker)
+
+        model, draft_runner = self.draft_model, self.draft_model_runner
+        options = getattr(model.config, "dflash_config", None) or {}
+        if (
+            type(model) is not DFlashDraftModel
+            or self.selector is not None
+            or self.lilicorr is not None
+            or model.is_nemotron_35_draft
+            or model.get_attention_sliding_window_size() is not None
+            or model.projector_type is not None
+            or options.get("visual_num_query_tokens")
+            or options.get("inference_in_block_causal")
+            or options.get("sample_from_anchor")
+            or options.get("layer_routing_enabled")
+            or options.get("pure_draft_prefix_len")
+            or (
+                options.get("spatial_rope_enabled")
+                and options.get("spatial_rope_mode") != "replace"
+            )
+            or draft_runner.model_config.quantization is not None
+            or target_runner.model_config.quantization is not None
+            or draft_runner.dtype != target_runner.dtype
+            or draft_runner.dtype not in (torch.float16, torch.bfloat16, torch.float32)
+        ):
+            raise ValueError(
+                "VelaServe requires unquantized, fixed-anchor bidirectional DFlash."
+            )
+
+        layers = _layer_mapping(os.environ[_LAYER_ENV])
+        if len(layers) != len(model.layers) or max(layers) >= len(target.model.layers):
+            raise ValueError(
+                f"{_LAYER_ENV} requires one valid target layer ID per draft layer."
+            )
+        converted = getattr(model.config, "vela_serve", None)
+        if (
+            converted is not None
+            and tuple(converted["visual_target_layer_ids"]) != layers
+        ):
+            raise ValueError(
+                f"{_LAYER_ENV} must match the converted draft's visual target layers."
+            )
+        for draft_layer, target_id in zip(model.layers, layers):
+            draft_attn, target_attn = (
+                draft_layer.self_attn,
+                target.model.layers[target_id].self_attn,
+            )
+            draft_rope, target_rope = draft_attn.rotary_emb, target_attn.rotary_emb
+            if (
+                type(draft_rope) not in (RotaryEmbedding, MRotaryEmbedding)
+                or type(target_rope) is not MRotaryEmbedding
+                or _rope_signature(draft_rope) != _rope_signature(target_rope)
+                or draft_attn.head_dim > 256
+                or draft_attn.head_dim != target_attn.head_dim
+                or draft_attn.num_heads % target_attn.num_kv_heads
+                or draft_attn.attention_sink_bias is not None
+            ):
+                raise ValueError(
+                    "VelaServe requires matching draft/target rotary coordinates and compatible GQA heads."
+                )
+        _wire_qwen3_vl_capture(
+            target, target_runner.spec_aux_config.dflash_target_layer_ids
+        )
+        self._vela_configure(layers)
+        _LOGGER.info(
+            "VelaServe SGLang enabled with visual target layers %s and request-owned draft text K/V",
+            layers,
+        )
+
+    def _vela_configure(self, layers):
+        self._vela_layers = layers
+        self._vela_text = _AcceptedTextKV(self.draft_model)
+        self._vela_batch = None
+        self._vela_round = None
+        self._vela_logged_visual = False
+        self.draft_model_runner.forward = self._vela_forward
+        for idx, layer in enumerate(self.draft_model.layers):
+            layer.self_attn.attn.forward = partial(
+                self._vela_attention, idx, layer.self_attn
+            )
+
+    def alloc_memory_pool(
+        self,
+        memory_pool_config=None,
+        req_to_token_pool=None,
+        token_to_kv_pool_allocator=None,
+    ):
+        # The inherited worker binds a write plan for the draft ForwardBatch.
+        # Its slot IDs are harmless metadata: this proposal never issues that write.
+        runner = self.model_runner
+        translator, pool = runner.kv_index_translator, runner.token_to_kv_pool
+        if (
+            translator.needs_read_translate
+            or req_to_token_pool is not runner.req_to_token_pool
+            or translator.req_to_token is not runner.req_to_token_pool.req_to_token
+            or pool.kv_cache_layout not in ("nhd", "hnd")
+            or pool.is_quantized_kv_cache
+            or pool.dtype != pool.store_dtype
+            or pool.dtype != runner.dtype
+        ):
+            raise ValueError(
+                "VelaServe requires a direct unquantized target MHA page pool."
+            )
+        self.draft_model_runner.kv_index_translator = translator
+        self.draft_model_runner.token_to_kv_pool = None
+
+    def _draft_model_runners(self):
+        # No stock draft pool to export or finalize during post-graph KV sizing.
+        return ()
+
+    def init_attention_backends(self):
+        # Draft layers use the VelaServe attention primitive directly.
+        pass
+
+    def _init_fused_kv_helper(self):
+        self._use_fused_kv_materialize = False
+
+    def init_cuda_graphs(self):
+        # The request-sized text chunks stay eager. The target captures normally.
+        pass
+
+    @property
+    def spec_v2_attn_backends(self):
+        return (self.model_runner.attn_backend,)
+
+    def clear_cache_pool(self):
+        self._vela_text.requests.clear()
+
+    def note_request_finished(self, *, rid, natural_stop):
+        self._vela_text.release_finished(rid)
+
+    def _validate_phase1_sampling_support(self, batch):
+        if batch.sampling_info is not None and not batch.sampling_info.is_all_greedy:
+            raise ValueError("VelaServe requires the greedy SGLang verifier.")
+
+    @property
+    def vela_cache_usage(self):
+        return {**self._vela_text.usage(), "stock_draft_kv_pool_bytes": 0}
+
+    def forward_batch_generation(
+        self, batch, on_publish=None, grammar_barrier=None, pp_proxy_tensors=None
+    ):
+        self._vela_text.release_inactive()
+        self._vela_batch = batch
+        try:
+            return super().forward_batch_generation(
+                batch,
+                on_publish=on_publish,
+                grammar_barrier=grammar_barrier,
+                pp_proxy_tensors=pp_proxy_tensors,
+            )
+        finally:
+            self._vela_batch = None
+            self._vela_round = None
+
+    def _append_target_hidden_to_draft_kv_by_loc(
+        self,
+        *,
+        target_hidden,
+        cache_loc,
+        positions,
+        cache_loc_2d=None,
+        commit_lens=None,
+        extend_lens=None,
+    ):
+        batch = self._vela_batch
+        if commit_lens is None:
+            self._vela_text.prefill(batch, target_hidden, cache_loc.numel())
+        else:
+            self._vela_text.commit(
+                batch.reqs, target_hidden, commit_lens, self.block_size
+            )
+
+    def _vela_forward(self, forward_batch):
+        batch = self._vela_batch
+        actual_rows = tuple(batch.req_pool_indices_cpu.tolist())
+        if any(row <= 0 for row in actual_rows) or actual_rows != tuple(
+            req.kv.req_pool_idx for req in batch.reqs
+        ):
+            raise ValueError(
+                "VelaServe requires the current SGLang request and page row order."
+            )
+        block_size = self.block_size
+        round_ = self._vela_text.proposal(
+            self.model_runner, batch, self._vela_layers, block_size
+        )
+        self._vela_round = round_
+        positions = (
+            forward_batch.positions.reshape(-1, block_size) + round_.rope_deltas
+        ).flatten()
+        logits_output = self.draft_model(
+            input_ids=forward_batch.input_ids,
+            positions=positions,
+            forward_batch=forward_batch,
+            input_embeds=forward_batch.input_embeds,
+        )
+        if not self._vela_logged_visual and any(
+            request.visual_positions for request in round_.requests
+        ):
+            _LOGGER.info(
+                "VelaServe proposed with %d borrowed visual rows, draft allocation %s",
+                int((round_.borrowed.slots >= 0).sum()),
+                self.vela_cache_usage,
+            )
+            self._vela_logged_visual = True
+        return _runner_output(logits_output)
+
+    def _vela_attention(self, layer_index, attention, q, k, v, forward_batch):
+        return self._vela_round.attend(layer_index, q, k, v, attention)
+
+
+def _select_worker(original, algorithm, server_args):
+    if not algorithm.is_dflash():
+        return original(algorithm, server_args)
+    if version("sglang").split("+", 1)[0] != SGLANG_PIN:
+        raise ValueError(f"VelaServe requires SGLang {SGLANG_PIN}.")
+    from sglang.srt.speculative.dflash_worker_v2 import DFlashWorkerV2
+
+    if original(algorithm, server_args) is not DFlashWorkerV2:
+        raise ValueError("VelaServe requires SGLang's native DFlashWorkerV2.")
+
+    class VelaServeDFlashWorker(_VelaWorker, DFlashWorkerV2):
+        pass
+
+    return VelaServeDFlashWorker
+
+
+def _validate_request(original, request, enable_overlap):
+    from sglang.srt.runtime_context import get_spec
+
+    result = original(request, enable_overlap)
+    if result is not None or get_spec().speculative_algorithm != "DFLASH":
+        return result
+    if request.sampling_params.top_k != 1:
+        return "VelaServe supports greedy decoding (temperature=0 or top_k=1)."
+    if request.session is not None:
+        return "VelaServe does not support streaming sessions."
+    return None
+
+
+def register_sglang_worker():
+    """SGLang entry point. The mapping environment variable opts in per process."""
+    if _LAYER_ENV not in os.environ:
+        return
+    from sglang.srt.plugins.hook_registry import HookRegistry, HookType
+
+    HookRegistry.register(
+        "sglang.srt.speculative.spec_info.SpeculativeAlgorithm.create_worker",
+        _select_worker,
+        HookType.AROUND,
+    )
+    HookRegistry.register(
+        "sglang.srt.managers.scheduler.validate_dflash_request",
+        _validate_request,
+        HookType.AROUND,
+    )

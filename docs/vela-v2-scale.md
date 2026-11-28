@@ -5,10 +5,10 @@ V2 现在可用同一份 DFlash checkpoint 启动整步吞吐对照、EDR 到分
 | 阶段 | 现有执行路径 | 扩大验证时的对照 |
 |---|---|---|
 | M0 | 动态锚点、锚点分组与 LPT、原地分块 CE、mmap、fused AdamW、Qwen3-VL 和 Qwen3.5 单遍探针 | 同有效批量扫描物理微批、CE 分块、worker；分别用 Speculators 原样强基线和项目原配置比较 |
-| M1 | 精确或路由 VelaAttn、GQA 前向打包、KV owner 反向、视觉优先级 EDR、Qwen3-VL 树打分、Qwen3.5 dense/MoE 索引回放；DFLARE 的标量层融合与全词表训练配方沿用独立算法入口 | 同目标、相同视觉预算和数据划分，比较全量、均匀和 Top‑K；按实际累计 GPU 时间比较 CE、TV、EDR 与续训，单独追踪高视觉依赖首拒槽位 |
-| M2 | HF 多轮借用视觉 KV、无私有视觉缓存行的提议、vLLM/SGLang 原生页视图、CUDA Graph 重放、可序列化视觉校准与验证预算、torchrun 视觉分片训练 | 原生 worker 的注册和页生命周期验证；H20/H200 的并发、尾延迟和容量测量；多卡 NCCL 的长视频分片及训练吞吐 |
+| M1 | 精确或路由 VelaAttn、GQA 前向打包、KV owner 反向、视觉优先级 EDR、Qwen3-VL 树打分、Qwen3.5 dense/MoE 索引回放、DFlare 标量层融合的全词表 EDR 与 TV | 同目标、相同视觉预算和数据划分，比较全量、均匀和 Top‑K。按实际累计 GPU 时间比较 CE、TV、EDR 与续训，追踪高视觉依赖首拒槽位。 |
+| M2 | HF 多轮借用视觉 KV、接受路径实时路由、树与线性模式选择、vLLM/SGLang opt-in worker、原生布局的 CUDA Graph 重放、torchrun 视觉分片和异步查询交换 | 原生进程的端到端等价、页生命周期、H20/H200 并发和容量，多卡 NCCL 长视频训练。 |
 
-[训练配置和入口](vela-training.md) · [原生 KV 绑定](serving-bridge.md) · [4090 实测](../research/vela_v2_scale_4090/REPORT.md)
+[训练配置和入口](vela-training.md) · [原生 KV 绑定与 worker](serving-bridge.md) · [4090 训练实测](../research/vela_v2_scale_4090/REPORT.md) · [4090 运行时实测](../research/vela_v2_runtime_4090/REPORT.md)
 
 ## 训练资源分配
 
@@ -32,16 +32,47 @@ python scripts/train_vela_v2_stages.py --config "$CONFIG" --dataset-run "$PREPAR
 
 这条命令的层号适用于 Qwen3-VL-8B。Qwen3.5 以目标 `text_config.layer_types` 中的全注意力层号替换，并可显式指定 `--teacher-mode indexed`。原生线性注意力实现名称随运行摘要归档。需要复现参考面的随机采样行为时，同时保存样本顺序、预处理和生成协议。
 
-DFLARE 层融合、全词表配方和可见域稀疏化应分别做消融。当前分支 TV 和视觉分片 launcher 的执行合同是固定锚点 DFlash。SwiGLU 等层编译、连续地址专用核、混合模型的无缓存回滚支持，需在对应配置的独立对照中测量。
+两阶段入口也接受固定锚点 DFlare，保留 checkpoint 中的层融合布局及目标采集层。DFlare 层融合、全词表配方和视觉稀疏化应分别做消融。借用 KV 的续训和视觉分片 launcher 使用固定锚点 DFlash。SwiGLU 等层编译、连续地址专用核与混合模型的原生回滚还需要对应配置验证。
 
 ## 服务资源分配
 
-原生页适配模块接受实际 worker 的分配结果和当前请求行顺序。将计划的 DFlash checkpoint、target layer mapping、训练时视觉预算和中间候选范围绑定到部署版本。用实际引擎的 AR 输出逐 token 核对，记录抓取前后的数据指针、视觉行数、借用缓存容量以及 allocator 和调度器的真实页占用。覆盖 preemption、共享前缀、padding 行与请求重排后，再扫描 B1/8/16/32/64 及突发输入。
+原生页适配模块接受实际 worker 的分配结果和当前请求行顺序。两套固定版本入口、checkpoint 准备和受支持的数据路径见引擎手册。将 DFlash checkpoint、target layer mapping、训练时视觉预算和候选范围绑定到部署版本。用实际引擎的 AR 输出逐 token 核对，记录数据指针、视觉行数、缓存容量以及 native allocator 和调度器的真实页占用。先检查 preemption、padding 行和请求重排，再扫描 B1/8/16/32/64 及突发输入。共享前缀、PD 分离和混合模型 native worker 仍为单独交付项。 [引擎手册](serving-bridge.md)
 
-`VerificationCalibration.to_payload()` 和 `VerifierCostProfile.to_payload()` 保存训练集的逐槽生存率与计量身份。输入上一段已提交位置的视觉注意力质量、当前草稿首槽 margin 和实际带宽内能验证的候选数。H20 和 H200 分别实测每个 batch 和上下文桶的 verifier 时间，保存相同桶内可用的候选总数与耗时。宽度分配只用匹配的已测 profile。已有 HF 对照的成本来自批量 1，因此其延迟仅覆盖单请求。轻载树验证需要原生验证器支持，当前硬件校准 API 分配线性前缀。 [视觉校准 API](../vlm_dflash/serving/calibrated_verification.py) · [实测单请求预算](../research/vela_v2_continuation_4090/REPORT.md)
+`VerificationCalibration.to_payload()` 和 `VerifierCostProfile.to_payload()` 保存训练集的逐槽生存率与计量身份。输入上一段已提交位置的视觉注意力质量、当前草稿首槽 margin 和实际带宽内能验证的候选数。H20 和 H200 分别实测每个 batch 和上下文桶的 verifier 时间，保存相同桶内可用的候选总数与耗时。宽度分配只用匹配的已测 profile。已有 HF 对照的成本来自批量 1，因此其延迟仅覆盖单请求。 [视觉校准 API](../vlm_dflash/serving/calibrated_verification.py) · [实测单请求预算](../research/vela_v2_continuation_4090/REPORT.md)
+
+MM-D-cut 的 `select_verification_mode` 比较预计提交 token 数与实测验证时间的比值。树候选使用 `TreeVerificationProfile`，按硬件、批量、上下文桶、目标深度和树形状保存独立生存率及耗时。预算按锚点之外的物理候选行计数。批量为 1 且树的预计速率更高时选择树。多请求和证据不足的上下文桶沿用匹配的线性分配。HF DFlash 的 `verification_mode_policy(request, prefix_length, hardware)` 回调用前缀长度定位上下文桶，提供相应的 profile 并返回模式选择。每轮统计记录实际执行的模式和计量身份。 [模式选择 API](../vlm_dflash/serving/calibrated_verification.py)
+
+轻载 HF 贪婪解码可在 `spec_generate` 传入 `ProposalTreeConfig(max_nodes=12, branch_factor=2)`。Qwen3-VL 全注意力目标在一次 eager 或 SDPA 前向中按祖先掩码验证 DFlash 或 DFlash2 候选。`max_nodes` 包含已知锚点。每个节点的绝对位置和 MRoPE 坐标随树深度递增，提交时按接受路径整理 KV。同时传入 `visual_round_config` 时，从刚提交的查询及其可见祖先读取视觉注意力。DFlash 可用该信号选择下一轮借用的视觉行。 [提议树预算](../vlm_dflash/serving/proposal_tree.py) · [视觉读出](../vlm_dflash/serving/visual_round.py)
+
+下面的 Qwen3-VL-8B 单卡测试比较原生 AR、线性验证、逐 token 树验证和打包树验证。`--strict-margin` 根据目标前两名 logits 差值启发式触发当前轮回退。对逐 token 一致性有硬要求的请求使用 `sequential_target_verification=True`。输出保存每次实际目标前向的行数、时间、接受的分叉节点以及逐 token 一致性，任一模式与 AR 输出不一致会返回非零状态。排查差异时单独加 `--capture-decision-trace` 记录每个决策的前五个 logits。 [测速入口](../scripts/benchmark_proposal_tree.py)
+
+```bash
+python scripts/benchmark_proposal_tree.py --config "$CONFIG" --dataset-run "$PREPARED" \
+  --checkpoint "$CHECKPOINT" --output "$RUNS/vela-proposal-tree-qwen3vl8b.json" \
+  --device cuda:0 --max-nodes 12 --branch-factor 2 --strict-margin 0.25 \
+  --limit 4 --new-tokens 32 --warmup 1 --repeats 3 --set target.attn_implementation=sdpa
+```
+
+追加 `--visual-layers 24 32 --visual-top-k 32` 可测量 Qwen3-VL-8B 的在线视觉读出。DFlash 的 `--borrowed-visual-layers` 按草稿层顺序为每层指定一个目标 KV 层，三层草稿可用 `--borrowed-visual-layers 8 16 24` 做烟测。
+
+收集模式校准数据时追加 `--split data --capture-calibration`，并按配置分别采集线性与树验证轮次。每轮记录前缀长度、目标前向耗时、实际候选深度、裁剪后的供给宽度和接受路径长度。使用单独数据拟合后，在 `val` 分割做逐 token 核对与端到端测速。
+
+实时线性预算用 `scripts/benchmark_adaptive_verification.py --live-visual-rounds`。对完整请求成本的对照增加 `--profile-include-round-overhead`，用图像隔离的校准集计入每轮草稿、视觉读出和调度开销。真实 8B 模型的固定和自适应四臂在严格逐步验证下各有 16/16 等价。 [运行时读数](../research/vela_v2_runtime_4090/REPORT.md)
 
 长视频先对每 rank 的原始视觉行、文本和整块 anchor 所有权做检查。跑通两 rank 的最小数据回放后，在同节点 NCCL 扫描 32K、64K、128K，记录设备、dtype、互连拓扑、传输计数、峰值与端到端更新时长。参考 launcher 以一个上下文组执行一个样本，设备数由 `torchrun` 设置。本文链接的单卡测试确认真实特征的训练通路，跨卡通信测量由多卡运行提供。 [视觉分片启动方式](vela-training.md#visual-context-parallel-training)
 
 ## 论文对照
 
 Qwen3-VL-8B 用 ChartQA、OCR 和通用图文作为密集目标对照。在 Qwen3.5 dense 与 Qwen3.6 MoE 上分别建立同目标的重复评估，再加入 16K–40K 视频。比较 MMFlash 的视觉 KL 加权、Uni-LaSpec 的条件视觉选择、VisHead-Spec 的头路由与 V2 的同图多锚点执行。对服务报告吞吐、TPOT、P99 与最大持续并发。对训练报告实际有效位置、每轮接受 token、首拒槽位和达到同质量所需累计 GPU 时间。 [MMFlash](https://arxiv.org/abs/2611.18482) · [Uni-LaSpec](https://arxiv.org/abs/2611.01617) · [VisHead-Spec](https://arxiv.org/abs/2611.21839)
+
+## 路线图验收状态
+
+| 验证组 | 现有证据 | 完整验收所需证据 |
+|---|---|---|
+| Roofline 与训练强基线 | 4090 上有长视觉核逐配置时间、峰值和 Speculators v0.8.1 对照，真实 Qwen3-VL-8B 有等有效批量训练记录 | 取得支持 Nsight Compute 计数器的机器，补 DRAM 字节、有效 Tensor Core 利用率及原路线图要求的逐长度 sweep |
+| Time-to-Quality 与两级控制变量 | 已有固定预算短程对照、视觉 EDR 和共享主干 TV，较小模型已验证 DFlare 两阶段融合更新 | 匹配在线捕获、MMFlash 双遍开销和实际总 GPU 小时，记录达到同 MAL 和高视觉依赖接受率的时间，复测控制变量及梯度裁剪 |
+| 逐槽 Oracle | 有固定预算 Top‑K、分支教师一致性、贪婪接受、打包树离主干成功与失败记录 | 在 ALLaVA 和 OCRBench 收集阶段 1/2 的 1−TV、trunk-top-K 和 selector 命中、首拒槽位及部署 MAL |
+| H20/H200 推理 Pareto | 单卡有 HF 逐 token 对照、原生 worker 接口及测量程序、页表 CUDA 回放 | 两硬件的实际 runtime profile、B1/8/16/32/64 和突发负载的 native 吞吐、TPOT、P99、可接纳请求与页占用 |
+| 精确性和组件消融 | 有明确的 T=0 等价结果，也保留了 BF16 打包验证分歧，单设备 NCCL 和双 CPU rank 已跑分片更新 | 同目标的 Qwen3.5-9B、Qwen3.6-35B-A3B、多种子 T=1、四 drafter 的端到端七模块消融及 8 卡 32K–128K 真视频 |
+
+开发期以可复算的模块读数推进。路线图中的性能目标随各自对照记录，逐 token、梯度与缓存所有权用各自的正确性检查报告。

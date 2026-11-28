@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import inspect
 from contextlib import AbstractContextManager, contextmanager, nullcontext
-from typing import Callable, Optional, Tuple, TypedDict
+from typing import TYPE_CHECKING, Callable, Optional, Tuple, TypedDict
 
 import torch
 from torch import nn
@@ -54,10 +54,15 @@ from transformers.models.qwen3.modeling_qwen3 import (
 
 from ..rope_layout import mrope_section_error, partial_rotary_dim
 from .. import runtime
+from ..serving.proposal_tree import ProposalTree, ProposalTreeConfig, build_proposal_tree
 from .chunked_attention import AttentionRuntimeStats, npu_fusion_chunked_attention, sdpa_chunked_attention
 from .mask import DFlashMaskSpec, VisualShardSpec
 from .tri_attention import TriAttentionSpec, tri_attention, tri_attention_backend
 from .visual_sharded_attention import visual_sharded_attention
+
+if TYPE_CHECKING:
+    from ..serving.calibrated_verification import VerificationModeSelection, VerificationRequest
+    from ..serving.visual_round import VisualRoundConfig, VisualRoundSignal
 
 
 # --- vlm-dflash local modification -------------------------------------
@@ -103,6 +108,22 @@ class _DFlashAcceptanceEvent(TypedDict):
     accepted_tokens: int
     draft_tokens: int
     draft_margins: NotRequired[list[float]]
+    visual_query_position: NotRequired[int]
+    prior_visual_mass: NotRequired[float]
+    visual_slots: NotRequired[list[int]]
+    tree_nodes: NotRequired[int]
+    tree_depth: NotRequired[int]
+    tree_accepted_non_spine: NotRequired[int]
+    verification_mode: NotRequired[str]
+    verification_measurement_id: NotRequired[str]
+    verification_calibration_id: NotRequired[str]
+    verification_context_bucket: NotRequired[str]
+    verification_expected_progress: NotRequired[float]
+    verification_profiled_time_s: NotRequired[float]
+    verification_prefix_length: NotRequired[int]
+    verification_offered_depth: NotRequired[int]
+    verification_target_forwards: NotRequired[int]
+    verification_target_seconds: NotRequired[float]
 
 
 class _DFlashGenerationStats(TypedDict):
@@ -111,10 +132,12 @@ class _DFlashGenerationStats(TypedDict):
     draft_tokens: float
     accepted_tokens: float
     verify_steps: float
+    target_forward_calls: float
     acceptance_events: list[_DFlashAcceptanceEvent]
     target_prefill_seconds: float
     draft_seconds: float
     target_verify_seconds: float
+    visual_readout_seconds: NotRequired[float]
     strict_parallel_rounds: float
     strict_fallback_rounds: float
     strict_min_decision_margin: Optional[float]
@@ -1452,6 +1475,11 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
         capture_verification_margins: bool = False,
         borrowed_visual_layers: tuple[int, ...] | None = None,
         borrowed_visual_positions: torch.Tensor | None = None,
+        proposal_tree: ProposalTreeConfig | None = None,
+        visual_round_config: VisualRoundConfig | None = None,
+        visual_verification_policy: Callable[[tuple[float, ...], int, float], int] | None = None,
+        verification_mode_policy: Callable[[VerificationRequest, int, str], VerificationModeSelection] | None = None,
+        capture_verifier_round_timing: bool = False,
     ) -> torch.LongTensor | tuple[torch.LongTensor, _DFlashGenerationStats]:
         """Run block-parallel speculative decoding against a Transformers target.
 
@@ -1470,13 +1498,12 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
             sequential_target_verification: Whether the target verifies draft
                 candidates one token at a time. This preserves parity with
                 ``generate()`` at the cost of target-side acceleration.
-            strict_parallel_margin: Greedy-only guard for parallel block
+            strict_parallel_margin: Greedy-only heuristic for parallel target
                 verification. When set, every verification round that would
                 emit a token whose top-1/top-2 logit gap is below this margin
-                is re-verified with the sequential generate()-parity path, so
-                bf16 near-ties cannot flip the output away from target-only
-                greedy decoding. Rounds handled by the fallback are counted in
-                the returned stats.
+                is re-verified with the sequential path. Earlier parallel
+                rounds may already have retained K/V with different rounding.
+                Fallback rounds are counted in the returned stats.
             draft_image_context_mode: Diagnostic transformation applied only
                 to image-token rows entering the draft prompt cache.
             draft_image_token_id: Image token id required when the diagnostic
@@ -1490,7 +1517,24 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
                 Qwen3-VL target image KV in inference mode. The draft cache
                 keeps only text.
             borrowed_visual_positions: Optional fixed logical image positions in
-                the prompt. Borrowing defaults to all image positions.
+                the prompt. With visual round observation the default is its
+                live route. Otherwise borrowing defaults to all image positions.
+            proposal_tree: Opt-in greedy Qwen3-VL verifier with a bounded tree of
+                DFlash or DFlash2 candidates. The target scores the tree in one
+                packed call, or traverses it token by token in sequential mode.
+            visual_round_config: Observe the latest committed query from each
+                greedy Qwen3-VL verifier round. The first round uses
+                the final prompt query. Stats include the absolute query position,
+                visual mass and the suggested logical image route for each round.
+            visual_verification_policy: Width policy receiving draft top-two
+                margins, eligible width and the prior committed query's visual
+                attention mass. Requires visual_round_config.
+            verification_mode_policy: Opt-in Qwen3-VL DFlash policy. Receives
+                the current verifier request, committed prefix length and device
+                name, and returns a measured linear or tree selection.
+            capture_verifier_round_timing: Include the prefix length, verifier
+                depth, actual target forwards and summed target forward time in each
+                event when returning stats.
 
         Returns:
             Tensor of shape [1, prompt_tokens + generated_tokens]. When
@@ -1500,6 +1544,41 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
         """
         self.eval()
         borrow_visual = borrowed_visual_layers is not None
+        if visual_verification_policy is not None and (visual_round_config is None or verification_policy is not None):
+            raise ValueError("visual_verification_policy requires visual_round_config and is the only width policy")
+        if verification_mode_policy is not None:
+            from ..serving.calibrated_verification import VerificationModeSelection, VerificationRequest
+
+            if proposal_tree is not None or verification_policy is not None or visual_verification_policy is not None:
+                raise ValueError("verification_mode_policy must be the sole verifier shape policy.")
+            if type(self) is not Qwen3DFlashDraftModel:
+                raise ValueError("Calibrated mode switching requires plain, fixed-anchor greedy DFlash.")
+            mode_hardware = runtime.device_name(target.device) or str(target.device)
+        use_tree_verifier = proposal_tree is not None or verification_mode_policy is not None
+        use_live_visual_route = borrow_visual and visual_round_config is not None and borrowed_visual_positions is None
+        tree_positions = None
+        tree_stop_tokens: set[int] = set()
+        if use_tree_verifier:
+            from ..dflash2.model import Qwen3DFlash2DraftModel
+            from ..target.proposal_tree import (
+                compact_tree_cache,
+                packed_tree_inputs,
+                require_tree_cache,
+                tree_prompt_positions,
+            )
+
+            if proposal_tree is not None and not isinstance(proposal_tree, ProposalTreeConfig):
+                raise TypeError("proposal_tree must be a ProposalTreeConfig.")
+            if (type(self) not in {Qwen3DFlashDraftModel, Qwen3DFlash2DraftModel}
+                    or self.sample_from_anchor or self.projector_type is not None or self.inference_in_block_causal
+                    or not temperature < 1e-5):
+                raise ValueError("Proposal tree verification requires fixed-anchor greedy DFlash or DFlash2.")
+            if verification_policy is not None or visual_verification_policy is not None:
+                raise ValueError("Use the linear verifier with a width policy.")
+            if max_new_tokens < 0:
+                raise ValueError("max_new_tokens must be nonnegative.")
+            tree_positions = tree_prompt_positions(target, input_ids, target_kwargs or {})
+            tree_stop_tokens = set(stop_token_ids or ())
         if borrowed_visual_positions is not None and not borrow_visual:
             raise ValueError("borrowed_visual_positions requires borrowed_visual_layers")
         if borrow_visual:
@@ -1516,8 +1595,10 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
             image_rows = input_ids[0].eq(int(target.config.image_token_id))
             prompt_text_rows = (~image_rows).nonzero(as_tuple=True)[0]
             visual_row_count = input_ids.size(1) - prompt_text_rows.numel()
-            visual_slots = _visual_slots(image_rows, input_ids.size(1), borrowed_visual_positions)
-        measure_margins = verification_policy is not None or capture_verification_margins
+            if not use_live_visual_route:
+                visual_slots = _visual_slots(image_rows, input_ids.size(1), borrowed_visual_positions)
+        choose_width = verification_policy is not None or visual_verification_policy is not None
+        measure_margins = choose_width or capture_verification_margins
         if measure_margins and (
             type(self) is not Qwen3DFlashDraftModel or self.sample_from_anchor
             or self.projector_type is not None or self.inference_in_block_causal or temperature >= 1e-5
@@ -1569,6 +1650,26 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
         past_key_values_target = DynamicCache()
         past_key_values_draft = DynamicCache()
         target_kwargs = dict(target_kwargs or {})
+        visual_observer = None
+        visual_signal: VisualRoundSignal | None = None
+        visual_history: list[VisualRoundSignal] = []
+        if visual_round_config is not None:
+            from ..serving.visual_round import VisualRoundConfig, VisualRoundObserver
+
+            if not isinstance(visual_round_config, VisualRoundConfig):
+                raise TypeError("visual_round_config must be a VisualRoundConfig")
+            if not target_is_vlm or target.config.model_type != "qwen3_vl" or not temperature < 1e-5:
+                raise ValueError("Visual round observation requires greedy Qwen3-VL verification.")
+            prompt_mask = target_kwargs.get("attention_mask")
+            if input_ids.ndim != 2 or input_ids.size(0) != 1 or (
+                prompt_mask is not None and prompt_mask.shape != input_ids.shape
+            ):
+                raise ValueError("Visual round observation requires one prompt and a matching 2-D key mask.")
+            if not borrow_visual:
+                image_rows = input_ids[0].eq(int(target.config.image_token_id))
+            visual_observer = VisualRoundObserver(
+                target, visual_round_config, image_rows, prompt_mask[0] if prompt_mask is not None else None,
+            )
         draft_tokens = 0
         accepted_tokens = 0
         verify_steps = 0
@@ -1597,6 +1698,7 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
             row_logits = row_logits.reshape(-1, row_logits.shape[-1])
             topk = min(5, row_logits.shape[-1])
             top2 = torch.topk(row_logits.float(), k=topk, dim=-1)
+            argmax = row_logits.argmax(dim=-1).tolist()
             for index, position in enumerate(positions):
                 if index >= top2.values.shape[0]:
                     break
@@ -1605,7 +1707,7 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
                         "position": int(position),
                         "shape": shape,
                         "kv_len": int(kv_len),
-                        "argmax": int(top2.indices[index, 0]),
+                        "argmax": argmax[index],
                         "top1": float(top2.values[index, 0]),
                         "top2": float(top2.values[index, 1]),
                         "margin": float(top2.values[index, 0] - top2.values[index, 1]),
@@ -1621,6 +1723,8 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
             "target_verify": [],
             "commit": [],
         }
+        if visual_observer is not None:
+            timing_runs["visual_readout"] = []
 
         def start_timing() -> runtime.TimingRun | None:
             if not return_stats:
@@ -1648,6 +1752,21 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
                 return sdpa_kernel([SDPBackend.EFFICIENT_ATTENTION, SDPBackend.MATH])
             return nullcontext()
 
+        def run_target(ids, kwargs, query_start, *, tail_only=False, packed=False):
+            if visual_observer is None:
+                return target(ids, **kwargs)
+            with visual_observer.observe(query_start, ids.size(1), tail_only=tail_only, packed=packed):
+                return target(ids, **kwargs)
+
+        def read_visual_signal(query_position: int, *, tree_path: tuple[int, ...] | None = None) -> VisualRoundSignal:
+            phase_start = start_timing()
+            if tree_path is None:
+                signal = visual_observer.commit(query_position)
+            else:
+                signal = visual_observer.commit_tree(tree_path)
+            end_timing("visual_readout", phase_start)
+            return signal
+
         # Prefill the target on the prompt.
         if target_is_vlm:
             prefill_kwargs = target.prepare_inputs_for_generation(
@@ -1660,6 +1779,8 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
             )
             prefill_kwargs["logits_to_keep"] = 1
             prefill_kwargs["output_hidden_states"] = True
+            if tree_positions is not None:
+                prefill_kwargs["position_ids"] = tree_positions
             prefill_input_ids = prefill_kwargs.pop("input_ids")
         else:
             prefill_kwargs = {
@@ -1673,8 +1794,12 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
             prefill_input_ids = input_ids
         phase_start = start_timing()
         target_forward_calls += 1
-        output = target(prefill_input_ids, **prefill_kwargs)
+        output = run_target(prefill_input_ids, prefill_kwargs, 0, tail_only=True)
         end_timing("target_prefill", phase_start)
+        if visual_observer is not None and max_new_tokens > 0:
+            visual_signal = read_visual_signal(num_input_tokens - 1)
+        if tree_positions is not None:
+            require_tree_cache(past_key_values_target)
         output_ids[:, :num_input_tokens] = input_ids
         output_ids[:, num_input_tokens : num_input_tokens + 1] = sample(output.logits, temperature)
         prompt_features = output.hidden_states
@@ -1688,17 +1813,20 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
         if self.spatial_rope_enabled:
             if not target_is_vlm:
                 raise ValueError("Spatial-rope DFlash requires a target that exposes 3D position construction.")
-            prompt_multimodal_position_ids = adapter.call_position_builder(
-                target,
-                input_ids=input_ids,
-                image_grid_thw=target_kwargs.get("image_grid_thw"),
-                video_grid_thw=target_kwargs.get("video_grid_thw"),
-                inputs_embeds=None,
-                attention_mask=target_kwargs.get("attention_mask"),
-                past_key_values=None,
-                second_per_grid_ts=target_kwargs.get("second_per_grid_ts"),
-                mm_token_type_ids=target_kwargs.get("mm_token_type_ids"),
-            )
+            if tree_positions is not None:
+                prompt_multimodal_position_ids = tree_positions[1:]
+            else:
+                prompt_multimodal_position_ids = adapter.call_position_builder(
+                    target,
+                    input_ids=input_ids,
+                    image_grid_thw=target_kwargs.get("image_grid_thw"),
+                    video_grid_thw=target_kwargs.get("video_grid_thw"),
+                    inputs_embeds=None,
+                    attention_mask=target_kwargs.get("attention_mask"),
+                    past_key_values=None,
+                    second_per_grid_ts=target_kwargs.get("second_per_grid_ts"),
+                    mm_token_type_ids=target_kwargs.get("mm_token_type_ids"),
+                )
             if prompt_multimodal_position_ids is None:
                 raise ValueError(
                     "The target could not construct multimodal positions; image/video grid and token-type inputs "
@@ -1735,6 +1863,24 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
             visual_context = self.build_visual_context(target_hidden, image_mask)
 
         start = num_input_tokens
+
+        def _incremental_vlm_positions(token_ids, attention_mask, position_start):
+            if tree_positions is not None:
+                offsets = position_ids[:, position_start : position_start + token_ids.shape[1]] - num_input_tokens + 1
+                return tree_positions[..., -1:] + offsets
+            multimodal_positions = adapter.call_position_builder(
+                target,
+                input_ids=token_ids,
+                image_grid_thw=None,
+                video_grid_thw=None,
+                inputs_embeds=target_embeddings(token_ids),
+                attention_mask=attention_mask,
+                past_key_values=past_key_values_target,
+                mm_token_type_ids=None,
+            )
+            if multimodal_positions is None:
+                return None
+            return _prepend_text_position_ids(multimodal_positions, attention_mask)[:, :, -token_ids.shape[1] :]
 
         def _sequential_round(
             round_start: int,
@@ -1784,21 +1930,9 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
                     )
                     verify_input_ids = verify_kwargs.pop("input_ids")
                     verify_kwargs["attention_mask"] = full_attention_mask
-                    multimodal_position_ids = adapter.call_position_builder(
-                        target,
-                        input_ids=token_ids,
-                        image_grid_thw=None,
-                        video_grid_thw=None,
-                        inputs_embeds=target_embeddings(token_ids),
-                        attention_mask=full_attention_mask,
-                        past_key_values=past_key_values_target,
-                        mm_token_type_ids=None,
-                    )
-                    if multimodal_position_ids is not None:
-                        verify_kwargs["position_ids"] = _prepend_text_position_ids(
-                            multimodal_position_ids,
-                            full_attention_mask,
-                        )[:, :, -1:]
+                    suffix_positions = _incremental_vlm_positions(token_ids, full_attention_mask, round_start + block_index)
+                    if suffix_positions is not None:
+                        verify_kwargs["position_ids"] = suffix_positions
                     else:
                         verify_kwargs.pop("position_ids", None)
                     if "cache_position" in target_forward_params:
@@ -1819,7 +1953,7 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
                 phase_start = start_timing()
                 target_forward_calls += 1
                 with target_verify_backend():
-                    step_output = target(verify_input_ids, **verify_kwargs)
+                    step_output = run_target(verify_input_ids, verify_kwargs, round_start + block_index)
                 end_timing("target_verify", phase_start)
                 step_posterior = sample(step_output.logits[:, -1:], temperature)
                 record_decision(
@@ -1884,24 +2018,9 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
                 # MRoPE positions. Omitting it makes the cache path fall back
                 # to plain arange positions and diverge from generate().
                 verify_kwargs["attention_mask"] = full_attention_mask
-                # ``compute_3d_position_ids`` returns the three MRoPE axes for
-                # the full mask. The fourth text-position axis is required by
-                # the current Transformers causal-mask path.
-                multimodal_position_ids = adapter.call_position_builder(
-                    target,
-                    input_ids=round_block_ids,
-                    image_grid_thw=None,
-                    video_grid_thw=None,
-                    inputs_embeds=target_embeddings(round_block_ids),
-                    attention_mask=full_attention_mask,
-                    past_key_values=past_key_values_target,
-                    mm_token_type_ids=None,
-                )
-                if multimodal_position_ids is not None:
-                    verify_kwargs["position_ids"] = _prepend_text_position_ids(
-                        multimodal_position_ids,
-                        full_attention_mask,
-                    )[:, :, -round_block_ids.shape[1] :]
+                suffix_positions = _incremental_vlm_positions(round_block_ids, full_attention_mask, round_start)
+                if suffix_positions is not None:
+                    verify_kwargs["position_ids"] = suffix_positions
                 else:
                     verify_kwargs.pop("position_ids", None)
                 if "cache_position" in target_forward_params:
@@ -1923,7 +2042,7 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
             phase_start = start_timing()
             target_forward_calls += 1
             with target_verify_backend():
-                output = target(verify_input_ids, **verify_kwargs)
+                output = run_target(verify_input_ids, verify_kwargs, round_start)
             end_timing("target_verify", phase_start)
             posterior = sample(output.logits, temperature)
             record_decision(
@@ -1941,8 +2060,81 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
                 min_decision_margin = _min_decision_margin(output.logits, used)
             return posterior, acceptance_length, verified_target_hidden, min_decision_margin
 
+        def _tree_forward(token_ids, attention_mask, coords, prep_start, *, query_start, packed=False):
+            nonlocal target_forward_calls
+            kwargs = {
+                "attention_mask": attention_mask,
+                "position_ids": coords,
+                "past_key_values": past_key_values_target,
+                "use_cache": True,
+                "output_hidden_states": True,
+            }
+            end_timing("verify_prep", prep_start)
+            started = start_timing()
+            target_forward_calls += 1
+            with target_verify_backend():
+                result = run_target(token_ids, kwargs, query_start, packed=packed)
+            end_timing("target_verify", started)
+            return result
+
+        def _sequential_tree_round(round_start: int, tree: ProposalTree, root_position: torch.Tensor):
+            tokens = tree.token_ids[0].tolist()
+            children = tree.children_by_token(tokens)
+            posterior, features = [], []
+            path = [0]
+            while True:
+                prep_start = start_timing()
+                node = path[-1]
+                depth = len(path) - 1
+                query_start = round_start + depth
+                step = _tree_forward(
+                    tree.token_ids[:, node : node + 1], input_ids.new_ones((1, query_start + 1)),
+                    root_position + depth, prep_start, query_start=query_start,
+                )
+                predicted = step.logits.argmax(dim=-1)
+                posterior.append(predicted)
+                features.append(extract_context_feature(step.hidden_states, self.target_layer_ids))
+                record_decision(step.logits[0, 0], [round_start + depth + 1], "tree_sequential",
+                                past_key_values_target.get_seq_length())
+                child = children[node].get(int(predicted[0, 0]))
+                if child is None or tokens[node] in tree_stop_tokens:
+                    return tuple(path), torch.cat(posterior, dim=1), torch.cat(features, dim=1), False
+                path.append(child)
+
+        def _tree_round(round_start: int, tree: ProposalTree):
+            nonlocal strict_parallel_rounds, strict_fallback_rounds, strict_min_decision_margin
+            root_position = tree_positions[..., -1:] + (round_start - num_input_tokens + 1)
+            if sequential_target_verification:
+                return _sequential_tree_round(round_start, tree, root_position)
+            prep_start = start_timing()
+            packed = packed_tree_inputs(tree, root_position=root_position, prefix_length=round_start, dtype=target.dtype)
+            step = _tree_forward(
+                packed["input_ids"], packed["attention_mask"], packed["position_ids"], prep_start,
+                query_start=round_start, packed=True,
+            )
+            predicted = step.logits.argmax(dim=-1)
+            path = tree.match(predicted, tree_stop_tokens)
+            rows = tree.token_ids.new_tensor(path)
+            if strict_parallel_margin is not None or capture_decision_trace:
+                logits = step.logits.index_select(1, rows)
+                record_decision(logits[0], list(range(round_start + 1, round_start + len(path) + 1)), "tree_packed",
+                                past_key_values_target.get_seq_length())
+                if strict_parallel_margin is not None:
+                    strict_parallel_rounds += 1
+                    margin = _min_decision_margin(logits, len(path))
+                    strict_min_decision_margin = min(strict_min_decision_margin, margin)
+                    if margin < float(strict_parallel_margin):
+                        strict_fallback_rounds += 1
+                        past_key_values_target.crop(round_start)
+                        with verify_sdpa_backend_parity():
+                            return _sequential_tree_round(round_start, tree, root_position)
+            features = extract_context_feature(step.hidden_states, self.target_layer_ids).index_select(1, rows)
+            return path, predicted.index_select(1, rows), features, True
+
         draft_round_kwargs = {}
-        while start < max_length:
+        loop_end = max_length - int(use_tree_verifier)
+        tree_stopped = bool(tree_stop_tokens and int(output_ids[0, start]) in tree_stop_tokens)
+        while start < loop_end and not tree_stopped:
             prep_start = start_timing()
             block_output_ids = output_ids[:, start : start + round_width].clone()
             block_position_ids = position_ids[:, start : start + block_size]
@@ -1956,7 +2148,8 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
                 pages = _native_pages(
                     self, target, past_key_values_target, borrowed_visual_layers, seq=start, device=input_ids.device
                 )
-                draft_round_kwargs["borrowed_visual_kv"] = _BorrowedVisualRound(pages, visual_slots, False)
+                slots = visual_signal.slots if use_live_visual_route else visual_slots
+                draft_round_kwargs["borrowed_visual_kv"] = _BorrowedVisualRound(pages, slots, False)
                 if start == num_input_tokens:
                     columns = torch.cat((prompt_text_rows, block_position_ids[0]))
                     draft_position_ids = position_ids.index_select(-1, columns)
@@ -1994,15 +2187,74 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
                 **draft_round_kwargs,
             )
             margins = None
-            if measure_margins:
+            tree = None
+            mode_selection = None
+            if use_tree_verifier:
+                offered = min(block_size - 1, max_length - start - 1)
+                tree_config = proposal_tree
+                width = min(offered, tree_config.max_nodes - 1) if tree_config is not None else offered
+                suffix_hidden = draft_hidden[0, -block_size:, :][1 : width + 1]
+                logits = target.lm_head(suffix_hidden)
+                mass = None
+                if verification_mode_policy is not None or capture_verification_margins:
+                    top = logits.topk(2, dim=-1).values
+                    margin_values = top[:, 0].float() - top[:, 1].float()
+                    if verification_mode_policy is not None and visual_signal is not None:
+                        features = torch.cat((margin_values, visual_signal.visual_mass.reshape(1))).tolist()
+                        margins = tuple(features[:-1])
+                        mass = features[-1]
+                    else:
+                        margins = tuple(margin_values.tolist())
+                if verification_mode_policy is not None:
+                    request = VerificationRequest(mass, margins[0] if margins else None, 0, offered)
+                    mode_selection = verification_mode_policy(request, start, mode_hardware)
+                    if not isinstance(mode_selection, VerificationModeSelection):
+                        raise TypeError("verification_mode_policy must return a VerificationModeSelection.")
+                    linear = mode_selection.linear
+                    profile = linear.profile
+                    if (profile.hardware, profile.batch_size) != (mode_hardware, 1):
+                        raise ValueError("The verifier selection must match this device and single-request batch.")
+                    width, = linear.allocation.widths
+                    if not 0 <= width <= offered:
+                        raise ValueError(f"Selected linear width must fit within [0, {offered}].")
+                    tree_profile = mode_selection.tree
+                    if tree_profile is not None:
+                        setting = (tree_profile.hardware, tree_profile.batch_size, tree_profile.context_bucket)
+                        compatible = (
+                            setting == (mode_hardware, 1, profile.context_bucket) and tree_profile.depth <= offered
+                            and tree_profile.tree.branch_factor <= logits.shape[-1]
+                        )
+                        if compatible:
+                            width = tree_profile.depth
+                            tree_config = tree_profile.tree
+                        else:
+                            mode_selection = VerificationModeSelection.from_linear(linear)
+                if tree_config is None:
+                    block_output_ids = block_output_ids[:, :width + 1]
+                    block_output_ids[:, 1:] = logits[:width].argmax(dim=-1)
+                else:
+                    tree = build_proposal_tree(
+                        block_output_ids[0, 0], logits[:width], tree_config,
+                        draft_hidden=suffix_hidden[:width], selector=getattr(self, "candidate_selector", None),
+                    )
+            elif measure_margins:
                 logits = target.lm_head(draft_hidden[:, -block_size + 1:])
                 top = logits.topk(2, dim=-1)
                 # Use Tensor.argmax to preserve the original tie-breaking rule.
                 block_output_ids[:, 1:] = logits.argmax(dim=-1)
-                margins = tuple((top.values[0, :, 0].float() - top.values[0, :, 1].float()).tolist())
-                if verification_policy is not None:
-                    offered = min(round_width - 1, max_length - start - 1)
-                    width = verification_policy(margins, offered)
+                margin_values = top.values[0, :, 0].float() - top.values[0, :, 1].float()
+                offered = min(round_width - 1, max_length - start - 1)
+                if visual_verification_policy is not None:
+                    # The opt-in host scheduler already reads margins. Send the
+                    # mass in the same transfer instead of adding a scalar sync.
+                    features = torch.cat((margin_values, visual_signal.visual_mass.reshape(1))).tolist()
+                    margins = tuple(features[:-1])
+                    width = visual_verification_policy(margins, offered, features[-1])
+                else:
+                    margins = tuple(margin_values.tolist())
+                    if verification_policy is not None:
+                        width = verification_policy(margins, offered)
+                if choose_width:
                     if type(width) is not int or not 0 <= width <= offered:
                         raise ValueError(f"Verification policy must return a draft width in [0, {offered}].")
                     block_output_ids = block_output_ids[:, :width + 1]
@@ -2020,7 +2272,15 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
             end_timing("draft", phase_start)
             past_key_values_draft.crop(draft_cache_length)
 
-            if sequential_target_verification:
+            candidate_width = block_output_ids.shape[1]
+            packed_tree = False
+            before_verify = target_forward_calls
+            if tree is not None:
+                path, posterior, verified_target_hidden, packed_tree = _tree_round(start, tree)
+                acceptance_length = len(path) - 1
+                block_output_ids = tree.token_ids.index_select(1, tree.token_ids.new_tensor(path))
+                candidate_width = tree.depth + 1
+            elif sequential_target_verification:
                 posterior, acceptance_length, verified_target_hidden = _sequential_round(start, block_output_ids)
             else:
                 posterior, acceptance_length, verified_target_hidden, min_decision_margin = _parallel_round(
@@ -2055,12 +2315,18 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
                 stop_offsets = torch.isin(committed_ids[0], stop_ids).nonzero(as_tuple=True)[0]
                 if stop_offsets.numel():
                     count_max_length = min(max_length, start + int(stop_offsets[0]) + 1)
+                    tree_stopped = use_tree_verifier
             round_draft_tokens, round_accepted_tokens = _bounded_acceptance_counts(
                 start=start,
                 max_length=count_max_length,
-                block_size=block_output_ids.shape[1],
+                block_size=candidate_width,
                 acceptance_length=int(acceptance_length),
             )
+            prior_visual_signal = visual_signal
+            next_start = start + acceptance_length + 1
+            if visual_observer is not None and packed_tree and next_start < loop_end and not tree_stopped:
+                # Packed query and key indices are valid until cache compaction.
+                visual_signal = read_visual_signal(next_start - 1, tree_path=path)
             commit_start = start_timing()
             draft_tokens += round_draft_tokens
             accepted_tokens += round_accepted_tokens
@@ -2072,20 +2338,52 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
             }
             if capture_verification_margins and margins is not None:
                 event["draft_margins"] = list(margins[:round_draft_tokens])
+            if tree is not None:
+                event["tree_nodes"] = len(tree.parents)
+                event["tree_depth"] = tree.depth
+                event["tree_accepted_non_spine"] = sum(node > tree.depth for node in path[1 : round_accepted_tokens + 1])
+            if mode_selection is not None:
+                selected_profile = mode_selection.tree or mode_selection.linear.profile
+                event["verification_mode"] = mode_selection.mode
+                event["verification_measurement_id"] = selected_profile.measurement_id
+                event["verification_calibration_id"] = (
+                    mode_selection.tree.calibration.calibration_id if mode_selection.tree else mode_selection.linear.calibration_id
+                )
+                event["verification_context_bucket"] = selected_profile.context_bucket
+                event["verification_expected_progress"] = mode_selection.expected_progress
+                event["verification_profiled_time_s"] = mode_selection.profiled_time_s
+            if capture_verifier_round_timing:
+                event["verification_prefix_length"] = start
+                event["verification_offered_depth"] = candidate_width - 1
+                event["verification_target_forwards"] = target_forward_calls - before_verify
+            if return_stats and prior_visual_signal is not None:
+                visual_history.append(prior_visual_signal)
             acceptance_events.append(event)
             output_ids[:, start : start + acceptance_length + 1] = block_output_ids[:, : acceptance_length + 1]
             output_ids[:, start + acceptance_length + 1] = posterior[:, acceptance_length]
-            start += acceptance_length + 1
-            past_key_values_target.crop(start)
+            if packed_tree:
+                compact_tree_cache(past_key_values_target, prefix_length=start, path=path)
+            else:
+                past_key_values_target.crop(next_start)
+            start = next_start
             target_hidden = verified_target_hidden[:, : acceptance_length + 1, :]
             end_timing("commit", commit_start)
-            if stop_token_ids is not None and any(
+            if not use_tree_verifier and stop_token_ids is not None and any(
                 stop_id in output_ids[:, num_input_tokens:] for stop_id in stop_token_ids
             ):
                 break
+            if visual_observer is not None and not packed_tree and start < loop_end and not tree_stopped:
+                # The cache now contains only the accepted branch. The latest
+                # captured query at start - 1 predicts the next draft anchor.
+                visual_signal = read_visual_signal(start - 1)
 
+        if visual_observer is not None:
+            visual_observer.discard()
         output_ids = output_ids[:, :max_length]
-        output_ids = output_ids[:, output_ids[0] != self.mask_token_id]
+        if not use_tree_verifier:
+            output_ids = output_ids[:, output_ids[0] != self.mask_token_id]
+        else:
+            output_ids = output_ids[:, :start + 1]
         if stop_token_ids is not None:
             stop_ids = torch.tensor(stop_token_ids, device=output_ids.device)
             stop_indices = torch.isin(output_ids[0][num_input_tokens:], stop_ids).nonzero(as_tuple=True)[0]
@@ -2093,10 +2391,22 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
                 output_ids = output_ids[:, : num_input_tokens + stop_indices[0] + 1]
         if not return_stats:
             return output_ids
-        timing_seconds = {
-            f"{phase}_seconds": sum(run.elapsed_seconds() for run in runs)
-            for phase, runs in timing_runs.items()
-        }
+        if visual_history:
+            masses = torch.stack([signal.visual_mass for signal in visual_history]).tolist()
+            routes = torch.cat([signal.slots for signal in visual_history]).tolist()
+            for event, signal, mass, slots in zip(acceptance_events, visual_history, masses, routes, strict=True):
+                event["visual_query_position"] = signal.query_position
+                event["prior_visual_mass"] = mass
+                event["visual_slots"] = slots
+        timing_seconds = {}
+        for phase, runs in timing_runs.items():
+            durations = (run.elapsed_seconds() for run in runs)
+            if phase == "target_verify" and capture_verifier_round_timing:
+                for event in acceptance_events:
+                    event["verification_target_seconds"] = sum(next(durations) for _ in range(event["verification_target_forwards"]))
+                timing_seconds[f"{phase}_seconds"] = sum(event["verification_target_seconds"] for event in acceptance_events)
+            else:
+                timing_seconds[f"{phase}_seconds"] = sum(durations)
         return output_ids, {
             "draft_tokens": float(draft_tokens),
             "accepted_tokens": float(accepted_tokens),

@@ -42,6 +42,12 @@ dev = [
 [project.scripts]
 vlm-dflash = "vlm_dflash.cli:main"
 
+[project.entry-points."vllm.general_plugins"]
+vela_visual_kv = "vlm_dflash.serving.vllm_visual_worker:register"
+
+[project.entry-points."sglang.srt.plugins"]
+velaserve = "vlm_dflash.serving.sglang_worker:register_sglang_worker"
+
 [tool.setuptools.packages.find]
 include = ["vlm_dflash*"]
 

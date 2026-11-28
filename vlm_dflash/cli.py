@@ -886,7 +886,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     train.set_defaults(func=cmd_train)
 
-    opd = sub.add_parser("train-opd", help="Continue multimodal DFlash using shared-trunk branch distillation")
+    opd = sub.add_parser("train-opd", help="Continue multimodal DFlash or DFlare using shared-trunk branch distillation")
     opd.add_argument("--config", required=True)
     opd.add_argument(
         "--dataset-run", required=True, type=Path, help="Prepared VelaDraft run with regen/target_data.jsonl"

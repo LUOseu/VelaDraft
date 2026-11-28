@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
+
 import torch
 from torch import distributed as dist
 from torch.distributed.nn import functional as dist_nn
@@ -9,23 +11,57 @@ from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
 
-def _attention_state(query, key, value, visible, scale):
-    """Normalized output and logsumexp with zero output for empty rows."""
+def _attention_scores(query, key, visible, scale):
     world, heads, rows, dim = query.shape
     kv_heads, tokens, _ = key.shape
     if not tokens:
-        # Keep an autograd connection even for a rank without any visual keys.
-        zeros = query * 0 + (key.sum() + value.sum()) * 0
-        return zeros, query.new_full((world, heads, rows), -torch.inf)
+        return None
     grouped = query.reshape(world, kv_heads, heads // kv_heads, rows, dim)
     score = torch.einsum("whgqd,hkd->whgqk", grouped, key) * scale
     valid = visible.any(-1)[:, None, None]
     score = score.masked_fill(~visible[:, None, None], -torch.inf)
     score = score.masked_fill(~valid[..., None], 0)
+    return score, valid
+
+
+def _attention_from_scores(query, key, value, scores):
+    world, heads, rows, dim = query.shape
+    if scores is None:
+        # Keep all three autograd edges even when a segment owns no keys.
+        zeros = query * 0 + (key.sum() + value.sum()) * 0
+        return zeros, query.new_full((world, heads, rows), -torch.inf)
+    score, valid = scores
     lse = score.logsumexp(-1).masked_fill(~valid, -torch.inf).reshape(world, heads, rows)
     by_value = torch.einsum("whgqk,hkd->whgqd", score.softmax(-1), value)
     output = by_value.masked_fill(~valid[..., None], 0).reshape(world, heads, rows, dim)
     return output, lse
+
+
+def _attention_state(query, key, value, visible, scale):
+    """Normalized output and logsumexp with zero output for empty rows."""
+    return _attention_from_scores(query, key, value, _attention_scores(query, key, visible, scale))
+
+
+class _GatheredQueries(torch.autograd.Function):
+    """Attach the completed c10d query gather to its local differentiable input."""
+
+    @staticmethod
+    def forward(ctx, padded, gathered, group, rank):
+        ctx.group, ctx.rank = group, rank
+        return gathered
+
+    @staticmethod
+    def backward(ctx, gradients):
+        chunks = list(gradients.unbind())
+        local = chunks[ctx.rank]
+        if dist.get_backend(ctx.group) == "nccl":
+            grad = dist_nn.reduce_scatter(torch.empty_like(local), chunks, group=ctx.group)
+        else:
+            # This is the same all-to-all SUM used by the differentiable
+            # all_gather on backends without native reduce-scatter.
+            received = dist_nn.all_to_all([torch.empty_like(chunk) for chunk in chunks], chunks, group=ctx.group)
+            grad = torch.stack(received).sum(0)
+        return grad, None, None, None
 
 
 def _combine(out_a, lse_a, out_b, lse_b):
@@ -61,7 +97,10 @@ def visual_sharded_attention(
     local_visibility [Q,L] binds the original text prefix and block-local noise.
 
     The reference exchanges queries and softmax statistics, and the backward
-    exchanges their gradients. Text, noise, and visual K/V are never gathered.
+    exchanges their gradients. Local text/noise scoring runs while the queries
+    and cutoffs are in flight. Its normalization and weighted value sum run
+    while the visual score maxima are reduced. Text, noise, and visual K/V
+    remain local to their owners.
     Every rank must participate in synchronized forward and backward calls.
     """
     if query.ndim != 3 or not query.size(0) or not query.size(2) or chunk_rows < 1:
@@ -115,6 +154,9 @@ def visual_sharded_attention(
         raise ValueError("At least one rank must own at least one query.")
     precision = torch.float64 if query.dtype == torch.float64 else torch.float32
     query = query.to(precision)
+    scale = query.size(-1) ** -0.5
+    private_query = query.unsqueeze(0)
+    private_visibility = local_visibility.unsqueeze(0)
     if world > 1:
         padded = F.pad(query, (0, 0, 0, width - rows))
         # Gradient requests that name only K/V can otherwise prune the
@@ -126,14 +168,23 @@ def visual_sharded_attention(
                     padded = padded + values[0, :1, 0].sum().to(precision) * 0
             if not padded.requires_grad:
                 padded = padded.detach().requires_grad_(True)
-        all_queries = torch.stack(dist_nn.all_gather(padded, group))
-        cutoff = F.pad(cutoffs, (0, width - rows), value=-1)
-        gathered_cutoffs = [torch.empty_like(cutoff) for _ in range(world)]
-        dist.all_gather(gathered_cutoffs, cutoff, group=group)
-        all_cutoffs = torch.stack(gathered_cutoffs)
+        padded = padded.contiguous()
+        cutoff = F.pad(cutoffs, (0, width - rows), value=-1).contiguous()
+        all_queries = padded.new_empty((world, *padded.shape))
+        all_cutoffs = cutoff.new_empty((world, width))
+        # The packed collective inputs stay live, and neither output is read
+        # before both Work handles have completed on the caller's stream.
+        with ExitStack() as exchanges:
+            query_work = dist.all_gather(list(all_queries.unbind()), padded.detach(), group=group, async_op=True)
+            exchanges.callback(query_work.wait)
+            cutoff_work = dist.all_gather(list(all_cutoffs.unbind()), cutoff, group=group, async_op=True)
+            exchanges.callback(cutoff_work.wait)
+            private_key = local_key.to(precision)
+            private_scores = _attention_scores(private_query, private_key, private_visibility, scale)
+        if needs_backward:
+            all_queries = _GatheredQueries.apply(padded, all_queries, group, rank)
     else:
-        all_queries, all_cutoffs = query.unsqueeze(0), cutoffs.unsqueeze(0)
-    scale = query.size(-1) ** -0.5
+        all_queries, all_cutoffs = private_query, cutoffs.unsqueeze(0)
     visual_out, visual_lse = None, None
     for key, value, pos in zip(
         visual_key.to(precision).split(chunk_rows, dim=1),
@@ -152,15 +203,17 @@ def visual_sharded_attention(
     pending = None
     if world > 1:
         pending = dist.all_reduce(global_peak, op=dist.ReduceOp.MAX, group=group, async_op=True)
-    private_out, private_lse = _attention_state(
-        query.unsqueeze(0),
-        local_key.to(precision),
-        local_value.to(precision),
-        local_visibility.unsqueeze(0),
-        scale,
-    )
-    if pending is not None:
-        pending.wait()
+    try:
+        private_value = local_value.to(precision)
+        if world > 1:
+            private_out, private_lse = _attention_from_scores(private_query, private_key, private_value, private_scores)
+        else:
+            private_out, private_lse = _attention_state(
+                private_query, local_key.to(precision), private_value, private_visibility, scale,
+            )
+    finally:
+        if pending is not None:
+            pending.wait()
     global_peak = global_peak.masked_fill(global_peak == -torch.inf, 0)
     weights = (visual_lse - global_peak).exp()
     state = torch.cat((visual_out * weights[..., None], weights[..., None]), dim=-1)
