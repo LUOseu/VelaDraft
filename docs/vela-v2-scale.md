@@ -86,6 +86,8 @@ Qwen3-VL 投影续训可用 `--teacher-hidden-capture selected` 压低教师预�
 
 重复访问原生视频时，可用 `--teacher-prefill-cache-mib` 将冻结教师的预填充状态保留在有界主机缓存。16K/32K 混合四步的总时间由 28.63 秒降至 22.07 秒，64K 两步由 48.51 秒降至 34.78 秒，各组最终参数逐张量一致。按训练集复用率与节点主机内存选择容量。 [主机缓存对照](../research/vela_v2_teacher_prefill_cache_4090/REPORT.md)
 
+同一 16K/32K 面板缩到 6,200 MiB 预算时，普通 LRU 四步零命中、三次淘汰，耗时 39.07 秒。前瞻写入策略用 2.94 GiB 实际主机缓存获得一次命中，完成四步用 27.05 秒，关闭缓存为 29.11 秒。 [受限缓存写入对照](../research/vela_v2_teacher_prefill_admission_4090/REPORT.md)
+
 ## 路线图验收状态
 
 | 验证组 | 现有证据 | 完整验收所需证据 |

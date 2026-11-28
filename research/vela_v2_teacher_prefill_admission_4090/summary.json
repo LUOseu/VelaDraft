@@ -1,0 +1,155 @@
+{
+  "arms": {
+    "lookahead-small": {
+      "budget_mib": 6200,
+      "cache_actions": [
+        "stored",
+        "protected",
+        "hit",
+        "no_reuse"
+      ],
+      "equal_final_tensors_vs_off": 36,
+      "evictions": 0,
+      "hits": 1,
+      "lookahead": 4,
+      "max_grad_norm_delta_vs_off": 0.0,
+      "max_loss_delta_vs_off": 0.0,
+      "peak_gpu_allocated_gib": 36.05355167388916,
+      "peak_host_tensor_gib": 2.9397176932543516,
+      "per_step_s": [
+        7.047801878303289,
+        9.619635803624988,
+        0.7695610877126455,
+        9.609040850773454
+      ],
+      "total_final_tensors": 36,
+      "update_s": 27.046039620414376
+    },
+    "lru-large": {
+      "budget_mib": 11000,
+      "cache_actions": [
+        "stored",
+        "stored",
+        "hit",
+        "hit"
+      ],
+      "equal_final_tensors_vs_off": 36,
+      "evictions": 0,
+      "hits": 2,
+      "lookahead": 0,
+      "max_grad_norm_delta_vs_off": 0.0,
+      "max_loss_delta_vs_off": 0.0,
+      "peak_gpu_allocated_gib": 36.05355167388916,
+      "peak_host_tensor_gib": 8.849539060145617,
+      "per_step_s": [
+        7.249645764008164,
+        13.091454844921827,
+        0.581547437235713,
+        1.217465689405799
+      ],
+      "total_final_tensors": 36,
+      "update_s": 22.140113735571504
+    },
+    "lru-small": {
+      "budget_mib": 6200,
+      "cache_actions": [
+        "stored",
+        "stored",
+        "stored",
+        "stored"
+      ],
+      "equal_final_tensors_vs_off": 36,
+      "evictions": 3,
+      "hits": 0,
+      "lookahead": 0,
+      "max_grad_norm_delta_vs_off": 0.0,
+      "max_loss_delta_vs_off": 0.0,
+      "peak_gpu_allocated_gib": 36.05355167388916,
+      "peak_host_tensor_gib": 5.909821366891265,
+      "per_step_s": [
+        7.10099989362061,
+        12.870395870879292,
+        6.059882819652557,
+        13.041088029742241
+      ],
+      "total_final_tensors": 36,
+      "update_s": 39.0723666138947
+    },
+    "off": {
+      "budget_mib": 0,
+      "cache_actions": [
+        null,
+        null,
+        null,
+        null
+      ],
+      "equal_final_tensors_vs_off": 36,
+      "evictions": 0,
+      "hits": 0,
+      "lookahead": 0,
+      "max_grad_norm_delta_vs_off": 0.0,
+      "max_loss_delta_vs_off": 0.0,
+      "peak_gpu_allocated_gib": 36.05355167388916,
+      "peak_host_tensor_gib": 0.0,
+      "per_step_s": [
+        5.510320229455829,
+        9.556842343881726,
+        4.418947212398052,
+        9.626657843589783
+      ],
+      "total_final_tensors": 36,
+      "update_s": 29.11276762932539
+    }
+  },
+  "control": {
+    "config_sha256": "be12fe4aef58da89b321e81cf2a9d576d4f28c01575a94b13314f9d8adb18e0e",
+    "dataset_sha256": "933a142f0311dd7f9ae77a6a4450376c8b253a7be720cee8fd98383e8cf1b316",
+    "draft_checkpoint_sha256": "86b40b550dae022d8f8669302022c50aaf36441c6f36c1f0adde6628f5c6135c",
+    "options": {
+      "anchors": 4,
+      "branches": 2,
+      "chunk_rows": 64,
+      "edr_visual_priority": 0.0,
+      "horizon": 7,
+      "objective": "on_policy_tv",
+      "reference_source": "native_video",
+      "steps": 4,
+      "teacher_hidden_capture": "selected",
+      "teacher_mode": "tree",
+      "temperature": 1.0,
+      "video_rope_chunk_rows": 0
+    },
+    "target_identity": {
+      "capture_layer_ids": [
+        1,
+        17,
+        33
+      ],
+      "chat_template_kwargs": {
+        "enable_thinking": false
+      },
+      "draft_layer_ids": [
+        1,
+        17,
+        33
+      ],
+      "image_max_pixels": 1048576,
+      "image_min_pixels": 65536,
+      "mask_token_id": 151669,
+      "model_fingerprint": "3925a38557fb5f5f21e0ee2b003a9bafe0ac452d8aac2e6ee702e2288b31a1ac",
+      "processor_fingerprint": "2c7327c5b8f51cf4ea8f5ec5396f9f4885996c32d59fb6cb6661c090a8a7885b",
+      "spatial_rope_sections": [
+        24,
+        20,
+        20
+      ],
+      "target_model_path": "/root/autodl-tmp/veladraft-v2/assets/Qwen3-VL-8B-Instruct"
+    }
+  },
+  "video_order": [
+    "sav16",
+    "625-32",
+    "sav16",
+    "625-32"
+  ]
+}
