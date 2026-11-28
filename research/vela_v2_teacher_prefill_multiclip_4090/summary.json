@@ -1,0 +1,460 @@
+{
+  "arms": {
+    "lookahead": {
+      "actions": {
+        "hit": 5,
+        "no_reuse": 1,
+        "stored": 6
+      },
+      "budget_mib": 9200,
+      "epoch_seconds": [
+        32.11948334053159,
+        14.054403383284807,
+        11.43219287507236
+      ],
+      "equal_final_tensors_vs_off": 36,
+      "evictions": 3,
+      "hit_rate": 0.4166666666666667,
+      "lookahead": 8,
+      "max_grad_norm_delta_vs_off": 0.0,
+      "max_loss_delta_vs_off": 0.0,
+      "mean_hit_s": 0.790129404515028,
+      "peak_gpu_allocated_gib": 36.05355167388916,
+      "peak_host_tensor_gib": 8.849539060145617,
+      "seconds": 57.606079598888755,
+      "steps": [
+        {
+          "action": "stored",
+          "evictions": 0,
+          "grad_norm": 2.4138240814208984,
+          "id": "163",
+          "loss": 0.838690459728241,
+          "resident_gib": 2.9425716251134872,
+          "s": 7.089033484458923
+        },
+        {
+          "action": "stored",
+          "evictions": 0,
+          "grad_norm": 1.4905645847320557,
+          "id": "355",
+          "loss": 0.9248446822166443,
+          "resident_gib": 5.896055342629552,
+          "s": 5.936205867677927
+        },
+        {
+          "action": "stored",
+          "evictions": 0,
+          "grad_norm": 1.9798557758331299,
+          "id": "sav16",
+          "loss": 0.8852797150611877,
+          "resident_gib": 8.835773035883904,
+          "s": 6.0304626524448395
+        },
+        {
+          "action": "stored",
+          "evictions": 2,
+          "grad_norm": 1.9903037548065186,
+          "id": "625-32",
+          "loss": 0.9030778408050537,
+          "resident_gib": 8.849539060145617,
+          "s": 13.063781335949898
+        },
+        {
+          "action": "hit",
+          "evictions": 0,
+          "grad_norm": 2.381727457046509,
+          "id": "sav16",
+          "loss": 0.7487961649894714,
+          "resident_gib": 8.849539060145617,
+          "s": 0.8981425687670708
+        },
+        {
+          "action": "hit",
+          "evictions": 0,
+          "grad_norm": 2.605292558670044,
+          "id": "625-32",
+          "loss": 0.8775496482849121,
+          "resident_gib": 8.849539060145617,
+          "s": 1.2147998921573162
+        },
+        {
+          "action": "stored",
+          "evictions": 1,
+          "grad_norm": 2.635622978210449,
+          "id": "355",
+          "loss": 0.8830445408821106,
+          "resident_gib": 5.893201410770416,
+          "s": 6.016755321994424
+        },
+        {
+          "action": "stored",
+          "evictions": 0,
+          "grad_norm": 2.0382418632507324,
+          "id": "163",
+          "loss": 0.841114342212677,
+          "resident_gib": 8.835773035883904,
+          "s": 5.924705600365996
+        },
+        {
+          "action": "hit",
+          "evictions": 0,
+          "grad_norm": 1.3722814321517944,
+          "id": "sav16",
+          "loss": 0.9462328553199768,
+          "resident_gib": 8.835773035883904,
+          "s": 0.6212067380547523
+        },
+        {
+          "action": "hit",
+          "evictions": 0,
+          "grad_norm": 0.8867394328117371,
+          "id": "355",
+          "loss": 0.8052934408187866,
+          "resident_gib": 8.835773035883904,
+          "s": 0.5474034566432238
+        },
+        {
+          "action": "no_reuse",
+          "evictions": 0,
+          "grad_norm": 2.0534989833831787,
+          "id": "625-32",
+          "loss": 0.8009723424911499,
+          "resident_gib": 8.835773035883904,
+          "s": 9.594488313421607
+        },
+        {
+          "action": "hit",
+          "evictions": 0,
+          "grad_norm": 3.4041600227355957,
+          "id": "163",
+          "loss": 0.8705080151557922,
+          "resident_gib": 8.835773035883904,
+          "s": 0.6690943669527769
+        }
+      ],
+      "total_final_tensors": 36
+    },
+    "lru": {
+      "actions": {
+        "hit": 3,
+        "stored": 9
+      },
+      "budget_mib": 9200,
+      "epoch_seconds": [
+        31.9751787353307,
+        13.632403684780002,
+        25.826872687786818
+      ],
+      "equal_final_tensors_vs_off": 36,
+      "evictions": 7,
+      "hit_rate": 0.25,
+      "lookahead": 0,
+      "max_grad_norm_delta_vs_off": 0.0,
+      "max_loss_delta_vs_off": 0.0,
+      "mean_hit_s": 0.8869666773825884,
+      "peak_gpu_allocated_gib": 36.05355167388916,
+      "peak_host_tensor_gib": 8.86330508440733,
+      "seconds": 71.43445510789752,
+      "steps": [
+        {
+          "action": "stored",
+          "evictions": 0,
+          "grad_norm": 2.4138240814208984,
+          "id": "163",
+          "loss": 0.838690459728241,
+          "resident_gib": 2.9425716251134872,
+          "s": 6.995536832138896
+        },
+        {
+          "action": "stored",
+          "evictions": 0,
+          "grad_norm": 1.4905645847320557,
+          "id": "355",
+          "loss": 0.9248446822166443,
+          "resident_gib": 5.896055342629552,
+          "s": 5.943079058080912
+        },
+        {
+          "action": "stored",
+          "evictions": 0,
+          "grad_norm": 1.9798557758331299,
+          "id": "sav16",
+          "loss": 0.8852797150611877,
+          "resident_gib": 8.835773035883904,
+          "s": 6.028578519821167
+        },
+        {
+          "action": "stored",
+          "evictions": 2,
+          "grad_norm": 1.9903037548065186,
+          "id": "625-32",
+          "loss": 0.9030778408050537,
+          "resident_gib": 8.849539060145617,
+          "s": 13.007984325289726
+        },
+        {
+          "action": "hit",
+          "evictions": 0,
+          "grad_norm": 2.381727457046509,
+          "id": "sav16",
+          "loss": 0.7487961649894714,
+          "resident_gib": 8.849539060145617,
+          "s": 0.6707785725593567
+        },
+        {
+          "action": "hit",
+          "evictions": 0,
+          "grad_norm": 2.605292558670044,
+          "id": "625-32",
+          "loss": 0.8775496482849121,
+          "resident_gib": 8.849539060145617,
+          "s": 1.0347489323467016
+        },
+        {
+          "action": "stored",
+          "evictions": 1,
+          "grad_norm": 2.635622978210449,
+          "id": "355",
+          "loss": 0.8830445408821106,
+          "resident_gib": 8.86330508440733,
+          "s": 5.997939396649599
+        },
+        {
+          "action": "stored",
+          "evictions": 1,
+          "grad_norm": 2.0382418632507324,
+          "id": "163",
+          "loss": 0.841114342212677,
+          "resident_gib": 5.896055342629552,
+          "s": 5.928936783224344
+        },
+        {
+          "action": "stored",
+          "evictions": 0,
+          "grad_norm": 1.3722814321517944,
+          "id": "sav16",
+          "loss": 0.9462328553199768,
+          "resident_gib": 8.835773035883904,
+          "s": 5.982204684987664
+        },
+        {
+          "action": "hit",
+          "evictions": 0,
+          "grad_norm": 0.8867394328117371,
+          "id": "355",
+          "loss": 0.8052934408187866,
+          "resident_gib": 8.835773035883904,
+          "s": 0.9553725272417068
+        },
+        {
+          "action": "stored",
+          "evictions": 2,
+          "grad_norm": 2.0534989833831787,
+          "id": "625-32",
+          "loss": 0.8009723424911499,
+          "resident_gib": 8.86330508440733,
+          "s": 12.962805168703198
+        },
+        {
+          "action": "stored",
+          "evictions": 1,
+          "grad_norm": 3.4041600227355957,
+          "id": "163",
+          "loss": 0.8705080151557922,
+          "resident_gib": 8.852392992004752,
+          "s": 5.926490306854248
+        }
+      ],
+      "total_final_tensors": 36
+    },
+    "off": {
+      "actions": {},
+      "budget_mib": 0,
+      "epoch_seconds": [
+        23.656457552686334,
+        22.711848890408874,
+        22.771996188908815
+      ],
+      "equal_final_tensors_vs_off": 36,
+      "evictions": 0,
+      "hit_rate": 0.0,
+      "lookahead": 0,
+      "max_grad_norm_delta_vs_off": 0.0,
+      "max_loss_delta_vs_off": 0.0,
+      "mean_hit_s": null,
+      "peak_gpu_allocated_gib": 36.05355167388916,
+      "peak_host_tensor_gib": 0.0,
+      "seconds": 69.14030263200402,
+      "steps": [
+        {
+          "action": null,
+          "evictions": 0,
+          "grad_norm": 2.4138240814208984,
+          "id": "163",
+          "loss": 0.838690459728241,
+          "resident_gib": 0.0,
+          "s": 5.330465933308005
+        },
+        {
+          "action": null,
+          "evictions": 0,
+          "grad_norm": 1.4905645847320557,
+          "id": "355",
+          "loss": 0.9248446822166443,
+          "resident_gib": 0.0,
+          "s": 4.284984244033694
+        },
+        {
+          "action": null,
+          "evictions": 0,
+          "grad_norm": 1.9798557758331299,
+          "id": "sav16",
+          "loss": 0.8852797150611877,
+          "resident_gib": 0.0,
+          "s": 4.3732364773750305
+        },
+        {
+          "action": null,
+          "evictions": 0,
+          "grad_norm": 1.9903037548065186,
+          "id": "625-32",
+          "loss": 0.9030778408050537,
+          "resident_gib": 0.0,
+          "s": 9.667770897969604
+        },
+        {
+          "action": null,
+          "evictions": 0,
+          "grad_norm": 2.381727457046509,
+          "id": "sav16",
+          "loss": 0.7487961649894714,
+          "resident_gib": 0.0,
+          "s": 4.388672364875674
+        },
+        {
+          "action": null,
+          "evictions": 0,
+          "grad_norm": 2.605292558670044,
+          "id": "625-32",
+          "loss": 0.8775496482849121,
+          "resident_gib": 0.0,
+          "s": 9.689438842236996
+        },
+        {
+          "action": null,
+          "evictions": 0,
+          "grad_norm": 2.635622978210449,
+          "id": "355",
+          "loss": 0.8830445408821106,
+          "resident_gib": 0.0,
+          "s": 4.331071073189378
+        },
+        {
+          "action": null,
+          "evictions": 0,
+          "grad_norm": 2.0382418632507324,
+          "id": "163",
+          "loss": 0.841114342212677,
+          "resident_gib": 0.0,
+          "s": 4.302666610106826
+        },
+        {
+          "action": null,
+          "evictions": 0,
+          "grad_norm": 1.3722814321517944,
+          "id": "sav16",
+          "loss": 0.9462328553199768,
+          "resident_gib": 0.0,
+          "s": 4.431023182347417
+        },
+        {
+          "action": null,
+          "evictions": 0,
+          "grad_norm": 0.8867394328117371,
+          "id": "355",
+          "loss": 0.8052934408187866,
+          "resident_gib": 0.0,
+          "s": 4.3203359842300415
+        },
+        {
+          "action": null,
+          "evictions": 0,
+          "grad_norm": 2.0534989833831787,
+          "id": "625-32",
+          "loss": 0.8009723424911499,
+          "resident_gib": 0.0,
+          "s": 9.68016318231821
+        },
+        {
+          "action": null,
+          "evictions": 0,
+          "grad_norm": 3.4041600227355957,
+          "id": "163",
+          "loss": 0.8705080151557922,
+          "resident_gib": 0.0,
+          "s": 4.340473840013146
+        }
+      ],
+      "total_final_tensors": 36
+    }
+  },
+  "control": {
+    "config_sha256": "be12fe4aef58da89b321e81cf2a9d576d4f28c01575a94b13314f9d8adb18e0e",
+    "dataset_sha256": "a5ccb3dc410b3b68eb5efb7cbaa46d8e9e459d20e52aa714a3ad1fb5f17179f0",
+    "draft_checkpoint_sha256": "86b40b550dae022d8f8669302022c50aaf36441c6f36c1f0adde6628f5c6135c",
+    "options": {
+      "anchors": 4,
+      "branches": 2,
+      "chunk_rows": 64,
+      "edr_visual_priority": 0.0,
+      "horizon": 7,
+      "objective": "on_policy_tv",
+      "reference_source": "native_video",
+      "steps": 12,
+      "teacher_hidden_capture": "selected",
+      "teacher_mode": "tree",
+      "temperature": 1.0,
+      "video_rope_chunk_rows": 0
+    },
+    "target_identity": {
+      "capture_layer_ids": [
+        1,
+        17,
+        33
+      ],
+      "chat_template_kwargs": {
+        "enable_thinking": false
+      },
+      "draft_layer_ids": [
+        1,
+        17,
+        33
+      ],
+      "image_max_pixels": 1048576,
+      "image_min_pixels": 65536,
+      "mask_token_id": 151669,
+      "model_fingerprint": "3925a38557fb5f5f21e0ee2b003a9bafe0ac452d8aac2e6ee702e2288b31a1ac",
+      "processor_fingerprint": "2c7327c5b8f51cf4ea8f5ec5396f9f4885996c32d59fb6cb6661c090a8a7885b",
+      "spatial_rope_sections": [
+        24,
+        20,
+        20
+      ],
+      "target_model_path": "/root/autodl-tmp/veladraft-v2/assets/Qwen3-VL-8B-Instruct"
+    }
+  },
+  "sample_order": [
+    "163",
+    "355",
+    "sav16",
+    "625-32",
+    "sav16",
+    "625-32",
+    "355",
+    "163",
+    "sav16",
+    "355",
+    "625-32",
+    "163"
+  ]
+}
