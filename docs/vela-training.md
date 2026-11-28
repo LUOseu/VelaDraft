@@ -17,6 +17,8 @@ drafter:
 
 `vela_attn` partitions each query's visible keys into visual rows strictly before its anchor, text rows strictly before its anchor, and its own block. The kernel combines local normalizers with online softmax and handles grouped query attention. The explicit `kv_owner` backward assigns each physical context K/V tile to one writer. The default `atomic` backward also supports sparse visual routes. A torch reference is available on CPU. The original native FlexAttention remains available with `attention_backend: flex_attention`.
 
+`drafter.vela_contiguous_context: true` enables direct K/V addresses for exact VelaAttn tiles that span at most two physical runs. It keeps indexed addressing for more fragmented tiles and is available in the ordinary trainer and `train-opd`. The option defaults to false. Compare `tri_grouped` and `tri_grouped_contiguous` in the microbenchmark, including the mask preparation time. [4090 sweep](../research/vela_v2_scale_4090/REPORT.md#长视觉前缀与连续地址)
+
 For size-matched batch comparisons, `train.regroup.mode: anchor` orders examples by their actual anchor count. `lpt` assigns the longest estimated example to the least-loaded physical group with free capacity. Both use `train.regroup.sub_batch` and reuse the logical anchor table. Training logs count `backbone_rows`, `effective_positions` and head rows after backward across physical groups.
 
 ## Single-pass measurements and experimental routing

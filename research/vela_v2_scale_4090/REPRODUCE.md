@@ -62,6 +62,8 @@ python scripts/benchmark_tri_attention.py --context 16640 --visual-fraction 0.98
 
 The routed diagnostic adds `--routed-k 256` and uses `--arms tri tri_grouped`. The paired ordinary trainer repeats the mmap+fused+CE512 arm with `drafter.attention_backend=vela_attn` and `drafter.vela_backward=kv_owner`, and varies `drafter.vela_grouped_forward`.
 
+The direct-addressing sweep uses the same synthetic geometry and varies visual positions over `512 1024 4096 8192 16384`. For each visual length L, set `--context` to `L + 256` and `--visual-fraction` to `L / (L + 256)`. Use `--warmup 4 --repeats 12`. The exact arms are `flex speculators tri tri_owner tri_grouped tri_grouped_contiguous`. For `--routed-k 256` use `flex tri tri_grouped`. The separate multi-image case uses `--context 8192 --anchors 256 --packed-docs 2 --image-spans 2 --arms tri_grouped tri_grouped_contiguous` and the default visual fraction. Compare the `forward_ms` and `prepare_forward_backward_ms` fields to account for metadata construction. Nsight counters require raw CSV from the same device and arm. [Counter import](../../scripts/benchmark_tri_attention.py)
+
 ## Borrowed-KV rollout and adaptation
 
 The rollout uses the unmodified validation split in `PREPARED/data/val.jsonl` and a parity SDPA verifier in sequential mode. The benchmark logs output IDs and per-round cache lengths for both arms. The fixed-anchor comparison instead uses held-out references regenerated as described in the preceding study, which provides the exact teacher distributions along existing prefixes.

@@ -77,6 +77,20 @@ Fused 模式把该阶段时间缩短约 39.6%，foreach 拷贝相对 fused 单�
 
 同一 Triton tile 配置下，按共享 KV 头打包 Q。合成 16K 视觉位置的 exact 前向从 2.170 到 2.004 ms，固定 Top‑256 的前向从 0.316 到 0.271 ms。原子反向的 16K exact 前反向分别为 18.90 和 18.54 ms，KV owner 反向组合为 5.47 ms。同一短图训练窗口的 KV owner 组合用 scalar/grouped 前向为 13,697/13,669 位置/s。算子窗口记录核时间，未测得物理 DRAM 读字节。[16K exact](raw/grouped_v16384.json.gz) · [16K 路由](raw/grouped_routed_v16384.json.gz) · [训练入口](raw/main-attention-grouped.json.gz)
 
+### 长视觉前缀与连续地址
+
+在同一个 BF16 合成负载上扫描五种视觉长度。每行额外包含 256 个文本位置、48 个锚点、块长 8、32 个 Q 头、8 个 KV 头和 128 头维。每臂预热 4 次、计时 12 次。以下是前反向中位数，掩码准备和峰值另列于原始记录。Exact 使用同一有效窗口，Top‑256 两臂使用相同的固定视觉子集。 [完整扫描](summary.json)
+
+| 视觉位置 | Speculators v0.8.1 exact ms | VelaAttn KV owner exact ms | Flex Top‑256 ms | VelaAttn grouped Top‑256 ms |
+|---:|---:|---:|---:|---:|
+| 512 | 0.699 | 0.946 | 0.955 | 2.205 |
+| 1,024 | 1.029 | 1.051 | 1.136 | 2.175 |
+| 4,096 | 1.888 | 1.529 | 2.608 | 2.182 |
+| 8,192 | 3.211 | 2.634 | 4.848 | 2.094 |
+| 16,384 | 6.092 | 5.538 | 9.766 | 2.400 |
+
+`drafter.vela_contiguous_context=true` 在 exact tile 的上下文可用至多两个物理连续区间表示时省去逐行索引，复杂布局继续用索引。16K 的 grouped 前向从 2.007 降到 1.793 ms，含掩码准备的前反向从 18.921 到 18.893 ms。两文档多图布局的前向从 1.561 到 1.298 ms，含准备的前反向从 16.125 到 15.110 ms。实际收益随视觉长度、锚点和布局变化。74 项 CUDA 测试覆盖误差、图捕获和运行时布局变更。16K exact 的对照输出最大绝对误差为 0.000244。该设备没有 Nsight Compute 读数，计数栏标为未测。 [16K exact](raw/context_attention_exact-16384.json.gz) · [16K Top‑256](raw/context_attention_routed-16384.json.gz) · [多图布局](raw/context_attention_packed-ragged.json.gz) · [CUDA 测试](raw/context_attention_cuda.xml.gz)
+
 ## 混合目标、两阶段训练和视觉分片
 
 Qwen3.5-0.8B 在 4090 跑通 indexed on-policy TV、off-policy TV、EDR、视觉优先级 EDR。每项是两次更新，用已发布目标和随机初始化的 1 层草稿。GDN 使用 Transformers 的 PyTorch 回退实现。额外用同一个 launcher 跑了视觉 EDR → indexed TV，Stage 2 的初始 SHA 与 Stage 1 的输出完全相同。重复带 `--resume` 的命令验证了完成阶段复用。[分阶段计划](raw/hybrid_stage_plan.json.gz) · [交接 SHA](raw/hybrid_stage_results.json.gz)

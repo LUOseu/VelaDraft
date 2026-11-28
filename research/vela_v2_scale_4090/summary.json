@@ -2352,6 +2352,13 @@
       "failures": 0,
       "skipped": 0,
       "passed": 76
+    },
+    "context_attention_cuda": {
+      "tests": 74,
+      "errors": 0,
+      "failures": 0,
+      "skipped": 0,
+      "passed": 74
     }
   },
   "execution_sync_review": {
@@ -2537,6 +2544,3582 @@
     "pooled_positions_per_s": {
       "eager": 13353.16560124971,
       "compile_stats_eager": 14486.039955708886
+    }
+  },
+  "context_attention_sweep": {
+    "exact-512": {
+      "workload": {
+        "batch": 1,
+        "context": 768,
+        "anchors_per_row": 48,
+        "block_size": 8,
+        "packed_docs_per_row": 1,
+        "image_tokens_per_row": [
+          512
+        ],
+        "image_spans": 1,
+        "query_shape": [
+          1,
+          32,
+          384,
+          128
+        ],
+        "kv_shape": [
+          1,
+          8,
+          1152,
+          128
+        ],
+        "causal": false,
+        "seed": 754,
+        "physical_anchor_positions": [
+          517,
+          522,
+          527,
+          533,
+          538,
+          543,
+          549,
+          554,
+          559,
+          565,
+          570,
+          575,
+          581,
+          586,
+          591,
+          597,
+          602,
+          607,
+          612,
+          618,
+          623,
+          628,
+          634,
+          639,
+          644,
+          650,
+          655,
+          660,
+          666,
+          671,
+          676,
+          682,
+          687,
+          692,
+          697,
+          703,
+          708,
+          713,
+          719,
+          724,
+          729,
+          735,
+          740,
+          745,
+          751,
+          756,
+          761,
+          767
+        ],
+        "metadata_sha256": "1ec98eb5d8e1c0475a1148dde0c1c32c6bdc573d536c045e1ded1550aec172cd",
+        "layout": "exact",
+        "routed_k": null,
+        "logical_pairs_per_query_head": {
+          "visual": 196608,
+          "text": 49800,
+          "noise": 3072
+        },
+        "route_source": null,
+        "generated_inputs": "fixed synthetic projection tensors",
+        "forward_output_storage": "contiguous_BQHD"
+      },
+      "gpu": {
+        "name": "NVIDIA GeForce RTX 4090",
+        "capability": [
+          8,
+          9
+        ],
+        "total_memory_bytes": 50866487296,
+        "multiprocessors": 128,
+        "uuid": "37c4b650-d4b0-fdee-dd0c-a9c8879aa72d"
+      },
+      "counter_status": {
+        "flex": "unmeasured",
+        "speculators": "unmeasured",
+        "tri": "unmeasured",
+        "tri_owner": "unmeasured",
+        "tri_grouped": "unmeasured",
+        "tri_grouped_contiguous": "unmeasured"
+      },
+      "arms": {
+        "flex": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.5017600059509277,
+            "forward_ms": 0.28968000411987305,
+            "backward_ms": 0.36271999776363373,
+            "forward_backward_ms": 0.6528800129890442,
+            "prepare_forward_backward_ms": 1.1535199880599976,
+            "wall_ms": 1.1583752930164337,
+            "baseline_allocated_bytes": 11018240.0,
+            "peak_allocated_bytes": 25800704.0,
+            "peak_reserved_bytes": 44040192.0
+          },
+          "parity": {
+            "status": "unassessed",
+            "reference": null,
+            "passed": null,
+            "tensors": {},
+            "independent_components": null,
+            "independent_comparison": false,
+            "independent_parity_verified": false
+          }
+        },
+        "speculators": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.28350400924682617,
+            "forward_ms": 0.2242559939622879,
+            "backward_ms": 0.4750560075044632,
+            "forward_backward_ms": 0.6993440091609955,
+            "prepare_forward_backward_ms": 0.9844320118427277,
+            "wall_ms": 0.9891241788864136,
+            "baseline_allocated_bytes": 11018240.0,
+            "peak_allocated_bytes": 29998080.0,
+            "peak_reserved_bytes": 44040192.0
+          },
+          "parity": {
+            "status": "shared_implementation",
+            "reference": "flex",
+            "independent_components": {
+              "mask": true,
+              "forward": false,
+              "backward": false
+            },
+            "independent_comparison": false,
+            "independent_parity_verified": false,
+            "passed": true,
+            "atol": 0.04,
+            "rtol": 0.04,
+            "tensors": {
+              "output": {
+                "max_absolute": 0.001953125,
+                "finite": true,
+                "relative_l2": 0.001215142307892635,
+                "passed": true
+              },
+              "dq": {
+                "max_absolute": 0.001953125,
+                "finite": true,
+                "relative_l2": 0.0010673478441478737,
+                "passed": true
+              },
+              "dk": {
+                "max_absolute": 0.00390625,
+                "finite": true,
+                "relative_l2": 0.001209582211155349,
+                "passed": true
+              },
+              "dv": {
+                "max_absolute": 0.001953125,
+                "finite": true,
+                "relative_l2": 7.308130564433276e-05,
+                "passed": true
+              }
+            }
+          }
+        },
+        "tri": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.3030879944562912,
+            "forward_ms": 0.2630400061607361,
+            "backward_ms": 1.2989439964294434,
+            "forward_backward_ms": 1.5591679811477661,
+            "prepare_forward_backward_ms": 1.8612480163574219,
+            "wall_ms": 1.8660137429833412,
+            "baseline_allocated_bytes": 11018240.0,
+            "peak_allocated_bytes": 35188736.0,
+            "peak_reserved_bytes": 44040192.0
+          },
+          "parity": {
+            "status": "independent_comparison",
+            "reference": "flex",
+            "independent_components": {
+              "mask": true,
+              "forward": true,
+              "backward": true
+            },
+            "independent_comparison": true,
+            "independent_parity_verified": true,
+            "passed": true,
+            "atol": 0.04,
+            "rtol": 0.04,
+            "tensors": {
+              "output": {
+                "max_absolute": 0.001953125,
+                "finite": true,
+                "relative_l2": 0.0018417526262709451,
+                "passed": true
+              },
+              "dq": {
+                "max_absolute": 0.00390625,
+                "finite": true,
+                "relative_l2": 0.0032152157127524144,
+                "passed": true
+              },
+              "dk": {
+                "max_absolute": 0.00390625,
+                "finite": true,
+                "relative_l2": 0.0031873238714636366,
+                "passed": true
+              },
+              "dv": {
+                "max_absolute": 0.001953125,
+                "finite": true,
+                "relative_l2": 0.00018433814749381497,
+                "passed": true
+              }
+            }
+          }
+        },
+        "tri_owner": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.3219200074672699,
+            "forward_ms": 0.2594880014657974,
+            "backward_ms": 0.6891520023345947,
+            "forward_backward_ms": 0.9456639885902405,
+            "prepare_forward_backward_ms": 1.2665600180625916,
+            "wall_ms": 1.2790290638804436,
+            "baseline_allocated_bytes": 11018240.0,
+            "peak_allocated_bytes": 25801216.0,
+            "peak_reserved_bytes": 44040192.0
+          },
+          "parity": {
+            "status": "independent_comparison",
+            "reference": "flex",
+            "independent_components": {
+              "mask": true,
+              "forward": true,
+              "backward": true
+            },
+            "independent_comparison": true,
+            "independent_parity_verified": true,
+            "passed": true,
+            "atol": 0.04,
+            "rtol": 0.04,
+            "tensors": {
+              "output": {
+                "max_absolute": 0.001953125,
+                "finite": true,
+                "relative_l2": 0.0018417526262709451,
+                "passed": true
+              },
+              "dq": {
+                "max_absolute": 0.00390625,
+                "finite": true,
+                "relative_l2": 0.0032152157127524144,
+                "passed": true
+              },
+              "dk": {
+                "max_absolute": 0.00390625,
+                "finite": true,
+                "relative_l2": 0.0031869375044535552,
+                "passed": true
+              },
+              "dv": {
+                "max_absolute": 0.001953125,
+                "finite": true,
+                "relative_l2": 0.00017451404024742463,
+                "passed": true
+              }
+            }
+          }
+        },
+        "tri_grouped": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.30662401020526886,
+            "forward_ms": 0.2595839947462082,
+            "backward_ms": 1.2974079847335815,
+            "forward_backward_ms": 1.5565919876098633,
+            "prepare_forward_backward_ms": 1.865664005279541,
+            "wall_ms": 1.870867796242237,
+            "baseline_allocated_bytes": 11018240.0,
+            "peak_allocated_bytes": 35188736.0,
+            "peak_reserved_bytes": 44040192.0
+          },
+          "parity": {
+            "status": "independent_comparison",
+            "reference": "flex",
+            "independent_components": {
+              "mask": true,
+              "forward": true,
+              "backward": true
+            },
+            "independent_comparison": true,
+            "independent_parity_verified": true,
+            "passed": true,
+            "atol": 0.04,
+            "rtol": 0.04,
+            "tensors": {
+              "output": {
+                "max_absolute": 0.001953125,
+                "finite": true,
+                "relative_l2": 0.0018417526262709451,
+                "passed": true
+              },
+              "dq": {
+                "max_absolute": 0.00390625,
+                "finite": true,
+                "relative_l2": 0.0032152157127524144,
+                "passed": true
+              },
+              "dk": {
+                "max_absolute": 0.00390625,
+                "finite": true,
+                "relative_l2": 0.003187349518370597,
+                "passed": true
+              },
+              "dv": {
+                "max_absolute": 0.001953125,
+                "finite": true,
+                "relative_l2": 0.0001845994759838127,
+                "passed": true
+              }
+            }
+          }
+        },
+        "tri_grouped_contiguous": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.41387198865413666,
+            "forward_ms": 0.2518240064382553,
+            "backward_ms": 1.3132799863815308,
+            "forward_backward_ms": 1.5651839971542358,
+            "prepare_forward_backward_ms": 1.9859359860420227,
+            "wall_ms": 1.990542747080326,
+            "baseline_allocated_bytes": 11018240.0,
+            "peak_allocated_bytes": 35191808.0,
+            "peak_reserved_bytes": 44040192.0
+          },
+          "parity": {
+            "status": "independent_comparison",
+            "reference": "flex",
+            "independent_components": {
+              "mask": true,
+              "forward": true,
+              "backward": true
+            },
+            "independent_comparison": true,
+            "independent_parity_verified": true,
+            "passed": true,
+            "atol": 0.04,
+            "rtol": 0.04,
+            "tensors": {
+              "output": {
+                "max_absolute": 0.001953125,
+                "finite": true,
+                "relative_l2": 0.0018417526262709451,
+                "passed": true
+              },
+              "dq": {
+                "max_absolute": 0.00390625,
+                "finite": true,
+                "relative_l2": 0.0032152157127524144,
+                "passed": true
+              },
+              "dk": {
+                "max_absolute": 0.00390625,
+                "finite": true,
+                "relative_l2": 0.0031873424057196078,
+                "passed": true
+              },
+              "dv": {
+                "max_absolute": 0.001953125,
+                "finite": true,
+                "relative_l2": 0.00018490729332077096,
+                "passed": true
+              }
+            }
+          }
+        }
+      }
+    },
+    "exact-1024": {
+      "workload": {
+        "batch": 1,
+        "context": 1280,
+        "anchors_per_row": 48,
+        "block_size": 8,
+        "packed_docs_per_row": 1,
+        "image_tokens_per_row": [
+          1024
+        ],
+        "image_spans": 1,
+        "query_shape": [
+          1,
+          32,
+          384,
+          128
+        ],
+        "kv_shape": [
+          1,
+          8,
+          1664,
+          128
+        ],
+        "causal": false,
+        "seed": 754,
+        "physical_anchor_positions": [
+          1029,
+          1034,
+          1039,
+          1045,
+          1050,
+          1055,
+          1061,
+          1066,
+          1071,
+          1077,
+          1082,
+          1087,
+          1093,
+          1098,
+          1103,
+          1109,
+          1114,
+          1119,
+          1124,
+          1130,
+          1135,
+          1140,
+          1146,
+          1151,
+          1156,
+          1162,
+          1167,
+          1172,
+          1178,
+          1183,
+          1188,
+          1194,
+          1199,
+          1204,
+          1209,
+          1215,
+          1220,
+          1225,
+          1231,
+          1236,
+          1241,
+          1247,
+          1252,
+          1257,
+          1263,
+          1268,
+          1273,
+          1279
+        ],
+        "metadata_sha256": "d8760ed9b0d771402431d003e58ce823c91b2d2eaa4839c1aae0724d68b80bdb",
+        "layout": "exact",
+        "routed_k": null,
+        "logical_pairs_per_query_head": {
+          "visual": 393216,
+          "text": 49800,
+          "noise": 3072
+        },
+        "route_source": null,
+        "generated_inputs": "fixed synthetic projection tensors",
+        "forward_output_storage": "contiguous_BQHD"
+      },
+      "gpu": {
+        "name": "NVIDIA GeForce RTX 4090",
+        "capability": [
+          8,
+          9
+        ],
+        "total_memory_bytes": 50866487296,
+        "multiprocessors": 128,
+        "uuid": "37c4b650-d4b0-fdee-dd0c-a9c8879aa72d"
+      },
+      "counter_status": {
+        "flex": "unmeasured",
+        "speculators": "unmeasured",
+        "tri": "unmeasured",
+        "tri_owner": "unmeasured",
+        "tri_grouped": "unmeasured",
+        "tri_grouped_contiguous": "unmeasured"
+      },
+      "arms": {
+        "flex": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.4986879974603653,
+            "forward_ms": 0.3725600093603134,
+            "backward_ms": 0.609279990196228,
+            "forward_backward_ms": 0.9815040230751038,
+            "prepare_forward_backward_ms": 1.4842880368232727,
+            "wall_ms": 1.4892490580677986,
+            "baseline_allocated_bytes": 13120000.0,
+            "peak_allocated_bytes": 29475328.0,
+            "peak_reserved_bytes": 44040192.0
+          },
+          "parity": {
+            "status": "unassessed",
+            "reference": null,
+            "passed": null,
+            "tensors": {},
+            "independent_components": null,
+            "independent_comparison": false,
+            "independent_parity_verified": false
+          }
+        },
+        "speculators": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.28620798885822296,
+            "forward_ms": 0.24580799788236618,
+            "backward_ms": 0.7828480005264282,
+            "forward_backward_ms": 1.028607964515686,
+            "prepare_forward_backward_ms": 1.3148159980773926,
+            "wall_ms": 1.31988525390625,
+            "baseline_allocated_bytes": 13120000.0,
+            "peak_allocated_bytes": 36294144.0,
+            "peak_reserved_bytes": 44040192.0
+          },
+          "parity": {
+            "status": "shared_implementation",
+            "reference": "flex",
+            "independent_components": {
+              "mask": true,
+              "forward": false,
+              "backward": false
+            },
+            "independent_comparison": false,
+            "independent_parity_verified": false,
+            "passed": true,
+            "atol": 0.04,
+            "rtol": 0.04,
+            "tensors": {
+              "output": {
+                "max_absolute": 0.0009765625,
+                "finite": true,
+                "relative_l2": 0.001133432854877991,
+                "passed": true
+              },
+              "dq": {
+                "max_absolute": 0.001953125,
+                "finite": true,
+                "relative_l2": 0.0010261401347953414,
+                "passed": true
+              },
+              "dk": {
+                "max_absolute": 0.001953125,
+                "finite": true,
+                "relative_l2": 0.0011136377482291841,
+                "passed": true
+              },
+              "dv": {
+                "max_absolute": 0.0009765625,
+                "finite": true,
+                "relative_l2": 9.711041669262569e-05,
+                "passed": true
+              }
+            }
+          }
+        },
+        "tri": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.302607998251915,
+            "forward_ms": 0.317440003156662,
+            "backward_ms": 1.7049599885940552,
+            "forward_backward_ms": 2.0223840475082397,
+            "prepare_forward_backward_ms": 2.3214080333709717,
+            "wall_ms": 2.326544374227524,
+            "baseline_allocated_bytes": 13120000.0,
+            "peak_allocated_bytes": 43846144.0,
+            "peak_reserved_bytes": 65011712.0
+          },
+          "parity": {
+            "status": "independent_comparison",
+            "reference": "flex",
+            "independent_components": {
+              "mask": true,
+              "forward": true,
+              "backward": true
+            },
+            "independent_comparison": true,
+            "independent_parity_verified": true,
+            "passed": true,
+            "atol": 0.04,
+            "rtol": 0.04,
+            "tensors": {
+              "output": {
+                "max_absolute": 0.0009765625,
+                "finite": true,
+                "relative_l2": 0.0016844695065797992,
+                "passed": true
+              },
+              "dq": {
+                "max_absolute": 0.001953125,
+                "finite": true,
+                "relative_l2": 0.003202176731675766,
+                "passed": true
+              },
+              "dk": {
+                "max_absolute": 0.00390625,
+                "finite": true,
+                "relative_l2": 0.003176032003646457,
+                "passed": true
+              },
+              "dv": {
+                "max_absolute": 0.0009765625,
+                "finite": true,
+                "relative_l2": 0.00020180638596834573,
+                "passed": true
+              }
+            }
+          }
+        },
+        "tri_owner": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.32707199454307556,
+            "forward_ms": 0.31915199756622314,
+            "backward_ms": 0.7321600019931793,
+            "forward_backward_ms": 1.0511360168457031,
+            "prepare_forward_backward_ms": 1.3736000061035156,
+            "wall_ms": 1.3780882582068443,
+            "baseline_allocated_bytes": 13120000.0,
+            "peak_allocated_bytes": 29477888.0,
+            "peak_reserved_bytes": 44040192.0
+          },
+          "parity": {
+            "status": "independent_comparison",
+            "reference": "flex",
+            "independent_components": {
+              "mask": true,
+              "forward": true,
+              "backward": true
+            },
+            "independent_comparison": true,
+            "independent_parity_verified": true,
+            "passed": true,
+            "atol": 0.04,
+            "rtol": 0.04,
+            "tensors": {
+              "output": {
+                "max_absolute": 0.0009765625,
+                "finite": true,
+                "relative_l2": 0.0016844695065797992,
+                "passed": true
+              },
+              "dq": {
+                "max_absolute": 0.001953125,
+                "finite": true,
+                "relative_l2": 0.003202176731675766,
+                "passed": true
+              },
+              "dk": {
+                "max_absolute": 0.00390625,
+                "finite": true,
+                "relative_l2": 0.003175975683685947,
+                "passed": true
+              },
+              "dv": {
+                "max_absolute": 0.0009765625,
+                "finite": true,
+                "relative_l2": 0.00018734902465832853,
+                "passed": true
+              }
+            }
+          }
+        },
+        "tri_grouped": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.3043680042028427,
+            "forward_ms": 0.3158240020275116,
+            "backward_ms": 1.696768045425415,
+            "forward_backward_ms": 2.0132800340652466,
+            "prepare_forward_backward_ms": 2.3245760202407837,
+            "wall_ms": 2.3297350853681564,
+            "baseline_allocated_bytes": 13120000.0,
+            "peak_allocated_bytes": 43846144.0,
+            "peak_reserved_bytes": 65011712.0
+          },
+          "parity": {
+            "status": "independent_comparison",
+            "reference": "flex",
+            "independent_components": {
+              "mask": true,
+              "forward": true,
+              "backward": true
+            },
+            "independent_comparison": true,
+            "independent_parity_verified": true,
+            "passed": true,
+            "atol": 0.04,
+            "rtol": 0.04,
+            "tensors": {
+              "output": {
+                "max_absolute": 0.0009765625,
+                "finite": true,
+                "relative_l2": 0.0016844695065797992,
+                "passed": true
+              },
+              "dq": {
+                "max_absolute": 0.001953125,
+                "finite": true,
+                "relative_l2": 0.003202176731675766,
+                "passed": true
+              },
+              "dk": {
+                "max_absolute": 0.00390625,
+                "finite": true,
+                "relative_l2": 0.003176023409807692,
+                "passed": true
+              },
+              "dv": {
+                "max_absolute": 0.0009765625,
+                "finite": true,
+                "relative_l2": 0.00020205157896404245,
+                "passed": true
+              }
+            }
+          }
+        },
+        "tri_grouped_contiguous": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.42204800248146057,
+            "forward_ms": 0.3060159981250763,
+            "backward_ms": 1.7233920097351074,
+            "forward_backward_ms": 2.0258560180664062,
+            "prepare_forward_backward_ms": 2.4452959299087524,
+            "wall_ms": 2.4502910673618317,
+            "baseline_allocated_bytes": 13120000.0,
+            "peak_allocated_bytes": 43851264.0,
+            "peak_reserved_bytes": 65011712.0
+          },
+          "parity": {
+            "status": "independent_comparison",
+            "reference": "flex",
+            "independent_components": {
+              "mask": true,
+              "forward": true,
+              "backward": true
+            },
+            "independent_comparison": true,
+            "independent_parity_verified": true,
+            "passed": true,
+            "atol": 0.04,
+            "rtol": 0.04,
+            "tensors": {
+              "output": {
+                "max_absolute": 0.0009765625,
+                "finite": true,
+                "relative_l2": 0.0016844695065797992,
+                "passed": true
+              },
+              "dq": {
+                "max_absolute": 0.001953125,
+                "finite": true,
+                "relative_l2": 0.003202176731675766,
+                "passed": true
+              },
+              "dk": {
+                "max_absolute": 0.00390625,
+                "finite": true,
+                "relative_l2": 0.003176022882329199,
+                "passed": true
+              },
+              "dv": {
+                "max_absolute": 0.0009765625,
+                "finite": true,
+                "relative_l2": 0.00020199467670553367,
+                "passed": true
+              }
+            }
+          }
+        }
+      }
+    },
+    "exact-4096": {
+      "workload": {
+        "batch": 1,
+        "context": 4352,
+        "anchors_per_row": 48,
+        "block_size": 8,
+        "packed_docs_per_row": 1,
+        "image_tokens_per_row": [
+          4096
+        ],
+        "image_spans": 1,
+        "query_shape": [
+          1,
+          32,
+          384,
+          128
+        ],
+        "kv_shape": [
+          1,
+          8,
+          4736,
+          128
+        ],
+        "causal": false,
+        "seed": 754,
+        "physical_anchor_positions": [
+          4101,
+          4106,
+          4111,
+          4117,
+          4122,
+          4127,
+          4133,
+          4138,
+          4143,
+          4149,
+          4154,
+          4159,
+          4165,
+          4170,
+          4175,
+          4181,
+          4186,
+          4191,
+          4196,
+          4202,
+          4207,
+          4212,
+          4218,
+          4223,
+          4228,
+          4234,
+          4239,
+          4244,
+          4250,
+          4255,
+          4260,
+          4266,
+          4271,
+          4276,
+          4281,
+          4287,
+          4292,
+          4297,
+          4303,
+          4308,
+          4313,
+          4319,
+          4324,
+          4329,
+          4335,
+          4340,
+          4345,
+          4351
+        ],
+        "metadata_sha256": "1239dd099f368ea98a1aed8284e27fce4a9b344e43ae7e21dd095c898045ea54",
+        "layout": "exact",
+        "routed_k": null,
+        "logical_pairs_per_query_head": {
+          "visual": 1572864,
+          "text": 49800,
+          "noise": 3072
+        },
+        "route_source": null,
+        "generated_inputs": "fixed synthetic projection tensors",
+        "forward_output_storage": "contiguous_BQHD"
+      },
+      "gpu": {
+        "name": "NVIDIA GeForce RTX 4090",
+        "capability": [
+          8,
+          9
+        ],
+        "total_memory_bytes": 50866487296,
+        "multiprocessors": 128,
+        "uuid": "37c4b650-d4b0-fdee-dd0c-a9c8879aa72d"
+      },
+      "counter_status": {
+        "flex": "unmeasured",
+        "speculators": "unmeasured",
+        "tri": "unmeasured",
+        "tri_owner": "unmeasured",
+        "tri_grouped": "unmeasured",
+        "tri_grouped_contiguous": "unmeasured"
+      },
+      "arms": {
+        "flex": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.5065760016441345,
+            "forward_ms": 0.8463360071182251,
+            "backward_ms": 1.0975840091705322,
+            "forward_backward_ms": 1.9425280094146729,
+            "prepare_forward_backward_ms": 2.4500160217285156,
+            "wall_ms": 2.4549392983317375,
+            "baseline_allocated_bytes": 25730560.0,
+            "peak_allocated_bytes": 54668800.0,
+            "peak_reserved_bytes": 65011712.0
+          },
+          "parity": {
+            "status": "unassessed",
+            "reference": null,
+            "passed": null,
+            "tensors": {},
+            "independent_components": null,
+            "independent_comparison": false,
+            "independent_parity_verified": false
+          }
+        },
+        "speculators": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.2865760028362274,
+            "forward_ms": 0.44480000436306,
+            "backward_ms": 1.44486403465271,
+            "forward_backward_ms": 1.8877440094947815,
+            "prepare_forward_backward_ms": 2.1729280948638916,
+            "wall_ms": 2.1787751466035843,
+            "baseline_allocated_bytes": 25730560.0,
+            "peak_allocated_bytes": 74070528.0,
+            "peak_reserved_bytes": 85983232.0
+          },
+          "parity": {
+            "status": "shared_implementation",
+            "reference": "flex",
+            "independent_components": {
+              "mask": true,
+              "forward": false,
+              "backward": false
+            },
+            "independent_comparison": false,
+            "independent_parity_verified": false,
+            "passed": true,
+            "atol": 0.04,
+            "rtol": 0.04,
+            "tensors": {
+              "output": {
+                "max_absolute": 0.00048828125,
+                "finite": true,
+                "relative_l2": 0.00092047906432167,
+                "passed": true
+              },
+              "dq": {
+                "max_absolute": 0.0009765625,
+                "finite": true,
+                "relative_l2": 0.0008547096374187242,
+                "passed": true
+              },
+              "dk": {
+                "max_absolute": 0.00048828125,
+                "finite": true,
+                "relative_l2": 0.0008376272287183568,
+                "passed": true
+              },
+              "dv": {
+                "max_absolute": 0.00048828125,
+                "finite": true,
+                "relative_l2": 0.00011608788667687271,
+                "passed": true
+              }
+            }
+          }
+        },
+        "tri": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.3068159967660904,
+            "forward_ms": 0.6988160014152527,
+            "backward_ms": 4.728319883346558,
+            "forward_backward_ms": 5.4352641105651855,
+            "prepare_forward_backward_ms": 5.7682881355285645,
+            "wall_ms": 5.774436518549919,
+            "baseline_allocated_bytes": 25730560.0,
+            "peak_allocated_bytes": 93431296.0,
+            "peak_reserved_bytes": 106954752.0
+          },
+          "parity": {
+            "status": "independent_comparison",
+            "reference": "flex",
+            "independent_components": {
+              "mask": true,
+              "forward": true,
+              "backward": true
+            },
+            "independent_comparison": true,
+            "independent_parity_verified": true,
+            "passed": true,
+            "atol": 0.04,
+            "rtol": 0.04,
+            "tensors": {
+              "output": {
+                "max_absolute": 0.00048828125,
+                "finite": true,
+                "relative_l2": 0.0012998084847016301,
+                "passed": true
+              },
+              "dq": {
+                "max_absolute": 0.0009765625,
+                "finite": true,
+                "relative_l2": 0.003190821795999692,
+                "passed": true
+              },
+              "dk": {
+                "max_absolute": 0.001953125,
+                "finite": true,
+                "relative_l2": 0.003169192343142494,
+                "passed": true
+              },
+              "dv": {
+                "max_absolute": 0.000244140625,
+                "finite": true,
+                "relative_l2": 0.00022070304118335877,
+                "passed": true
+              }
+            }
+          }
+        },
+        "tri_owner": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.3303999900817871,
+            "forward_ms": 0.645007997751236,
+            "backward_ms": 0.8837119936943054,
+            "forward_backward_ms": 1.5292159914970398,
+            "prepare_forward_backward_ms": 1.8631680011749268,
+            "wall_ms": 1.8688812851905823,
+            "baseline_allocated_bytes": 25730560.0,
+            "peak_allocated_bytes": 54683648.0,
+            "peak_reserved_bytes": 65011712.0
+          },
+          "parity": {
+            "status": "independent_comparison",
+            "reference": "flex",
+            "independent_components": {
+              "mask": true,
+              "forward": true,
+              "backward": true
+            },
+            "independent_comparison": true,
+            "independent_parity_verified": true,
+            "passed": true,
+            "atol": 0.04,
+            "rtol": 0.04,
+            "tensors": {
+              "output": {
+                "max_absolute": 0.00048828125,
+                "finite": true,
+                "relative_l2": 0.0012998084847016301,
+                "passed": true
+              },
+              "dq": {
+                "max_absolute": 0.0009765625,
+                "finite": true,
+                "relative_l2": 0.003190821795999692,
+                "passed": true
+              },
+              "dk": {
+                "max_absolute": 0.001953125,
+                "finite": true,
+                "relative_l2": 0.003169334083525302,
+                "passed": true
+              },
+              "dv": {
+                "max_absolute": 0.000244140625,
+                "finite": true,
+                "relative_l2": 0.00021249294485099345,
+                "passed": true
+              }
+            }
+          }
+        },
+        "tri_grouped": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.3173920065164566,
+            "forward_ms": 0.6855679750442505,
+            "backward_ms": 4.676095962524414,
+            "forward_backward_ms": 5.3591039180755615,
+            "prepare_forward_backward_ms": 5.6764960289001465,
+            "wall_ms": 5.68272452801466,
+            "baseline_allocated_bytes": 25730560.0,
+            "peak_allocated_bytes": 93431296.0,
+            "peak_reserved_bytes": 106954752.0
+          },
+          "parity": {
+            "status": "independent_comparison",
+            "reference": "flex",
+            "independent_components": {
+              "mask": true,
+              "forward": true,
+              "backward": true
+            },
+            "independent_comparison": true,
+            "independent_parity_verified": true,
+            "passed": true,
+            "atol": 0.04,
+            "rtol": 0.04,
+            "tensors": {
+              "output": {
+                "max_absolute": 0.00048828125,
+                "finite": true,
+                "relative_l2": 0.0012998084847016301,
+                "passed": true
+              },
+              "dq": {
+                "max_absolute": 0.0009765625,
+                "finite": true,
+                "relative_l2": 0.003190821795999692,
+                "passed": true
+              },
+              "dk": {
+                "max_absolute": 0.001953125,
+                "finite": true,
+                "relative_l2": 0.003169184242448671,
+                "passed": true
+              },
+              "dv": {
+                "max_absolute": 0.000244140625,
+                "finite": true,
+                "relative_l2": 0.00022063671326894927,
+                "passed": true
+              }
+            }
+          }
+        },
+        "tri_grouped_contiguous": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.42339199781417847,
+            "forward_ms": 0.6178559958934784,
+            "backward_ms": 4.52566385269165,
+            "forward_backward_ms": 5.14303994178772,
+            "prepare_forward_backward_ms": 5.578768014907837,
+            "wall_ms": 5.5863093584775925,
+            "baseline_allocated_bytes": 25730560.0,
+            "peak_allocated_bytes": 93448704.0,
+            "peak_reserved_bytes": 106954752.0
+          },
+          "parity": {
+            "status": "independent_comparison",
+            "reference": "flex",
+            "independent_components": {
+              "mask": true,
+              "forward": true,
+              "backward": true
+            },
+            "independent_comparison": true,
+            "independent_parity_verified": true,
+            "passed": true,
+            "atol": 0.04,
+            "rtol": 0.04,
+            "tensors": {
+              "output": {
+                "max_absolute": 0.00048828125,
+                "finite": true,
+                "relative_l2": 0.0012998084847016301,
+                "passed": true
+              },
+              "dq": {
+                "max_absolute": 0.0009765625,
+                "finite": true,
+                "relative_l2": 0.003190821795999692,
+                "passed": true
+              },
+              "dk": {
+                "max_absolute": 0.001953125,
+                "finite": true,
+                "relative_l2": 0.0031691861105866107,
+                "passed": true
+              },
+              "dv": {
+                "max_absolute": 0.000244140625,
+                "finite": true,
+                "relative_l2": 0.00022061375601564086,
+                "passed": true
+              }
+            }
+          }
+        }
+      }
+    },
+    "exact-8192": {
+      "workload": {
+        "batch": 1,
+        "context": 8448,
+        "anchors_per_row": 48,
+        "block_size": 8,
+        "packed_docs_per_row": 1,
+        "image_tokens_per_row": [
+          8192
+        ],
+        "image_spans": 1,
+        "query_shape": [
+          1,
+          32,
+          384,
+          128
+        ],
+        "kv_shape": [
+          1,
+          8,
+          8832,
+          128
+        ],
+        "causal": false,
+        "seed": 754,
+        "physical_anchor_positions": [
+          8197,
+          8202,
+          8207,
+          8213,
+          8218,
+          8223,
+          8229,
+          8234,
+          8239,
+          8245,
+          8250,
+          8255,
+          8261,
+          8266,
+          8271,
+          8277,
+          8282,
+          8287,
+          8292,
+          8298,
+          8303,
+          8308,
+          8314,
+          8319,
+          8324,
+          8330,
+          8335,
+          8340,
+          8346,
+          8351,
+          8356,
+          8362,
+          8367,
+          8372,
+          8377,
+          8383,
+          8388,
+          8393,
+          8399,
+          8404,
+          8409,
+          8415,
+          8420,
+          8425,
+          8431,
+          8436,
+          8441,
+          8447
+        ],
+        "metadata_sha256": "b1bfaf7a8f6b7bbcf23efeba3e5a3f4764fb65d59aff54db5f149f1b70590abf",
+        "layout": "exact",
+        "routed_k": null,
+        "logical_pairs_per_query_head": {
+          "visual": 3145728,
+          "text": 49800,
+          "noise": 3072
+        },
+        "route_source": null,
+        "generated_inputs": "fixed synthetic projection tensors",
+        "forward_output_storage": "contiguous_BQHD"
+      },
+      "gpu": {
+        "name": "NVIDIA GeForce RTX 4090",
+        "capability": [
+          8,
+          9
+        ],
+        "total_memory_bytes": 50866487296,
+        "multiprocessors": 128,
+        "uuid": "37c4b650-d4b0-fdee-dd0c-a9c8879aa72d"
+      },
+      "counter_status": {
+        "flex": "unmeasured",
+        "speculators": "unmeasured",
+        "tri": "unmeasured",
+        "tri_owner": "unmeasured",
+        "tri_grouped": "unmeasured",
+        "tri_grouped_contiguous": "unmeasured"
+      },
+      "arms": {
+        "flex": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.5185119807720184,
+            "forward_ms": 1.4870400428771973,
+            "backward_ms": 2.071552038192749,
+            "forward_backward_ms": 3.557375907897949,
+            "prepare_forward_backward_ms": 4.059648036956787,
+            "wall_ms": 4.06511127948761,
+            "baseline_allocated_bytes": 44117504.0,
+            "peak_allocated_bytes": 91407872.0,
+            "peak_reserved_bytes": 98566144.0
+          },
+          "parity": {
+            "status": "unassessed",
+            "reference": null,
+            "passed": null,
+            "tensors": {},
+            "independent_components": null,
+            "independent_comparison": false,
+            "independent_parity_verified": false
+          }
+        },
+        "speculators": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.2871359884738922,
+            "forward_ms": 0.7234560251235962,
+            "backward_ms": 2.48524808883667,
+            "forward_backward_ms": 3.210752010345459,
+            "prepare_forward_backward_ms": 3.5000319480895996,
+            "wall_ms": 3.5056443884968758,
+            "baseline_allocated_bytes": 44117504.0,
+            "peak_allocated_bytes": 129159680.0,
+            "peak_reserved_bytes": 136314880.0
+          },
+          "parity": {
+            "status": "shared_implementation",
+            "reference": "flex",
+            "independent_components": {
+              "mask": true,
+              "forward": false,
+              "backward": false
+            },
+            "independent_comparison": false,
+            "independent_parity_verified": false,
+            "passed": true,
+            "atol": 0.04,
+            "rtol": 0.04,
+            "tensors": {
+              "output": {
+                "max_absolute": 0.00048828125,
+                "finite": true,
+                "relative_l2": 0.0008093470554522259,
+                "passed": true
+              },
+              "dq": {
+                "max_absolute": 0.00048828125,
+                "finite": true,
+                "relative_l2": 0.0007630464775194688,
+                "passed": true
+              },
+              "dk": {
+                "max_absolute": 0.000244140625,
+                "finite": true,
+                "relative_l2": 0.0007111320733129454,
+                "passed": true
+              },
+              "dv": {
+                "max_absolute": 0.0001220703125,
+                "finite": true,
+                "relative_l2": 0.00013816080081117938,
+                "passed": true
+              }
+            }
+          }
+        },
+        "tri": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.3205120116472244,
+            "forward_ms": 1.1909120082855225,
+            "backward_ms": 9.334784030914307,
+            "forward_backward_ms": 10.534912109375,
+            "prepare_forward_backward_ms": 10.868223667144775,
+            "wall_ms": 10.876406915485859,
+            "baseline_allocated_bytes": 44117504.0,
+            "peak_allocated_bytes": 163739136.0,
+            "peak_reserved_bytes": 174063616.0
+          },
+          "parity": {
+            "status": "independent_comparison",
+            "reference": "flex",
+            "independent_components": {
+              "mask": true,
+              "forward": true,
+              "backward": true
+            },
+            "independent_comparison": true,
+            "independent_parity_verified": true,
+            "passed": true,
+            "atol": 0.04,
+            "rtol": 0.04,
+            "tensors": {
+              "output": {
+                "max_absolute": 0.00048828125,
+                "finite": true,
+                "relative_l2": 0.0010967945854672527,
+                "passed": true
+              },
+              "dq": {
+                "max_absolute": 0.0009765625,
+                "finite": true,
+                "relative_l2": 0.0031859747697251077,
+                "passed": true
+              },
+              "dk": {
+                "max_absolute": 0.00048828125,
+                "finite": true,
+                "relative_l2": 0.003173612062027968,
+                "passed": true
+              },
+              "dv": {
+                "max_absolute": 0.000244140625,
+                "finite": true,
+                "relative_l2": 0.0002256101361225038,
+                "passed": true
+              }
+            }
+          }
+        },
+        "tri_owner": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.33400000631809235,
+            "forward_ms": 1.0734879970550537,
+            "backward_ms": 1.5604480504989624,
+            "forward_backward_ms": 2.6340160369873047,
+            "prepare_forward_backward_ms": 2.9675519466400146,
+            "wall_ms": 2.973428927361965,
+            "baseline_allocated_bytes": 44117504.0,
+            "peak_allocated_bytes": 91437056.0,
+            "peak_reserved_bytes": 98566144.0
+          },
+          "parity": {
+            "status": "independent_comparison",
+            "reference": "flex",
+            "independent_components": {
+              "mask": true,
+              "forward": true,
+              "backward": true
+            },
+            "independent_comparison": true,
+            "independent_parity_verified": true,
+            "passed": true,
+            "atol": 0.04,
+            "rtol": 0.04,
+            "tensors": {
+              "output": {
+                "max_absolute": 0.00048828125,
+                "finite": true,
+                "relative_l2": 0.0010967945854672527,
+                "passed": true
+              },
+              "dq": {
+                "max_absolute": 0.0009765625,
+                "finite": true,
+                "relative_l2": 0.0031859747697251077,
+                "passed": true
+              },
+              "dk": {
+                "max_absolute": 0.00048828125,
+                "finite": true,
+                "relative_l2": 0.0031736206829501364,
+                "passed": true
+              },
+              "dv": {
+                "max_absolute": 0.000244140625,
+                "finite": true,
+                "relative_l2": 0.0002162872657409703,
+                "passed": true
+              }
+            }
+          }
+        },
+        "tri_grouped": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.32316799461841583,
+            "forward_ms": 1.170304000377655,
+            "backward_ms": 8.936592102050781,
+            "forward_backward_ms": 10.112143993377686,
+            "prepare_forward_backward_ms": 10.446400165557861,
+            "wall_ms": 10.45387051999569,
+            "baseline_allocated_bytes": 44117504.0,
+            "peak_allocated_bytes": 163739136.0,
+            "peak_reserved_bytes": 174063616.0
+          },
+          "parity": {
+            "status": "independent_comparison",
+            "reference": "flex",
+            "independent_components": {
+              "mask": true,
+              "forward": true,
+              "backward": true
+            },
+            "independent_comparison": true,
+            "independent_parity_verified": true,
+            "passed": true,
+            "atol": 0.04,
+            "rtol": 0.04,
+            "tensors": {
+              "output": {
+                "max_absolute": 0.00048828125,
+                "finite": true,
+                "relative_l2": 0.0010967945854672527,
+                "passed": true
+              },
+              "dq": {
+                "max_absolute": 0.0009765625,
+                "finite": true,
+                "relative_l2": 0.0031859747697251077,
+                "passed": true
+              },
+              "dk": {
+                "max_absolute": 0.00048828125,
+                "finite": true,
+                "relative_l2": 0.003173622694442217,
+                "passed": true
+              },
+              "dv": {
+                "max_absolute": 0.000244140625,
+                "finite": true,
+                "relative_l2": 0.00022543397865988304,
+                "passed": true
+              }
+            }
+          }
+        },
+        "tri_grouped_contiguous": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.4357120096683502,
+            "forward_ms": 0.9983999729156494,
+            "backward_ms": 8.611327648162842,
+            "forward_backward_ms": 9.6254563331604,
+            "prepare_forward_backward_ms": 10.043791770935059,
+            "wall_ms": 10.050080716609955,
+            "baseline_allocated_bytes": 44117504.0,
+            "peak_allocated_bytes": 163772928.0,
+            "peak_reserved_bytes": 174063616.0
+          },
+          "parity": {
+            "status": "independent_comparison",
+            "reference": "flex",
+            "independent_components": {
+              "mask": true,
+              "forward": true,
+              "backward": true
+            },
+            "independent_comparison": true,
+            "independent_parity_verified": true,
+            "passed": true,
+            "atol": 0.04,
+            "rtol": 0.04,
+            "tensors": {
+              "output": {
+                "max_absolute": 0.00048828125,
+                "finite": true,
+                "relative_l2": 0.0010967945854672527,
+                "passed": true
+              },
+              "dq": {
+                "max_absolute": 0.0009765625,
+                "finite": true,
+                "relative_l2": 0.0031859747697251077,
+                "passed": true
+              },
+              "dk": {
+                "max_absolute": 0.00048828125,
+                "finite": true,
+                "relative_l2": 0.0031736163782365196,
+                "passed": true
+              },
+              "dv": {
+                "max_absolute": 0.000244140625,
+                "finite": true,
+                "relative_l2": 0.00022543751774792048,
+                "passed": true
+              }
+            }
+          }
+        }
+      }
+    },
+    "exact-16384": {
+      "workload": {
+        "batch": 1,
+        "context": 16640,
+        "anchors_per_row": 48,
+        "block_size": 8,
+        "packed_docs_per_row": 1,
+        "image_tokens_per_row": [
+          16384
+        ],
+        "image_spans": 1,
+        "query_shape": [
+          1,
+          32,
+          384,
+          128
+        ],
+        "kv_shape": [
+          1,
+          8,
+          17024,
+          128
+        ],
+        "causal": false,
+        "seed": 754,
+        "physical_anchor_positions": [
+          16389,
+          16394,
+          16399,
+          16405,
+          16410,
+          16415,
+          16421,
+          16426,
+          16431,
+          16437,
+          16442,
+          16447,
+          16453,
+          16458,
+          16463,
+          16469,
+          16474,
+          16479,
+          16484,
+          16490,
+          16495,
+          16500,
+          16506,
+          16511,
+          16516,
+          16522,
+          16527,
+          16532,
+          16538,
+          16543,
+          16548,
+          16554,
+          16559,
+          16564,
+          16569,
+          16575,
+          16580,
+          16585,
+          16591,
+          16596,
+          16601,
+          16607,
+          16612,
+          16617,
+          16623,
+          16628,
+          16633,
+          16639
+        ],
+        "metadata_sha256": "b38398c633fc9daa0463b7c6a9cf94b547e16343513d44f1282aa23bf29f8836",
+        "layout": "exact",
+        "routed_k": null,
+        "logical_pairs_per_query_head": {
+          "visual": 6291456,
+          "text": 49800,
+          "noise": 3072
+        },
+        "route_source": null,
+        "generated_inputs": "fixed synthetic projection tensors",
+        "forward_output_storage": "contiguous_BQHD"
+      },
+      "gpu": {
+        "name": "NVIDIA GeForce RTX 4090",
+        "capability": [
+          8,
+          9
+        ],
+        "total_memory_bytes": 50866487296,
+        "multiprocessors": 128,
+        "uuid": "37c4b650-d4b0-fdee-dd0c-a9c8879aa72d"
+      },
+      "counter_status": {
+        "flex": "unmeasured",
+        "speculators": "unmeasured",
+        "tri": "unmeasured",
+        "tri_owner": "unmeasured",
+        "tri_grouped": "unmeasured",
+        "tri_grouped_contiguous": "unmeasured"
+      },
+      "arms": {
+        "flex": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.5176800191402435,
+            "forward_ms": 2.864735960960388,
+            "backward_ms": 3.9198720455169678,
+            "forward_backward_ms": 6.783888101577759,
+            "prepare_forward_backward_ms": 7.300095796585083,
+            "wall_ms": 7.306467741727829,
+            "baseline_allocated_bytes": 77745664.0,
+            "peak_allocated_bytes": 158595584.0,
+            "peak_reserved_bytes": 165675008.0
+          },
+          "parity": {
+            "status": "unassessed",
+            "reference": null,
+            "passed": null,
+            "tensors": {},
+            "independent_components": null,
+            "independent_comparison": false,
+            "independent_parity_verified": false
+          }
+        },
+        "speculators": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.2958879917860031,
+            "forward_ms": 1.3035359978675842,
+            "backward_ms": 4.7916319370269775,
+            "forward_backward_ms": 6.092176198959351,
+            "prepare_forward_backward_ms": 6.388224124908447,
+            "wall_ms": 6.394601427018642,
+            "baseline_allocated_bytes": 77745664.0,
+            "peak_allocated_bytes": 228328960.0,
+            "peak_reserved_bytes": 241172480.0
+          },
+          "parity": {
+            "status": "shared_implementation",
+            "reference": "flex",
+            "independent_components": {
+              "mask": true,
+              "forward": false,
+              "backward": false
+            },
+            "independent_comparison": false,
+            "independent_parity_verified": false,
+            "passed": true,
+            "atol": 0.04,
+            "rtol": 0.04,
+            "tensors": {
+              "output": {
+                "max_absolute": 0.000244140625,
+                "finite": true,
+                "relative_l2": 0.0007079877295413788,
+                "passed": true
+              },
+              "dq": {
+                "max_absolute": 0.000244140625,
+                "finite": true,
+                "relative_l2": 0.0006904520324490364,
+                "passed": true
+              },
+              "dk": {
+                "max_absolute": 0.0001220703125,
+                "finite": true,
+                "relative_l2": 0.0005972224434375325,
+                "passed": true
+              },
+              "dv": {
+                "max_absolute": 0.0001220703125,
+                "finite": true,
+                "relative_l2": 0.0001661660931811041,
+                "passed": true
+              }
+            }
+          }
+        },
+        "tri": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.3930879980325699,
+            "forward_ms": 2.1738879680633545,
+            "backward_ms": 17.731584548950195,
+            "forward_backward_ms": 19.908607482910156,
+            "prepare_forward_backward_ms": 20.247551918029785,
+            "wall_ms": 20.255901850759983,
+            "baseline_allocated_bytes": 77745664.0,
+            "peak_allocated_bytes": 298063360.0,
+            "peak_reserved_bytes": 308281344.0
+          },
+          "parity": {
+            "status": "independent_comparison",
+            "reference": "flex",
+            "independent_components": {
+              "mask": true,
+              "forward": true,
+              "backward": true
+            },
+            "independent_comparison": true,
+            "independent_parity_verified": true,
+            "passed": true,
+            "atol": 0.04,
+            "rtol": 0.04,
+            "tensors": {
+              "output": {
+                "max_absolute": 0.000244140625,
+                "finite": true,
+                "relative_l2": 0.000942888494349128,
+                "passed": true
+              },
+              "dq": {
+                "max_absolute": 0.00048828125,
+                "finite": true,
+                "relative_l2": 0.00318149896322078,
+                "passed": true
+              },
+              "dk": {
+                "max_absolute": 0.00048828125,
+                "finite": true,
+                "relative_l2": 0.0031647832813983803,
+                "passed": true
+              },
+              "dv": {
+                "max_absolute": 0.0001220703125,
+                "finite": true,
+                "relative_l2": 0.00022875181843063112,
+                "passed": true
+              }
+            }
+          }
+        },
+        "tri_owner": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.3614559918642044,
+            "forward_ms": 2.155519962310791,
+            "backward_ms": 3.373471975326538,
+            "forward_backward_ms": 5.5381920337677,
+            "prepare_forward_backward_ms": 5.915136098861694,
+            "wall_ms": 5.920954048633575,
+            "baseline_allocated_bytes": 77745664.0,
+            "peak_allocated_bytes": 158652416.0,
+            "peak_reserved_bytes": 165675008.0
+          },
+          "parity": {
+            "status": "independent_comparison",
+            "reference": "flex",
+            "independent_components": {
+              "mask": true,
+              "forward": true,
+              "backward": true
+            },
+            "independent_comparison": true,
+            "independent_parity_verified": true,
+            "passed": true,
+            "atol": 0.04,
+            "rtol": 0.04,
+            "tensors": {
+              "output": {
+                "max_absolute": 0.000244140625,
+                "finite": true,
+                "relative_l2": 0.000942888494349128,
+                "passed": true
+              },
+              "dq": {
+                "max_absolute": 0.00048828125,
+                "finite": true,
+                "relative_l2": 0.00318149896322078,
+                "passed": true
+              },
+              "dk": {
+                "max_absolute": 0.00048828125,
+                "finite": true,
+                "relative_l2": 0.0031647358449447475,
+                "passed": true
+              },
+              "dv": {
+                "max_absolute": 0.0001220703125,
+                "finite": true,
+                "relative_l2": 0.00021911981783879735,
+                "passed": true
+              }
+            }
+          }
+        },
+        "tri_grouped": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.34835200011730194,
+            "forward_ms": 2.006880044937134,
+            "backward_ms": 16.585824012756348,
+            "forward_backward_ms": 18.58569622039795,
+            "prepare_forward_backward_ms": 18.92147159576416,
+            "wall_ms": 18.92978698015213,
+            "baseline_allocated_bytes": 77745664.0,
+            "peak_allocated_bytes": 298063360.0,
+            "peak_reserved_bytes": 308281344.0
+          },
+          "parity": {
+            "status": "independent_comparison",
+            "reference": "flex",
+            "independent_components": {
+              "mask": true,
+              "forward": true,
+              "backward": true
+            },
+            "independent_comparison": true,
+            "independent_parity_verified": true,
+            "passed": true,
+            "atol": 0.04,
+            "rtol": 0.04,
+            "tensors": {
+              "output": {
+                "max_absolute": 0.000244140625,
+                "finite": true,
+                "relative_l2": 0.000942888494349128,
+                "passed": true
+              },
+              "dq": {
+                "max_absolute": 0.00048828125,
+                "finite": true,
+                "relative_l2": 0.00318149896322078,
+                "passed": true
+              },
+              "dk": {
+                "max_absolute": 0.00048828125,
+                "finite": true,
+                "relative_l2": 0.0031647671853530903,
+                "passed": true
+              },
+              "dv": {
+                "max_absolute": 0.0001220703125,
+                "finite": true,
+                "relative_l2": 0.0002288707975082207,
+                "passed": true
+              }
+            }
+          }
+        },
+        "tri_grouped_contiguous": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.4475200027227402,
+            "forward_ms": 1.7926239967346191,
+            "backward_ms": 16.64680004119873,
+            "forward_backward_ms": 18.439311981201172,
+            "prepare_forward_backward_ms": 18.893296241760254,
+            "wall_ms": 18.902095034718513,
+            "baseline_allocated_bytes": 77745664.0,
+            "peak_allocated_bytes": 298129920.0,
+            "peak_reserved_bytes": 308281344.0
+          },
+          "parity": {
+            "status": "independent_comparison",
+            "reference": "flex",
+            "independent_components": {
+              "mask": true,
+              "forward": true,
+              "backward": true
+            },
+            "independent_comparison": true,
+            "independent_parity_verified": true,
+            "passed": true,
+            "atol": 0.04,
+            "rtol": 0.04,
+            "tensors": {
+              "output": {
+                "max_absolute": 0.000244140625,
+                "finite": true,
+                "relative_l2": 0.000942888494349128,
+                "passed": true
+              },
+              "dq": {
+                "max_absolute": 0.00048828125,
+                "finite": true,
+                "relative_l2": 0.00318149896322078,
+                "passed": true
+              },
+              "dk": {
+                "max_absolute": 0.00048828125,
+                "finite": true,
+                "relative_l2": 0.0031647646418507948,
+                "passed": true
+              },
+              "dv": {
+                "max_absolute": 0.0001220703125,
+                "finite": true,
+                "relative_l2": 0.0002287429538584826,
+                "passed": true
+              }
+            }
+          }
+        }
+      }
+    },
+    "routed-512": {
+      "workload": {
+        "batch": 1,
+        "context": 768,
+        "anchors_per_row": 48,
+        "block_size": 8,
+        "packed_docs_per_row": 1,
+        "image_tokens_per_row": [
+          512
+        ],
+        "image_spans": 1,
+        "query_shape": [
+          1,
+          32,
+          384,
+          128
+        ],
+        "kv_shape": [
+          1,
+          8,
+          1152,
+          128
+        ],
+        "causal": false,
+        "seed": 754,
+        "physical_anchor_positions": [
+          517,
+          522,
+          527,
+          533,
+          538,
+          543,
+          549,
+          554,
+          559,
+          565,
+          570,
+          575,
+          581,
+          586,
+          591,
+          597,
+          602,
+          607,
+          612,
+          618,
+          623,
+          628,
+          634,
+          639,
+          644,
+          650,
+          655,
+          660,
+          666,
+          671,
+          676,
+          682,
+          687,
+          692,
+          697,
+          703,
+          708,
+          713,
+          719,
+          724,
+          729,
+          735,
+          740,
+          745,
+          751,
+          756,
+          761,
+          767
+        ],
+        "metadata_sha256": "1d2d98002678e9904af77446aa11d25f465fd7adb7faf5bf1b0eb731174fae77",
+        "layout": "routed_visual_subset",
+        "routed_k": 256,
+        "logical_pairs_per_query_head": {
+          "visual": 98304,
+          "text": 49800,
+          "noise": 3072
+        },
+        "route_source": "fixed seeded eligible visual rows; selection excluded",
+        "generated_inputs": "fixed synthetic projection tensors",
+        "forward_output_storage": "contiguous_BQHD"
+      },
+      "gpu": {
+        "name": "NVIDIA GeForce RTX 4090",
+        "capability": [
+          8,
+          9
+        ],
+        "total_memory_bytes": 50866487296,
+        "multiprocessors": 128,
+        "uuid": "37c4b650-d4b0-fdee-dd0c-a9c8879aa72d"
+      },
+      "counter_status": {
+        "flex": "unmeasured",
+        "tri": "unmeasured",
+        "tri_grouped": "unmeasured"
+      },
+      "arms": {
+        "flex": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.6861119866371155,
+            "forward_ms": 0.3452640026807785,
+            "backward_ms": 0.6118399798870087,
+            "forward_backward_ms": 0.955375999212265,
+            "prepare_forward_backward_ms": 1.6326560378074646,
+            "wall_ms": 1.6378741711378098,
+            "baseline_allocated_bytes": 11116544.0,
+            "peak_allocated_bytes": 25935872.0,
+            "peak_reserved_bytes": 44040192.0
+          },
+          "parity": {
+            "status": "unassessed",
+            "reference": null,
+            "passed": null,
+            "tensors": {},
+            "independent_components": null,
+            "independent_comparison": false,
+            "independent_parity_verified": false
+          }
+        },
+        "tri": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.6257279813289642,
+            "forward_ms": 0.3096960037946701,
+            "backward_ms": 1.9010560512542725,
+            "forward_backward_ms": 2.2076799869537354,
+            "prepare_forward_backward_ms": 2.834944009780884,
+            "wall_ms": 2.840409055352211,
+            "baseline_allocated_bytes": 11116544.0,
+            "peak_allocated_bytes": 35336192.0,
+            "peak_reserved_bytes": 44040192.0
+          },
+          "parity": {
+            "status": "independent_comparison",
+            "reference": "flex",
+            "independent_components": {
+              "mask": true,
+              "forward": true,
+              "backward": true
+            },
+            "independent_comparison": true,
+            "independent_parity_verified": true,
+            "passed": true,
+            "atol": 0.04,
+            "rtol": 0.04,
+            "tensors": {
+              "output": {
+                "max_absolute": 0.001953125,
+                "finite": true,
+                "relative_l2": 0.0019551146430282352,
+                "passed": true
+              },
+              "dq": {
+                "max_absolute": 0.00390625,
+                "finite": true,
+                "relative_l2": 0.0032080335573021015,
+                "passed": true
+              },
+              "dk": {
+                "max_absolute": 0.00390625,
+                "finite": true,
+                "relative_l2": 0.003173718860995127,
+                "passed": true
+              },
+              "dv": {
+                "max_absolute": 0.001953125,
+                "finite": true,
+                "relative_l2": 0.00017379935850995358,
+                "passed": true
+              }
+            }
+          }
+        },
+        "tri_grouped": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.6183040142059326,
+            "forward_ms": 0.24883200228214264,
+            "backward_ms": 1.9578400254249573,
+            "forward_backward_ms": 2.204800009727478,
+            "prepare_forward_backward_ms": 2.8298239707946777,
+            "wall_ms": 2.835335209965706,
+            "baseline_allocated_bytes": 11116544.0,
+            "peak_allocated_bytes": 35336192.0,
+            "peak_reserved_bytes": 44040192.0
+          },
+          "parity": {
+            "status": "independent_comparison",
+            "reference": "flex",
+            "independent_components": {
+              "mask": true,
+              "forward": true,
+              "backward": true
+            },
+            "independent_comparison": true,
+            "independent_parity_verified": true,
+            "passed": true,
+            "atol": 0.04,
+            "rtol": 0.04,
+            "tensors": {
+              "output": {
+                "max_absolute": 0.001953125,
+                "finite": true,
+                "relative_l2": 0.0019551146430282352,
+                "passed": true
+              },
+              "dq": {
+                "max_absolute": 0.00390625,
+                "finite": true,
+                "relative_l2": 0.0032080335573021015,
+                "passed": true
+              },
+              "dk": {
+                "max_absolute": 0.00390625,
+                "finite": true,
+                "relative_l2": 0.003173722826534074,
+                "passed": true
+              },
+              "dv": {
+                "max_absolute": 0.001953125,
+                "finite": true,
+                "relative_l2": 0.00017378298911443167,
+                "passed": true
+              }
+            }
+          }
+        }
+      }
+    },
+    "routed-1024": {
+      "workload": {
+        "batch": 1,
+        "context": 1280,
+        "anchors_per_row": 48,
+        "block_size": 8,
+        "packed_docs_per_row": 1,
+        "image_tokens_per_row": [
+          1024
+        ],
+        "image_spans": 1,
+        "query_shape": [
+          1,
+          32,
+          384,
+          128
+        ],
+        "kv_shape": [
+          1,
+          8,
+          1664,
+          128
+        ],
+        "causal": false,
+        "seed": 754,
+        "physical_anchor_positions": [
+          1029,
+          1034,
+          1039,
+          1045,
+          1050,
+          1055,
+          1061,
+          1066,
+          1071,
+          1077,
+          1082,
+          1087,
+          1093,
+          1098,
+          1103,
+          1109,
+          1114,
+          1119,
+          1124,
+          1130,
+          1135,
+          1140,
+          1146,
+          1151,
+          1156,
+          1162,
+          1167,
+          1172,
+          1178,
+          1183,
+          1188,
+          1194,
+          1199,
+          1204,
+          1209,
+          1215,
+          1220,
+          1225,
+          1231,
+          1236,
+          1241,
+          1247,
+          1252,
+          1257,
+          1263,
+          1268,
+          1273,
+          1279
+        ],
+        "metadata_sha256": "57b0055f7db906acf2bd07e7ef96b2327b4397d8acfb5d4743b0092ba12d67fd",
+        "layout": "routed_visual_subset",
+        "routed_k": 256,
+        "logical_pairs_per_query_head": {
+          "visual": 98304,
+          "text": 49800,
+          "noise": 3072
+        },
+        "route_source": "fixed seeded eligible visual rows; selection excluded",
+        "generated_inputs": "fixed synthetic projection tensors",
+        "forward_output_storage": "contiguous_BQHD"
+      },
+      "gpu": {
+        "name": "NVIDIA GeForce RTX 4090",
+        "capability": [
+          8,
+          9
+        ],
+        "total_memory_bytes": 50866487296,
+        "multiprocessors": 128,
+        "uuid": "37c4b650-d4b0-fdee-dd0c-a9c8879aa72d"
+      },
+      "counter_status": {
+        "flex": "unmeasured",
+        "tri": "unmeasured",
+        "tri_grouped": "unmeasured"
+      },
+      "arms": {
+        "flex": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.6994239985942841,
+            "forward_ms": 0.45820799469947815,
+            "backward_ms": 0.6810400187969208,
+            "forward_backward_ms": 1.136128008365631,
+            "prepare_forward_backward_ms": 1.8303360342979431,
+            "wall_ms": 1.835385337471962,
+            "baseline_allocated_bytes": 13218304.0,
+            "peak_allocated_bytes": 29635072.0,
+            "peak_reserved_bytes": 44040192.0
+          },
+          "parity": {
+            "status": "unassessed",
+            "reference": null,
+            "passed": null,
+            "tensors": {},
+            "independent_components": null,
+            "independent_comparison": false,
+            "independent_parity_verified": false
+          }
+        },
+        "tri": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.6394879817962646,
+            "forward_ms": 0.3064640015363693,
+            "backward_ms": 1.8549759984016418,
+            "forward_backward_ms": 2.1610080003738403,
+            "prepare_forward_backward_ms": 2.807808041572571,
+            "wall_ms": 2.8136735782027245,
+            "baseline_allocated_bytes": 13218304.0,
+            "peak_allocated_bytes": 43993600.0,
+            "peak_reserved_bytes": 65011712.0
+          },
+          "parity": {
+            "status": "independent_comparison",
+            "reference": "flex",
+            "independent_components": {
+              "mask": true,
+              "forward": true,
+              "backward": true
+            },
+            "independent_comparison": true,
+            "independent_parity_verified": true,
+            "passed": true,
+            "atol": 0.04,
+            "rtol": 0.04,
+            "tensors": {
+              "output": {
+                "max_absolute": 0.00390625,
+                "finite": true,
+                "relative_l2": 0.001975662105322179,
+                "passed": true
+              },
+              "dq": {
+                "max_absolute": 0.0078125,
+                "finite": true,
+                "relative_l2": 0.0031999327048835777,
+                "passed": true
+              },
+              "dk": {
+                "max_absolute": 0.00390625,
+                "finite": true,
+                "relative_l2": 0.0031809113857451067,
+                "passed": true
+              },
+              "dv": {
+                "max_absolute": 0.001953125,
+                "finite": true,
+                "relative_l2": 0.00012384681578692675,
+                "passed": true
+              }
+            }
+          }
+        },
+        "tri_grouped": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.6409280002117157,
+            "forward_ms": 0.24831999838352203,
+            "backward_ms": 1.9231839776039124,
+            "forward_backward_ms": 2.175071954727173,
+            "prepare_forward_backward_ms": 2.8220319747924805,
+            "wall_ms": 2.827664837241173,
+            "baseline_allocated_bytes": 13218304.0,
+            "peak_allocated_bytes": 43993600.0,
+            "peak_reserved_bytes": 65011712.0
+          },
+          "parity": {
+            "status": "independent_comparison",
+            "reference": "flex",
+            "independent_components": {
+              "mask": true,
+              "forward": true,
+              "backward": true
+            },
+            "independent_comparison": true,
+            "independent_parity_verified": true,
+            "passed": true,
+            "atol": 0.04,
+            "rtol": 0.04,
+            "tensors": {
+              "output": {
+                "max_absolute": 0.00390625,
+                "finite": true,
+                "relative_l2": 0.001975662105322179,
+                "passed": true
+              },
+              "dq": {
+                "max_absolute": 0.0078125,
+                "finite": true,
+                "relative_l2": 0.0031999327048835777,
+                "passed": true
+              },
+              "dk": {
+                "max_absolute": 0.00390625,
+                "finite": true,
+                "relative_l2": 0.0031808810048705232,
+                "passed": true
+              },
+              "dv": {
+                "max_absolute": 0.001953125,
+                "finite": true,
+                "relative_l2": 0.00012322744639667598,
+                "passed": true
+              }
+            }
+          }
+        }
+      }
+    },
+    "routed-4096": {
+      "workload": {
+        "batch": 1,
+        "context": 4352,
+        "anchors_per_row": 48,
+        "block_size": 8,
+        "packed_docs_per_row": 1,
+        "image_tokens_per_row": [
+          4096
+        ],
+        "image_spans": 1,
+        "query_shape": [
+          1,
+          32,
+          384,
+          128
+        ],
+        "kv_shape": [
+          1,
+          8,
+          4736,
+          128
+        ],
+        "causal": false,
+        "seed": 754,
+        "physical_anchor_positions": [
+          4101,
+          4106,
+          4111,
+          4117,
+          4122,
+          4127,
+          4133,
+          4138,
+          4143,
+          4149,
+          4154,
+          4159,
+          4165,
+          4170,
+          4175,
+          4181,
+          4186,
+          4191,
+          4196,
+          4202,
+          4207,
+          4212,
+          4218,
+          4223,
+          4228,
+          4234,
+          4239,
+          4244,
+          4250,
+          4255,
+          4260,
+          4266,
+          4271,
+          4276,
+          4281,
+          4287,
+          4292,
+          4297,
+          4303,
+          4308,
+          4313,
+          4319,
+          4324,
+          4329,
+          4335,
+          4340,
+          4345,
+          4351
+        ],
+        "metadata_sha256": "a3bc24672a2999efb110424d57533b66869b1335ad0b2b89af4b434c8206d1f6",
+        "layout": "routed_visual_subset",
+        "routed_k": 256,
+        "logical_pairs_per_query_head": {
+          "visual": 98304,
+          "text": 49800,
+          "noise": 3072
+        },
+        "route_source": "fixed seeded eligible visual rows; selection excluded",
+        "generated_inputs": "fixed synthetic projection tensors",
+        "forward_output_storage": "contiguous_BQHD"
+      },
+      "gpu": {
+        "name": "NVIDIA GeForce RTX 4090",
+        "capability": [
+          8,
+          9
+        ],
+        "total_memory_bytes": 50866487296,
+        "multiprocessors": 128,
+        "uuid": "37c4b650-d4b0-fdee-dd0c-a9c8879aa72d"
+      },
+      "counter_status": {
+        "flex": "unmeasured",
+        "tri": "unmeasured",
+        "tri_grouped": "unmeasured"
+      },
+      "arms": {
+        "flex": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.6910880208015442,
+            "forward_ms": 1.0976160168647766,
+            "backward_ms": 1.5077120065689087,
+            "forward_backward_ms": 2.6076160669326782,
+            "prepare_forward_backward_ms": 3.289232015609741,
+            "wall_ms": 3.295043483376503,
+            "baseline_allocated_bytes": 25828864.0,
+            "peak_allocated_bytes": 54976000.0,
+            "peak_reserved_bytes": 65011712.0
+          },
+          "parity": {
+            "status": "unassessed",
+            "reference": null,
+            "passed": null,
+            "tensors": {},
+            "independent_components": null,
+            "independent_comparison": false,
+            "independent_parity_verified": false
+          }
+        },
+        "tri": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.6376320123672485,
+            "forward_ms": 0.3163679987192154,
+            "backward_ms": 1.8656480312347412,
+            "forward_backward_ms": 2.181119918823242,
+            "prepare_forward_backward_ms": 2.821071982383728,
+            "wall_ms": 2.8270017355680466,
+            "baseline_allocated_bytes": 25828864.0,
+            "peak_allocated_bytes": 93578752.0,
+            "peak_reserved_bytes": 106954752.0
+          },
+          "parity": {
+            "status": "independent_comparison",
+            "reference": "flex",
+            "independent_components": {
+              "mask": true,
+              "forward": true,
+              "backward": true
+            },
+            "independent_comparison": true,
+            "independent_parity_verified": true,
+            "passed": true,
+            "atol": 0.04,
+            "rtol": 0.04,
+            "tensors": {
+              "output": {
+                "max_absolute": 0.001953125,
+                "finite": true,
+                "relative_l2": 0.001992450853551432,
+                "passed": true
+              },
+              "dq": {
+                "max_absolute": 0.00390625,
+                "finite": true,
+                "relative_l2": 0.003221165155444348,
+                "passed": true
+              },
+              "dk": {
+                "max_absolute": 0.00390625,
+                "finite": true,
+                "relative_l2": 0.00320177862461472,
+                "passed": true
+              },
+              "dv": {
+                "max_absolute": 0.001953125,
+                "finite": true,
+                "relative_l2": 0.00010651317176863418,
+                "passed": true
+              }
+            }
+          }
+        },
+        "tri_grouped": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.6364160180091858,
+            "forward_ms": 0.2606080025434494,
+            "backward_ms": 1.920527994632721,
+            "forward_backward_ms": 2.1821439266204834,
+            "prepare_forward_backward_ms": 2.8190720081329346,
+            "wall_ms": 2.82487366348505,
+            "baseline_allocated_bytes": 25828864.0,
+            "peak_allocated_bytes": 93578752.0,
+            "peak_reserved_bytes": 106954752.0
+          },
+          "parity": {
+            "status": "independent_comparison",
+            "reference": "flex",
+            "independent_components": {
+              "mask": true,
+              "forward": true,
+              "backward": true
+            },
+            "independent_comparison": true,
+            "independent_parity_verified": true,
+            "passed": true,
+            "atol": 0.04,
+            "rtol": 0.04,
+            "tensors": {
+              "output": {
+                "max_absolute": 0.001953125,
+                "finite": true,
+                "relative_l2": 0.001992450853551432,
+                "passed": true
+              },
+              "dq": {
+                "max_absolute": 0.00390625,
+                "finite": true,
+                "relative_l2": 0.003221165155444348,
+                "passed": true
+              },
+              "dk": {
+                "max_absolute": 0.00390625,
+                "finite": true,
+                "relative_l2": 0.0032017806585737736,
+                "passed": true
+              },
+              "dv": {
+                "max_absolute": 0.001953125,
+                "finite": true,
+                "relative_l2": 0.00010680138026756948,
+                "passed": true
+              }
+            }
+          }
+        }
+      }
+    },
+    "routed-8192": {
+      "workload": {
+        "batch": 1,
+        "context": 8448,
+        "anchors_per_row": 48,
+        "block_size": 8,
+        "packed_docs_per_row": 1,
+        "image_tokens_per_row": [
+          8192
+        ],
+        "image_spans": 1,
+        "query_shape": [
+          1,
+          32,
+          384,
+          128
+        ],
+        "kv_shape": [
+          1,
+          8,
+          8832,
+          128
+        ],
+        "causal": false,
+        "seed": 754,
+        "physical_anchor_positions": [
+          8197,
+          8202,
+          8207,
+          8213,
+          8218,
+          8223,
+          8229,
+          8234,
+          8239,
+          8245,
+          8250,
+          8255,
+          8261,
+          8266,
+          8271,
+          8277,
+          8282,
+          8287,
+          8292,
+          8298,
+          8303,
+          8308,
+          8314,
+          8319,
+          8324,
+          8330,
+          8335,
+          8340,
+          8346,
+          8351,
+          8356,
+          8362,
+          8367,
+          8372,
+          8377,
+          8383,
+          8388,
+          8393,
+          8399,
+          8404,
+          8409,
+          8415,
+          8420,
+          8425,
+          8431,
+          8436,
+          8441,
+          8447
+        ],
+        "metadata_sha256": "6e8d9ce1c7fe5b3dea9c5f5cc022d334eccb5bd8ea5b6cc5b340f6918424a715",
+        "layout": "routed_visual_subset",
+        "routed_k": 256,
+        "logical_pairs_per_query_head": {
+          "visual": 98304,
+          "text": 49800,
+          "noise": 3072
+        },
+        "route_source": "fixed seeded eligible visual rows; selection excluded",
+        "generated_inputs": "fixed synthetic projection tensors",
+        "forward_output_storage": "contiguous_BQHD"
+      },
+      "gpu": {
+        "name": "NVIDIA GeForce RTX 4090",
+        "capability": [
+          8,
+          9
+        ],
+        "total_memory_bytes": 50866487296,
+        "multiprocessors": 128,
+        "uuid": "37c4b650-d4b0-fdee-dd0c-a9c8879aa72d"
+      },
+      "counter_status": {
+        "flex": "unmeasured",
+        "tri": "unmeasured",
+        "tri_grouped": "unmeasured"
+      },
+      "arms": {
+        "flex": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.7132160067558289,
+            "forward_ms": 1.9906560182571411,
+            "backward_ms": 2.858496069908142,
+            "forward_backward_ms": 4.848128080368042,
+            "prepare_forward_backward_ms": 5.567023992538452,
+            "wall_ms": 5.5753933265805244,
+            "baseline_allocated_bytes": 44215808.0,
+            "peak_allocated_bytes": 91911680.0,
+            "peak_reserved_bytes": 98566144.0
+          },
+          "parity": {
+            "status": "unassessed",
+            "reference": null,
+            "passed": null,
+            "tensors": {},
+            "independent_components": null,
+            "independent_comparison": false,
+            "independent_parity_verified": false
+          }
+        },
+        "tri": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.6411359906196594,
+            "forward_ms": 0.3261440098285675,
+            "backward_ms": 1.9686400294303894,
+            "forward_backward_ms": 2.2973440885543823,
+            "prepare_forward_backward_ms": 2.93723201751709,
+            "wall_ms": 2.9427241533994675,
+            "baseline_allocated_bytes": 44215808.0,
+            "peak_allocated_bytes": 163886592.0,
+            "peak_reserved_bytes": 174063616.0
+          },
+          "parity": {
+            "status": "independent_comparison",
+            "reference": "flex",
+            "independent_components": {
+              "mask": true,
+              "forward": true,
+              "backward": true
+            },
+            "independent_comparison": true,
+            "independent_parity_verified": true,
+            "passed": true,
+            "atol": 0.04,
+            "rtol": 0.04,
+            "tensors": {
+              "output": {
+                "max_absolute": 0.001953125,
+                "finite": true,
+                "relative_l2": 0.0019944768889646547,
+                "passed": true
+              },
+              "dq": {
+                "max_absolute": 0.0078125,
+                "finite": true,
+                "relative_l2": 0.0032143133673697135,
+                "passed": true
+              },
+              "dk": {
+                "max_absolute": 0.0078125,
+                "finite": true,
+                "relative_l2": 0.0032028606803020053,
+                "passed": true
+              },
+              "dv": {
+                "max_absolute": 0.001953125,
+                "finite": true,
+                "relative_l2": 0.00010429387561769838,
+                "passed": true
+              }
+            }
+          }
+        },
+        "tri_grouped": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.6309120059013367,
+            "forward_ms": 0.2788800001144409,
+            "backward_ms": 1.814527988433838,
+            "forward_backward_ms": 2.0940799713134766,
+            "prepare_forward_backward_ms": 2.716607928276062,
+            "wall_ms": 2.7221404016017914,
+            "baseline_allocated_bytes": 44215808.0,
+            "peak_allocated_bytes": 163886592.0,
+            "peak_reserved_bytes": 174063616.0
+          },
+          "parity": {
+            "status": "independent_comparison",
+            "reference": "flex",
+            "independent_components": {
+              "mask": true,
+              "forward": true,
+              "backward": true
+            },
+            "independent_comparison": true,
+            "independent_parity_verified": true,
+            "passed": true,
+            "atol": 0.04,
+            "rtol": 0.04,
+            "tensors": {
+              "output": {
+                "max_absolute": 0.001953125,
+                "finite": true,
+                "relative_l2": 0.0019944768889646547,
+                "passed": true
+              },
+              "dq": {
+                "max_absolute": 0.0078125,
+                "finite": true,
+                "relative_l2": 0.0032143133673697135,
+                "passed": true
+              },
+              "dk": {
+                "max_absolute": 0.0078125,
+                "finite": true,
+                "relative_l2": 0.0032026443748811185,
+                "passed": true
+              },
+              "dv": {
+                "max_absolute": 0.001953125,
+                "finite": true,
+                "relative_l2": 0.00010465991995099397,
+                "passed": true
+              }
+            }
+          }
+        }
+      }
+    },
+    "routed-16384": {
+      "workload": {
+        "batch": 1,
+        "context": 16640,
+        "anchors_per_row": 48,
+        "block_size": 8,
+        "packed_docs_per_row": 1,
+        "image_tokens_per_row": [
+          16384
+        ],
+        "image_spans": 1,
+        "query_shape": [
+          1,
+          32,
+          384,
+          128
+        ],
+        "kv_shape": [
+          1,
+          8,
+          17024,
+          128
+        ],
+        "causal": false,
+        "seed": 754,
+        "physical_anchor_positions": [
+          16389,
+          16394,
+          16399,
+          16405,
+          16410,
+          16415,
+          16421,
+          16426,
+          16431,
+          16437,
+          16442,
+          16447,
+          16453,
+          16458,
+          16463,
+          16469,
+          16474,
+          16479,
+          16484,
+          16490,
+          16495,
+          16500,
+          16506,
+          16511,
+          16516,
+          16522,
+          16527,
+          16532,
+          16538,
+          16543,
+          16548,
+          16554,
+          16559,
+          16564,
+          16569,
+          16575,
+          16580,
+          16585,
+          16591,
+          16596,
+          16601,
+          16607,
+          16612,
+          16617,
+          16623,
+          16628,
+          16633,
+          16639
+        ],
+        "metadata_sha256": "c95542e49f91b894c9c5db0ef7fe6fd8d333442b5f82bfce9d74c16cefb9c103",
+        "layout": "routed_visual_subset",
+        "routed_k": 256,
+        "logical_pairs_per_query_head": {
+          "visual": 98304,
+          "text": 49800,
+          "noise": 3072
+        },
+        "route_source": "fixed seeded eligible visual rows; selection excluded",
+        "generated_inputs": "fixed synthetic projection tensors",
+        "forward_output_storage": "contiguous_BQHD"
+      },
+      "gpu": {
+        "name": "NVIDIA GeForce RTX 4090",
+        "capability": [
+          8,
+          9
+        ],
+        "total_memory_bytes": 50866487296,
+        "multiprocessors": 128,
+        "uuid": "37c4b650-d4b0-fdee-dd0c-a9c8879aa72d"
+      },
+      "counter_status": {
+        "flex": "unmeasured",
+        "tri": "unmeasured",
+        "tri_grouped": "unmeasured"
+      },
+      "arms": {
+        "flex": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.7407200038433075,
+            "forward_ms": 3.928447961807251,
+            "backward_ms": 5.839328050613403,
+            "forward_backward_ms": 9.766047954559326,
+            "prepare_forward_backward_ms": 10.508800029754639,
+            "wall_ms": 10.516694746911526,
+            "baseline_allocated_bytes": 77843968.0,
+            "peak_allocated_bytes": 159492608.0,
+            "peak_reserved_bytes": 165675008.0
+          },
+          "parity": {
+            "status": "unassessed",
+            "reference": null,
+            "passed": null,
+            "tensors": {},
+            "independent_components": null,
+            "independent_comparison": false,
+            "independent_parity_verified": false
+          }
+        },
+        "tri": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.6370239853858948,
+            "forward_ms": 0.3251679986715317,
+            "backward_ms": 2.092495918273926,
+            "forward_backward_ms": 2.4197120666503906,
+            "prepare_forward_backward_ms": 3.0438400506973267,
+            "wall_ms": 3.049498423933983,
+            "baseline_allocated_bytes": 77843968.0,
+            "peak_allocated_bytes": 298210816.0,
+            "peak_reserved_bytes": 308281344.0
+          },
+          "parity": {
+            "status": "independent_comparison",
+            "reference": "flex",
+            "independent_components": {
+              "mask": true,
+              "forward": true,
+              "backward": true
+            },
+            "independent_comparison": true,
+            "independent_parity_verified": true,
+            "passed": true,
+            "atol": 0.04,
+            "rtol": 0.04,
+            "tensors": {
+              "output": {
+                "max_absolute": 0.00390625,
+                "finite": true,
+                "relative_l2": 0.002004269874563106,
+                "passed": true
+              },
+              "dq": {
+                "max_absolute": 0.0078125,
+                "finite": true,
+                "relative_l2": 0.0032236345207776154,
+                "passed": true
+              },
+              "dk": {
+                "max_absolute": 0.00390625,
+                "finite": true,
+                "relative_l2": 0.003222735878988388,
+                "passed": true
+              },
+              "dv": {
+                "max_absolute": 0.001953125,
+                "finite": true,
+                "relative_l2": 0.00010785119895887353,
+                "passed": true
+              }
+            }
+          }
+        },
+        "tri_grouped": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.6257440149784088,
+            "forward_ms": 0.27692800760269165,
+            "backward_ms": 2.1227519512176514,
+            "forward_backward_ms": 2.39956796169281,
+            "prepare_forward_backward_ms": 3.028991937637329,
+            "wall_ms": 3.03543359041214,
+            "baseline_allocated_bytes": 77843968.0,
+            "peak_allocated_bytes": 298210816.0,
+            "peak_reserved_bytes": 308281344.0
+          },
+          "parity": {
+            "status": "independent_comparison",
+            "reference": "flex",
+            "independent_components": {
+              "mask": true,
+              "forward": true,
+              "backward": true
+            },
+            "independent_comparison": true,
+            "independent_parity_verified": true,
+            "passed": true,
+            "atol": 0.04,
+            "rtol": 0.04,
+            "tensors": {
+              "output": {
+                "max_absolute": 0.00390625,
+                "finite": true,
+                "relative_l2": 0.002004269874563106,
+                "passed": true
+              },
+              "dq": {
+                "max_absolute": 0.0078125,
+                "finite": true,
+                "relative_l2": 0.0032236345207776154,
+                "passed": true
+              },
+              "dk": {
+                "max_absolute": 0.00390625,
+                "finite": true,
+                "relative_l2": 0.003222717869460903,
+                "passed": true
+              },
+              "dv": {
+                "max_absolute": 0.001953125,
+                "finite": true,
+                "relative_l2": 0.00010742487954866627,
+                "passed": true
+              }
+            }
+          }
+        }
+      }
+    },
+    "packed-ragged": {
+      "workload": {
+        "batch": 1,
+        "context": 8192,
+        "anchors_per_row": 256,
+        "block_size": 8,
+        "packed_docs_per_row": 2,
+        "image_tokens_per_row": [
+          4096
+        ],
+        "image_spans": 2,
+        "query_shape": [
+          1,
+          32,
+          2048,
+          128
+        ],
+        "kv_shape": [
+          1,
+          8,
+          10240,
+          128
+        ],
+        "causal": false,
+        "seed": 754,
+        "physical_anchor_positions": [
+          1047,
+          1071,
+          1095,
+          1119,
+          1143,
+          1167,
+          1191,
+          1215,
+          1239,
+          1263,
+          1287,
+          1311,
+          1335,
+          1359,
+          1383,
+          1407,
+          1431,
+          1455,
+          1479,
+          1503,
+          1527,
+          1551,
+          1575,
+          1599,
+          1623,
+          1647,
+          1671,
+          1695,
+          1719,
+          1743,
+          1767,
+          1791,
+          1815,
+          1839,
+          1863,
+          1887,
+          1911,
+          1935,
+          1959,
+          1983,
+          2007,
+          2031,
+          2055,
+          2079,
+          2103,
+          2127,
+          2151,
+          2175,
+          2199,
+          2223,
+          2247,
+          2271,
+          2295,
+          2319,
+          2343,
+          2367,
+          2391,
+          2415,
+          2439,
+          2463,
+          2487,
+          2511,
+          2535,
+          2559,
+          2583,
+          2607,
+          2631,
+          2655,
+          2679,
+          2703,
+          2727,
+          2751,
+          2775,
+          2799,
+          2823,
+          2847,
+          2871,
+          2895,
+          2919,
+          2943,
+          2967,
+          2991,
+          3015,
+          3039,
+          3063,
+          3087,
+          3111,
+          3135,
+          3159,
+          3183,
+          3207,
+          3231,
+          3255,
+          3279,
+          3303,
+          3327,
+          3351,
+          3375,
+          3399,
+          3423,
+          3447,
+          3471,
+          3495,
+          3519,
+          3543,
+          3567,
+          3591,
+          3615,
+          3639,
+          3663,
+          3687,
+          3711,
+          3735,
+          3759,
+          3783,
+          3807,
+          3831,
+          3855,
+          3879,
+          3903,
+          3927,
+          3951,
+          3975,
+          3999,
+          4023,
+          4047,
+          4071,
+          4095,
+          5143,
+          5167,
+          5191,
+          5215,
+          5239,
+          5263,
+          5287,
+          5311,
+          5335,
+          5359,
+          5383,
+          5407,
+          5431,
+          5455,
+          5479,
+          5503,
+          5527,
+          5551,
+          5575,
+          5599,
+          5623,
+          5647,
+          5671,
+          5695,
+          5719,
+          5743,
+          5767,
+          5791,
+          5815,
+          5839,
+          5863,
+          5887,
+          5911,
+          5935,
+          5959,
+          5983,
+          6007,
+          6031,
+          6055,
+          6079,
+          6103,
+          6127,
+          6151,
+          6175,
+          6199,
+          6223,
+          6247,
+          6271,
+          6295,
+          6319,
+          6343,
+          6367,
+          6391,
+          6415,
+          6439,
+          6463,
+          6487,
+          6511,
+          6535,
+          6559,
+          6583,
+          6607,
+          6631,
+          6655,
+          6679,
+          6703,
+          6727,
+          6751,
+          6775,
+          6799,
+          6823,
+          6847,
+          6871,
+          6895,
+          6919,
+          6943,
+          6967,
+          6991,
+          7015,
+          7039,
+          7063,
+          7087,
+          7111,
+          7135,
+          7159,
+          7183,
+          7207,
+          7231,
+          7255,
+          7279,
+          7303,
+          7327,
+          7351,
+          7375,
+          7399,
+          7423,
+          7447,
+          7471,
+          7495,
+          7519,
+          7543,
+          7567,
+          7591,
+          7615,
+          7639,
+          7663,
+          7687,
+          7711,
+          7735,
+          7759,
+          7783,
+          7807,
+          7831,
+          7855,
+          7879,
+          7903,
+          7927,
+          7951,
+          7975,
+          7999,
+          8023,
+          8047,
+          8071,
+          8095,
+          8119,
+          8143,
+          8167,
+          8191
+        ],
+        "metadata_sha256": "a6375565f39b15867f26b967430bad2766d8090ecab81cd033c970b682fdf087",
+        "layout": "exact",
+        "routed_k": null,
+        "logical_pairs_per_query_head": {
+          "visual": 3153232,
+          "text": 2112176,
+          "noise": 16384
+        },
+        "route_source": null,
+        "generated_inputs": "fixed synthetic projection tensors",
+        "forward_output_storage": "contiguous_BQHD"
+      },
+      "gpu": {
+        "name": "NVIDIA GeForce RTX 4090",
+        "capability": [
+          8,
+          9
+        ],
+        "total_memory_bytes": 50866487296,
+        "multiprocessors": 128,
+        "uuid": "37c4b650-d4b0-fdee-dd0c-a9c8879aa72d"
+      },
+      "counter_status": {
+        "tri_grouped": "unmeasured",
+        "tri_grouped_contiguous": "unmeasured"
+      },
+      "arms": {
+        "tri_grouped": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.5098399817943573,
+            "forward_ms": 1.561087965965271,
+            "backward_ms": 14.030863761901855,
+            "forward_backward_ms": 15.599632263183594,
+            "prepare_forward_backward_ms": 16.124943733215332,
+            "wall_ms": 16.133693046867847,
+            "baseline_allocated_bytes": 75575808.0,
+            "peak_allocated_bytes": 252035584.0,
+            "peak_reserved_bytes": 253755392.0
+          },
+          "parity": {
+            "status": "unassessed",
+            "reference": null,
+            "passed": null,
+            "tensors": {},
+            "independent_components": null,
+            "independent_comparison": false,
+            "independent_parity_verified": false
+          }
+        },
+        "tri_grouped_contiguous": {
+          "status": "ok",
+          "median": {
+            "prepare_ms": 0.6261759996414185,
+            "forward_ms": 1.2984319925308228,
+            "backward_ms": 13.208640098571777,
+            "forward_backward_ms": 14.505536079406738,
+            "prepare_forward_backward_ms": 15.109552383422852,
+            "wall_ms": 15.1171600446105,
+            "baseline_allocated_bytes": 75575808.0,
+            "peak_allocated_bytes": 252068352.0,
+            "peak_reserved_bytes": 253755392.0
+          },
+          "parity": {
+            "status": "shared_implementation",
+            "reference": "tri_grouped",
+            "independent_components": {
+              "mask": false,
+              "forward": true,
+              "backward": false
+            },
+            "independent_comparison": false,
+            "independent_parity_verified": false,
+            "passed": true,
+            "atol": 0.04,
+            "rtol": 0.04,
+            "tensors": {
+              "output": {
+                "max_absolute": 0.0,
+                "finite": true,
+                "relative_l2": 0.0,
+                "passed": true
+              },
+              "dq": {
+                "max_absolute": 0.0,
+                "finite": true,
+                "relative_l2": 0.0,
+                "passed": true
+              },
+              "dk": {
+                "max_absolute": 0.0009765625,
+                "finite": true,
+                "relative_l2": 2.662931482602325e-05,
+                "passed": true
+              },
+              "dv": {
+                "max_absolute": 0.00048828125,
+                "finite": true,
+                "relative_l2": 2.387365670405453e-05,
+                "passed": true
+              }
+            }
+          }
+        }
+      }
     }
   }
 }

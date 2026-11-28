@@ -148,6 +148,27 @@ def _layer_compile_review(raw, training):
     return {"windows": result, "pooled_positions_per_s": pooled}
 
 
+def _context_attention_sweep(raw):
+    names = [f"{layout}-{length}" for layout in ("exact", "routed") for length in (512, 1024, 4096, 8192, 16384)]
+    names.append("packed-ragged")
+    result = {}
+    for name in names:
+        payload = _read(raw, f"context_attention_{name}")
+        workload = payload["workload"]
+        if name != "packed-ragged":
+            length = int(name.rsplit("-", 1)[1])
+            assert workload["image_tokens_per_row"] == [length]
+            assert workload["routed_k"] == (256 if name.startswith("routed-") else None)
+        result[name] = {
+            "workload": workload,
+            "gpu": payload["gpu"],
+            "counter_status": {arm: row["status"] for arm, row in payload["counters"].items()},
+            "arms": {arm: {key: row[key] for key in ("status", "median", "parity") if key in row}
+                     for arm, row in payload["arms"].items()},
+        }
+    return result
+
+
 def _probe(raw, name):
     report = _read(raw, name)
     rows = report["samples"]
@@ -219,6 +240,9 @@ def summarize(raw):
         out["draft_layer_compile_review"] = _layer_compile_review(raw, out["training"])
     if (raw / "sync_final_cuda.xml.gz").is_file():
         out["qa"]["sync_final_cuda"] = _junit(raw, "sync_final_cuda")
+    if (raw / "context_attention_exact-512.json.gz").is_file():
+        out["context_attention_sweep"] = _context_attention_sweep(raw)
+        out["qa"]["context_attention_cuda"] = _junit(raw, "context_attention_cuda")
     return out
 
 
