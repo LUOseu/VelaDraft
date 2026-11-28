@@ -36,7 +36,7 @@ def matched_tokens(case, baseline):
     return sum(row["tokens"] == control[key]["tokens"] for key, row in actual.items())
 
 
-def actual_compact_rows(case):
+def actual_compact_rows(case, *, visual_token_key="image_tokens"):
     before, after = (budget(case[k]) for k in ("server_info_before", "server_info_after"))
     change = {k: after[k] - before[k] for k in (
         "compacted_batches", "mixed_batches", "fallback_batches", "target_rows", "rectangular_rows",
@@ -47,7 +47,7 @@ def actual_compact_rows(case):
         meta = row["native_meta"]
         counts = meta["spec_cap_lens_histogram"]
         actual = sum(i * count for i, count in enumerate(counts))
-        expected = 3 if meta["image_tokens"] >= 256 else 6
+        expected = 3 if meta[visual_token_key] >= 256 else 6
         if set(i for i, count in enumerate(counts) if count) != {expected} or sum(counts) != meta["spec_verify_ct"]:
             raise ValueError("Native cap histogram does not match per-request visual policy.")
         forwarded += actual

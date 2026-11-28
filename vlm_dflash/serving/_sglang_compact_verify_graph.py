@@ -100,6 +100,7 @@ def eager_compact_triton(forward, backend, compact, layout, *args, **kwargs):
 
 class CompactTargetGraph:
     def __init__(self, runner, compact, bucket, block):
+        self.runner = runner
         self.backend = runner.attn_backend
         self.bucket = bucket
         self.page_size = runner.token_to_kv_pool.page_size
@@ -144,10 +145,7 @@ class CompactTargetGraph:
         stage_compact_rows(self.batch, compact, layout.widths, self.meta.qo_indptr, self.page_size)
         self.meta.kv_indptr.copy_(source.kv_indptr)
         self.meta.kv_indices[:used_prefix].copy_(source.kv_indices[:used_prefix])
-        if self.graph is None:
-            with _preplanned_metadata(self.backend, self.batch, self.meta):
-                self._capture(forward, router, *args, **kwargs)
-        self.graph.replay()
+        self._launch(forward, router, *args, **kwargs)
         rows = layout.rows.numel()
         if router is not None:
             router.pending = (True, self.query[:rows])
@@ -157,6 +155,23 @@ class CompactTargetGraph:
         return replace(self.output, can_run_graph=True, logits_output=replace(
             fields, next_token_logits=fields.next_token_logits[:rows], hidden_states=fields.hidden_states[:rows],
         ))
+
+    def _launch(self, forward, router, *args, **kwargs):
+        timer = self.runner.device_timer
+        if self.graph is None:
+            # The eager timer queries CUDA events when a forward ends.
+            # Keep its events and accounting outside warmup and capture.
+            self.runner.device_timer = None
+            try:
+                with _preplanned_metadata(self.backend, self.batch, self.meta):
+                    self._capture(forward, router, *args, **kwargs)
+            finally:
+                self.runner.device_timer = timer
+        if timer is None:
+            self.graph.replay()
+        else:
+            with timer.wrap(metadata={"category": "target_verify"}):
+                self.graph.replay()
 
     def _capture(self, forward, router, *args, **kwargs):
         device = self.batch.input_ids.device

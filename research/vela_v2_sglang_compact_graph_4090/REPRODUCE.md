@@ -2,7 +2,7 @@
 
 使用 SGLang 0.5.23、Qwen3-VL-8B 和 DFlash 第 75,000 步发布权重。按输入准备手册生成原生 draft 目录和 16 张短图面板。CUDA 运行采用同一份本地模型和数据。引擎选项为 Triton、16 行 KV 页和 PyTorch sampling backend。关闭内建目标图，保持路由 `attention:32:33` 和 Triton 页上打分。 [模型及面板准备](../vela_v2_sglang_4090/REPRODUCE.md) · [精确引擎选项](raw/options.json.gz)
 
-在 GPU 主机上解压以下启动脚本。脚本中的 `base` 和 `envdir` 对应该次实验资产与 Python 环境。将提交 `d692053` 的运行源码和本目录的审计脚本放在 `WORK/code`，并创建空的 `WORK/out`。从代码根目录可用 `gzip -dc .../raw/source.sha256.gz | sha256sum -c -` 核对关键实现与实测版本。
+在 GPU 主机上解压以下启动脚本。脚本中的 `base` 和 `envdir` 对应该次实验资产与 Python 环境。将提交 `d692053` 的运行源码和提交 `748efd0` 的本目录审计脚本放在 `WORK/code`，并创建空的 `WORK/out`。从代码根目录可用 `gzip -dc .../raw/source.sha256.gz | sha256sum -c -` 核对关键实现与实测版本。
 
 ```bash
 mkdir -p "$WORK/out"

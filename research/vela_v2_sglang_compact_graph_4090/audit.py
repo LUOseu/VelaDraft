@@ -1,5 +1,6 @@
 """Compare eager compact and graph outputs and inspect excluded real KV slots."""
 
+from contextlib import nullcontext
 import json
 from pathlib import Path
 import sys
@@ -20,6 +21,29 @@ _install = NativeVerifyBudget.install
 
 def same_bytes(expected, actual):
     return torch.equal(expected.view(torch.uint8), actual.view(torch.uint8))
+
+
+class ReplayIntervals:
+    def __init__(self):
+        self.started = 0
+
+    def on_interval_start(self, interval):
+        self.started += 1
+
+    def on_interval_ready(self, interval):
+        pass
+
+
+def timed(call):
+    start, end = (torch.cuda.Event(enable_timing=True) for _ in range(2))
+    start.record()
+    result = call()
+    end.record()
+    return result, (start, end)
+
+
+def milliseconds(events):
+    return events[0].elapsed_time(events[1])
 
 
 def install(budget, worker, runner):
@@ -56,7 +80,9 @@ def install(budget, worker, runner):
         protected_before = [value[protected_indices] for value in buffers]
         live_before = [value[live_indices] for value in buffers]
         compact = compact_forward_batch(batch, runner, layout)
-        expected = eager_compact_triton(direct, runner.attn_backend, compact, layout, *args, **kwargs)
+        expected, eager_time = timed(
+            lambda: eager_compact_triton(direct, runner.attn_backend, compact, layout, *args, **kwargs)
+        )
         predictions = expected.logits_output.next_token_logits.argmax(-1)
         live_expected = [value[live_indices] for value in buffers]
         del expected
@@ -70,22 +96,30 @@ def install(budget, worker, runner):
             entry.meta.kv_indptr.copy_(backend.forward_metadata.kv_indptr)
             entry.meta.kv_indices[:prefix_rows].copy_(backend.forward_metadata.kv_indices[:prefix_rows])
             with _preplanned_metadata(backend, entry.batch, entry.meta):
-                padded = direct(entry.batch, *args, **kwargs)
+                padded, padded_time = timed(lambda: direct(entry.batch, *args, **kwargs))
             padded_predictions = padded.logits_output.next_token_logits[:live.numel()].argmax(-1)
             padded_expected = [value[live_indices] for value in buffers]
             del padded
         for value, saved in zip(buffers, live_before, strict=True):
             value[live_indices] = saved
-        result = forward(batch, *args, **kwargs)
+        timer = runner.device_timer
+        observer = ReplayIntervals()
+        with timer.capture(observer) if timer is not None else nullcontext():
+            result, graph_time = timed(lambda: forward(batch, *args, **kwargs))
         if result.can_run_graph:
             actual = result.logits_output.next_token_logits.argmax(-1)
             live_actual = [value[live_indices] for value in buffers]
+            matches = int((actual == predictions).sum())
             print("VELA_COMPACT_GRAPH_AUDIT " + json.dumps({
                 "batch": batch.batch_size, "widths": widths, "bucket": key[1], "evaluated_rows": actual.numel(),
                 "reused_graph": entry is not None,
                 "kv_layers": len(layers),
-                "same_top1_rows": int((actual == predictions).sum()),
+                "same_top1_rows": matches,
                 "same_padded_top1_rows": None if entry is None else int((actual == padded_predictions).sum()),
+                "native_timer_intervals": None if timer is None else observer.started,
+                "eager_target_ms": milliseconds(eager_time),
+                "padded_eager_target_ms": None if entry is None else milliseconds(padded_time),
+                "graph_target_ms": milliseconds(graph_time),
                 "protected_real_slots": slots.numel(),
                 "protected_slots_equal": all(same_bytes(saved, value[protected_indices])
                                              for saved, value in zip(protected_before, buffers, strict=True)),

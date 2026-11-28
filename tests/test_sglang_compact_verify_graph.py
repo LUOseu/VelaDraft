@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from dataclasses import dataclass
 from types import SimpleNamespace as NS
 
@@ -5,7 +6,7 @@ import pytest
 import torch
 
 from vlm_dflash.serving._sglang_compact_verify_graph import (
-    CompactGraphConfig, eager_compact_triton, stage_compact_rows,
+    CompactGraphConfig, CompactTargetGraph, eager_compact_triton, stage_compact_rows,
 )
 
 
@@ -82,3 +83,44 @@ def test_compact_eager_preserves_offsets_through_native_target_verify_replan():
     assert backend.forward_metadata is original
     backend.init_forward_metadata(NS(spec_info=None))
     assert backend.forward_metadata is original
+
+
+@pytest.mark.parametrize("capture_fails", [False, True])
+def test_native_device_timer_wraps_only_live_replays(capture_fails):
+    trace = []
+
+    class Timer:
+        @contextmanager
+        def wrap(self, *, metadata):
+            trace.append(metadata)
+            yield
+            trace.append("timed end")
+
+    timer = Timer()
+    entry = object.__new__(CompactTargetGraph)
+    entry.runner = NS(device_timer=timer)
+    entry.backend = NS(forward_metadata="dense", init_forward_metadata=lambda _: None)
+    entry.batch = NS(spec_info=object())
+    entry.meta = "compact"
+    entry.graph = None
+
+    def capture(forward, router):
+        assert entry.runner.device_timer is None
+        assert entry.backend.forward_metadata == "compact"
+        trace.append("capture")
+        if capture_fails:
+            raise RuntimeError("capture failed")
+        entry.graph = NS(replay=lambda: trace.append("replay"))
+
+    entry._capture = capture
+    if capture_fails:
+        with pytest.raises(RuntimeError, match="capture failed"):
+            entry._launch(None, None)
+        assert trace == ["capture"]
+    else:
+        entry._launch(None, None)
+        entry._launch(None, None)
+        interval = [{"category": "target_verify"}, "replay", "timed end"]
+        assert trace == ["capture", *interval, *interval]
+    assert entry.runner.device_timer is timer
+    assert entry.backend.forward_metadata == "dense"
