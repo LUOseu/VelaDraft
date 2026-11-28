@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure one native SGLang 0.5.23 arm under concurrent image workloads."""
+"""Measure one native SGLang 0.5.23 arm on concurrent image or Video-MME requests."""
 
 from __future__ import annotations
 
@@ -12,17 +12,23 @@ import os
 import random
 import sys
 import time
-from contextlib import aclosing
+from contextlib import ExitStack, aclosing, contextmanager
 from copy import deepcopy
 from importlib import metadata
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts import benchmark_native_visual_vllm_load as common
 from vlm_dflash.eval.native import digest, load_sessions, save, target_stop_token_ids
 from vlm_dflash.eval.native_runtime import prepare_visual_requests
+from vlm_dflash.eval.native_video import (
+    audit_video_tokenization, expected_video_geometry, grade_video_case, prepare_video_requests,
+)
+from vlm_dflash.eval.video_mme import load_video_mme
 
 FORMAT = "veladraft-native-visual-sglang-load-v1"
+VIDEO_FORMAT = "veladraft-native-video-sglang-load-v1"
 SGLANG_VERSION = "0.5.23"
 LAYER_ENV = "VELA_SGLANG_TARGET_LAYERS"
 CAPTURE_ENV = "VELA_SGLANG_CAPTURE_ONLY"
@@ -43,7 +49,7 @@ workload_cases = common.workload_cases
 
 DEFINITIONS = {
     **common.DEFINITIONS,
-    "submit_s": "Frontend time immediately before awaiting Engine.async_generate. Native image processing and queueing follow.",
+    "submit_s": "Frontend time immediately before awaiting Engine.async_generate. Native multimodal processing and queueing follow.",
     "ttft_ms": "Submit to the first SGLang incremental chunk containing at least one native output ID.",
     "e2e_ms": "Submit to the chunk with a native finish reason, even when that chunk has zero output IDs.",
     "tpot_ms": "(E2E minus TTFT) divided by emitted output IDs minus one for completed requests with at least two IDs.",
@@ -72,6 +78,14 @@ def engine_configuration(args):
         "mm_preprocess_cache_size_mb": 0, "limit_mm_data_per_request": {"image": 1, "video": 0, "audio": 0},
         "mm_process_config": {"image": {"min_pixels": args.min_pixels, "max_pixels": args.max_pixels}},
     }
+    if args.video_mme is not None:
+        options.update(
+            limit_mm_data_per_request={"image": 0, "video": 1, "audio": 0},
+            mm_process_config={"video": {
+                "nframes": args.video_frames, "resized_height": args.video_height, "resized_width": args.video_width,
+                "do_resize": False,
+            }},
+        )
     layers = None
     if args.draft is not None:
         config = json.loads((args.draft / "config.json").read_text())
@@ -109,6 +123,19 @@ def engine_configuration(args):
     return options, {
         "SGLANG_PLUGINS": "velaserve", LAYER_ENV: layers, CAPTURE_ENV: capture, "SGLANG_SIMULATE_ACC_LEN": "-1",
     }
+
+
+@contextmanager
+def video_decoder_context(args, report):
+    if args.video_mme is None:
+        yield
+        return
+    from sglang.srt.utils import video_decoder
+
+    backend = video_decoder._BACKEND if args.video_decoder == "auto" else args.video_decoder
+    report["video_decoder"] = {"backend": backend, "version": metadata.version(backend)}
+    with patch.object(video_decoder, "_BACKEND", backend):
+        yield
 
 
 def record_chunk(row, chunk, received_s):
@@ -173,8 +200,11 @@ async def measure_request(engine, sampling, session, request_id, offered_s, orig
     deadline = row["submit_s"] + timeout
 
     async def consume():
+        (kind, media), = request["multi_modal_data"].items()
+        if kind not in ("image", "video"):
+            raise ValueError("Native measurement expects a single image or video payload.")
         stream = await engine.async_generate(
-            prompt=request["prompt"], image_data=request["multi_modal_data"]["image"],
+            prompt=request["prompt"], **{f"{kind}_data": media},
             sampling_params=sampling, rid=request_id, stream=True,
         )
         async with aclosing(stream) as outputs:
@@ -295,11 +325,14 @@ def run_sweep(args, report, sessions):
     import sglang
     import torch
 
+    is_video = args.video_mme is not None
+    sources = (*SGLANG_SOURCES, "srt/utils/video_decoder.py") if is_video else SGLANG_SOURCES
     report["sglang"] = distribution.version
     report["sglang_source_sha256"] = {
-        name: digest(Path(sglang.__file__).parent / name) for name in SGLANG_SOURCES
+        name: digest(Path(sglang.__file__).parent / name) for name in sources
     }
-    inputs = prepare_visual_requests(args.target, sessions)
+    prepare = prepare_video_requests if is_video else prepare_visual_requests
+    inputs = prepare(args.target, sessions)
     report["session_prompts_sha256"] = {
         session["id"]: hashlib.sha256(request["prompt"].encode()).hexdigest()
         for session, request in zip(sessions, inputs, strict=True)
@@ -308,7 +341,11 @@ def run_sweep(args, report, sessions):
     random.Random(args.seed).shuffle(order)
     measured_inputs = [order[index % len(order)] for index in range(args.requests)]
     engine = sglang.Engine(**deepcopy(report["configuration"]))
-    try:
+    with ExitStack() as stack:
+        stack.callback(engine.shutdown)
+        if is_video:
+            observed = stack.enter_context(audit_video_tokenization(engine.tokenizer_manager))
+            answers = {session["id"]: session["answer"] for session in sessions}
         device = torch.cuda.get_device_properties(0)
         report["device"] = {"name": device.name, "uuid": str(device.uuid), "total_memory_bytes": device.total_memory}
         report["torch"] = torch.__version__
@@ -323,10 +360,14 @@ def run_sweep(args, report, sessions):
         report["startup_server_info"] = before
 
         def measure(requests, case_id, *, concurrency=None, offsets_s=None):
-            return engine.loop.run_until_complete(measure_case(
+            result = engine.loop.run_until_complete(measure_case(
                 engine, report["sampling"], requests, case_id, args.timeout,
                 concurrency=concurrency, offsets_s=offsets_s,
             ))
+            if is_video:
+                grade_video_case(result, answers, engine.tokenizer_manager.tokenizer, observed,
+                                 report["expected_native_video"])
+            return result
 
         if args.warmup:
             warmup_inputs = [order[index % len(order)] for index in range(args.warmup)]
@@ -350,15 +391,21 @@ def run_sweep(args, report, sessions):
                 save(args.output, report)
                 if any("abort_error" in row for row in result["requests"]):
                     raise RuntimeError("Native abort cleanup failed during the recorded case")
-    finally:
-        engine.shutdown()
 
 
 def run(args):
     if args.output.exists():
         raise FileExistsError(args.output)
     options, environment = engine_configuration(args)
-    sessions = load_sessions(args.source, args.images_dir, args.limit)
+    is_video = args.video_mme is not None
+    if is_video:
+        source = args.video_mme
+        sessions = load_video_mme(source, args.videos_dir, args.video_id)
+        if args.limit is not None:
+            sessions = sessions[:args.limit]
+    else:
+        source = args.source
+        sessions = load_sessions(source, args.images_dir, args.limit)
     stop_ids = target_stop_token_ids(args.target)
     sampling = {"temperature": 0.0, "top_k": 1, "top_p": 1.0, "min_p": 0.0, "max_new_tokens": args.new_tokens,
                 "stop_token_ids": stop_ids, "ignore_eos": False, "sampling_seed": args.seed}
@@ -367,12 +414,13 @@ def run(args):
     target_metadata = ("preprocessor_config.json", "processor_config.json", "tokenizer_config.json", "tokenizer.json",
                        "chat_template.jinja")
     report = {
-        "format": FORMAT, "status": "running", "definitions": DEFINITIONS, "arm": ARM_NAMES[args.arm],
+        "format": VIDEO_FORMAT if is_video else FORMAT, "status": "running",
+        "definitions": DEFINITIONS, "arm": ARM_NAMES[args.arm],
         "configuration": options, "environment": environment, "sampling": sampling,
         "workload_seed": args.seed, "timeout_seconds": args.timeout, "repeats": args.repeats,
         "requests_per_case": args.requests, "warmup_requests": args.warmup, "workloads": list(workload_cases(args)),
         "harness_sha256": digest(Path(__file__)), "shared_load_harness_sha256": digest(common.__file__),
-        "source_sha256": digest(args.source), "target_config_sha256": digest(args.target / "config.json"),
+        "source_sha256": digest(source), "target_config_sha256": digest(args.target / "config.json"),
         "target_generation_config_sha256": digest(args.target / "generation_config.json"),
         "target_processor_files_sha256": {
             name: digest(args.target / name) for name in target_metadata if (args.target / name).is_file()
@@ -380,8 +428,18 @@ def run(args):
         "draft_config_sha256": digest(draft / "config.json") if draft is not None else None,
         "draft_checkpoint_sha256": digest(draft_weights) if draft_weights is not None and draft_weights.is_file() else None,
         "engine_options_sha256": digest(args.engine_options) if args.engine_options is not None else None,
-        "session_images": {session["id"]: session["image_sha256"] for session in sessions}, "cases": [],
+        "cases": [],
     }
+    if is_video:
+        report["expected_native_video"] = expected_video_geometry(
+            args.target, args.video_frames, args.video_height, args.video_width,
+        )
+        report["video_mme_questions"] = {
+            session["id"]: {key: session[key] for key in ("video_id", "video_sha256", "duration", "task_type", "answer")}
+            for session in sessions
+        }
+    else:
+        report["session_images"] = {session["id"]: session["image_sha256"] for session in sessions}
     if args.arm == "borrowed" or environment[CAPTURE_ENV] == "1":
         worker = Path(__file__).resolve().parents[1] / "vlm_dflash/serving/sglang_worker.py"
         report["plugin_source_sha256"] = digest(worker)
@@ -397,7 +455,8 @@ def run(args):
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = value
-        run_sweep(args, report, sessions)
+        with video_decoder_context(args, report):
+            run_sweep(args, report, sessions)
     except (Exception, KeyboardInterrupt) as error:
         report.update(status="failed", error=common.describe_error(error))
         save(args.output, report)
@@ -414,13 +473,23 @@ def run(args):
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    for flag in ("target", "source", "images-dir", "output"):
+    for flag in ("target", "output"):
         parser.add_argument("--" + flag, type=Path, required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--source", type=Path, help="Prepared image session JSONL.")
+    source.add_argument("--video-mme", type=Path, help="Official Video-MME v1 annotation parquet.")
+    parser.add_argument("--images-dir", type=Path)
+    parser.add_argument("--videos-dir", type=Path)
+    parser.add_argument("--video-id", action="append", help="Official numbered video ID. May be repeated.")
+    parser.add_argument("--video-frames", type=int, default=128)
+    parser.add_argument("--video-height", type=int, default=448)
+    parser.add_argument("--video-width", type=int, default=672)
+    parser.add_argument("--video-decoder", choices=("auto", "decord"), default="auto")
     parser.add_argument("--arm", choices=tuple(ARM_NAMES), help="Inference arm. Omit for AR with no draft.")
     parser.add_argument("--draft", type=Path, help="Local SGLang DFlash checkpoint directory.")
     parser.add_argument("--visual-target-layers", help="Borrowed visual target layers in draft-layer order.")
     parser.add_argument("--engine-options", type=Path, help="Local JSON file with additional SGLang Engine options.")
-    parser.add_argument("--limit", type=int, default=16, help="Number of prepared sessions to cycle through.")
+    parser.add_argument("--limit", type=int, help="Number of prepared sessions to cycle through. Images default to 16.")
     parser.add_argument("--requests", type=int, default=128, help="Number of offered requests per workload.")
     parser.add_argument("--concurrency", type=int, nargs="*", default=[1, 8, 16, 32, 64],
                         help="Closed-loop client counts. Pass without values to skip closed-loop cases.")
@@ -440,6 +509,19 @@ def parse_args(argv=None):
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.6, help="SGLang static memory fraction.")
     parser.add_argument("--target-graph", action="store_true", help="Allow native CUDA graphs. Defaults to eager.")
     args = parser.parse_args(argv)
+    if args.source is not None:
+        if args.images_dir is None or args.videos_dir is not None or args.video_id is not None:
+            parser.error("--source uses --images-dir.")
+        if args.limit is None:
+            args.limit = 16
+    else:
+        if args.videos_dir is None or args.images_dir is not None:
+            parser.error("--video-mme uses --videos-dir.")
+        # The pinned raw-video loader rounds to 28; Qwen3-VL patches merge on 32.
+        spatial_unit = math.lcm(28, 32)
+        if (args.video_frames < 2 or args.video_frames % 2 or min(args.video_height, args.video_width) < spatial_unit
+                or args.video_height % spatial_unit or args.video_width % spatial_unit):
+            parser.error("Use a positive even video frame count and dimensions aligned to both 28 and 32.")
     if args.arm is None:
         args.arm = "ar" if args.draft is None else "projected"
         if args.draft is not None and (args.visual_target_layers or os.environ.get(LAYER_ENV)):
@@ -448,7 +530,8 @@ def parse_args(argv=None):
         parser.error("AR uses no draft. Projected and borrowed arms require --draft.")
     if args.visual_target_layers and args.arm != "borrowed":
         parser.error("--visual-target-layers requires the borrowed arm")
-    if min(args.limit, args.requests, args.repeats, args.new_tokens, args.max_model_len, args.max_num_seqs,
+    if min(args.limit if args.limit is not None else 1, args.requests, args.repeats, args.new_tokens,
+           args.max_model_len, args.max_num_seqs,
            args.min_pixels) < 1 or not 0 < args.gpu_memory_utilization <= 1:
         parser.error("Request, model, worker and image sizes must be positive, with GPU utilization in (0, 1].")
     if args.speculative_tokens is not None and args.speculative_tokens < 1:

@@ -34,6 +34,67 @@ def test_parser_builds_matching_load_plans_and_rejects_missing_draft(tmp_path):
         bench.parse_args(required + ["--seed", "-1"])
 
 
+def test_native_video_config_preserves_geometry_and_one_media_input(tmp_path):
+    target = tmp_path / "target"
+    target.mkdir()
+    options = [
+        "--target", str(target), "--video-mme", str(tmp_path / "official.parquet"),
+        "--videos-dir", str(tmp_path / "videos"), "--video-id", "625",
+        "--video-frames", "256", "--video-height", "448", "--video-width", "672",
+        "--video-decoder", "decord", "--output", str(tmp_path / "run.json"),
+    ]
+    args = bench.parse_args(options)
+    config, _ = bench.engine_configuration(args)
+    assert config["limit_mm_data_per_request"] == {"image": 0, "video": 1, "audio": 0}
+    assert config["mm_process_config"] == {
+        "video": {"nframes": 256, "resized_height": 448, "resized_width": 672, "do_resize": False}
+    }
+    assert args.video_id == ["625"]
+    with pytest.raises(SystemExit):
+        bench.parse_args([*options, "--video-frames", "255"])
+    with pytest.raises(SystemExit):
+        bench.parse_args([*options, "--source", str(tmp_path / "images.jsonl")])
+
+
+def test_video_tokenized_request_records_native_offsets_and_grid():
+    from vlm_dflash.eval.native_video import observe_tokenized_video
+
+    item = SimpleNamespace(is_video=lambda: True, offsets=[(2, 5), (8, 11)], video_grid_thw=[[2, 4, 4]])
+    tokenized = SimpleNamespace(input_ids=list(range(15)), mm_inputs=SimpleNamespace(mm_items=[item]))
+    result = observe_tokenized_video(tokenized, 0.125)
+    assert result["video_tokens"] == 8
+    assert result["prompt_tokens"] == 15
+    assert result["video_grid_thw"] == [[2, 4, 4]]
+    assert result["spans"] == [[2, 5], [8, 11]]
+    assert result["tokenization_seconds"] == 0.125
+    item.offsets = [(2, 5), (5, 8)]
+    with pytest.raises(ValueError, match="overlap"):
+        observe_tokenized_video(tokenized, 0.125)
+
+
+def test_video_case_keeps_offered_and_official_answered_denominators_separate():
+    from vlm_dflash.eval.native_video import grade_video_case
+
+    geometry = {"video_tokens": 8, "video_grid_thw": [[2, 4, 4]]}
+    rows = [
+        {"id": "r1", "session_id": "v-1", "tokens": [1], "status": "completed", "prompt_token_count": 15},
+        {"id": "r2", "session_id": "v-2", "tokens": [2], "status": "completed", "prompt_token_count": 15},
+        {"id": "r3", "session_id": "v-3", "tokens": [3], "status": "failed", "prompt_token_count": 15},
+    ]
+    observation = {"r1": {**geometry, "prompt_tokens": 15}, "r2": {**geometry, "prompt_tokens": 16}}
+    tokenizer = SimpleNamespace(decode=lambda ids, **_: {1: "D", 2: "unknown", 3: "B"}[ids[0]])
+    result = {"requests": rows, "summary": {}}
+    grade_video_case(result, {"v-1": "D", "v-2": "A", "v-3": "B"}, tokenizer, observation, geometry)
+    assert not observation
+    assert [r["answer_choice"] for r in rows] == ["D", "", ""]
+    assert [r["video_geometry_matches"] for r in rows] == [True, False, False]
+    assert result["summary"]["video_mme"] == {
+        "offered": 3, "unique_questions": 3, "official_answered": 1, "correct": 1,
+        "official_answered_only_accuracy": 1.0, "offered_accuracy": pytest.approx(1 / 3),
+        "matching_native_video_geometry": 1,
+    }
+
+
 def test_local_arms_pin_stream_mode_and_use_same_native_draft(tmp_path, monkeypatch):
     required = required_args(tmp_path)
     (tmp_path / "target").mkdir()
@@ -140,6 +201,21 @@ def test_native_incremental_tokens_and_metrics_use_frontend_reception_times():
     assert case["summary"]["tpot_ms"]["p99"] == pytest.approx((90 - 40) / 3)
     assert case["summary"]["output_tokens_per_second"] == pytest.approx(4 / 0.09)
     assert case["summary"]["speculative"]["accepted"] == 2
+
+
+def test_native_stream_routes_a_video_through_engine_video_data():
+    class Engine:
+        async def async_generate(self, **kwargs):
+            assert kwargs["video_data"] == "/videos/625.mp4"
+            assert "image_data" not in kwargs
+            async def stream():
+                yield output(kwargs["rid"], [32], 1, finish={"type": "length"})
+            return stream()
+
+    request = ("625-1", {"prompt": "question", "multi_modal_data": {"video": "/videos/625.mp4"}})
+    result = asyncio.run(bench.measure_case(Engine(), {}, [request], "closed", 1.0, concurrency=1))
+    assert result["requests"][0]["status"] == "completed"
+    assert result["requests"][0]["tokens"] == [32]
 
 
 def test_native_failures_keep_partial_tokens_and_flag_counter_mismatch():
