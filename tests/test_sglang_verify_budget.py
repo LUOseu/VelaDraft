@@ -84,6 +84,25 @@ def test_calibrated_native_widths_require_exact_profile_and_use_current_features
     assert policy.full_width_dominates(dominated)
     assert not policy.full_width_dominates(profile)
     assert not policy.full_width_dominates(tied)
+    assert not policy.full_width_feature_invariant(tied)
+    always_accepts = fit_verification_calibration(
+        [VerificationObservation(mass, margin, 3, 3)
+         for mass in (.1, .8) for margin in (.1, 3.) for _ in range(8)],
+        calibration_id="always-accepts",
+    )
+    constant = replace(policy, calibration=always_accepts)
+    slower_full = VerifierCostProfile("test-gpu", 2, "prefix-le-512", "slower", {0: 1., 3: 1., 6: 1.05})
+    assert not constant.full_width_dominates(slower_full)
+    assert constant.full_width_feature_invariant(slower_full)
+    pooled_differs = fit_verification_calibration(
+        [VerificationObservation(0., 0., 1, 1)] + [VerificationObservation(None, None, 1, 0)] * 8,
+        calibration_id="pooled-differs", min_at_risk=1,
+    )
+    singleton = replace(policy, block_size=2, calibration=pooled_differs)
+    costly = VerifierCostProfile("test-gpu", 1, "prefix-le-512", "pooled", {0: 1., 1: 1.5})
+    assert singleton.widths_from_features(costly, [(0., 0.)]) == (2,)
+    assert singleton.widths_from_features(costly, [(None, None)]) == (1,)
+    assert not singleton.full_width_feature_invariant(costly)
     shallow = fit_verification_calibration([VerificationObservation(.5, .5, 1, 0)], calibration_id="shallow")
     assert not replace(policy, calibration=shallow).full_width_dominates(dominated)
     budget = NativeVerifyBudget(replace(policy, profiles={("test-gpu", 2, "prefix-le-512"): dominated}))

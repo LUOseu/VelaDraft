@@ -2,6 +2,7 @@
 
 from collections import Counter
 from dataclasses import dataclass, replace
+from itertools import product
 import json
 from pathlib import Path
 
@@ -115,6 +116,25 @@ class NativeCalibratedWidths:
         return (len(self.calibration.pooled.at_risk) >= width and full in costs
                 and all(costs[full] < seconds for slots, seconds in costs.items() if slots < full))
 
+    def full_width_feature_invariant(self, profile):
+        if self.full_width_dominates(profile):
+            return True
+        # Inspect all feature strata and the pooled case for singleton and
+        # paired profiles at policy load time.
+        full = (self.block_size,) * profile.batch_size
+        if profile.batch_size > 2 or profile.batch_size * (self.block_size - 1) not in profile.cost_by_total:
+            return False
+        visual = self.calibration.visual_mass_threshold
+        margin = self.calibration.margin_threshold
+        representatives = tuple(product((0., visual) if visual else (0.,), (0., margin) if margin else (0.,)))
+        if visual is not None and margin is not None:
+            representatives += ((None, None),)
+        try:
+            return all(self.widths_from_features(profile, features) == full
+                       for features in product(representatives, repeat=profile.batch_size))
+        except UnsupportedVerifierProfileError:
+            return False
+
 
 def verification_policy(widths, policy_path):
     if policy_path is None:
@@ -185,6 +205,10 @@ class NativeVerifyBudget:
     def __init__(self, policy):
         self.policy = policy
         self.capture_features = isinstance(policy, NativeCalibratedWidths)
+        self.featureless_profiles = (
+            {key for key, profile in policy.profiles.items() if policy.full_width_feature_invariant(profile)}
+            if self.capture_features else set()
+        )
         self.hardware = None
         self.calibrated_batches = self.unprofiled_batches = self.featureless_full_batches = 0
         self.profile_histogram = Counter()
@@ -217,9 +241,9 @@ class NativeVerifyBudget:
             return False
         if isinstance(self.policy, NativeCalibratedWidths):
             self.profile = self.policy.profile_for(self.hardware, lengths)
-            # A strictly cheaper full profile wins for any nonnegative prefix
-            # survival. Leave ties to the allocator and its shorter-width rule.
-            self.direct_full_width = self.profile is not None and self.policy.full_width_dominates(self.profile)
+            self.direct_full_width = self.profile is not None and (
+                self.profile.hardware, self.profile.batch_size, self.profile.context_bucket
+            ) in self.featureless_profiles
             self.active_features = self.profile is not None and not self.direct_full_width
         else:
             self.active_features = True
