@@ -112,6 +112,26 @@ def test_paired_gradient_matches_real_full_execution_and_uses_fixed_tail_mass():
     torch.testing.assert_close(sum(outcomes.values()), ref, rtol=5e-5, atol=5e-6)
 
 
+@pytest.mark.parametrize("backend", ["checkpoint", "inplace"])
+def test_merging_cheap_passes_preserves_signed_ht_gradient(backend):
+    from scripts.benchmark_multifidelity_control import draw_corrections, run_arm
+
+    module, batch, table = _fixture()
+    module.ce_chunk_size = 3
+    module.ce_backward = backend
+    for image_fraction, anchor_fraction in ((1., 1.), (1., .5), (.5, .5)):
+        for seed in (1, 5):
+            draw = draw_corrections(*table, batch['image_mask'].any(1), image_fraction,
+                                    anchor_fraction, random.Random(seed))
+            separate, expected = run_arm(module, batch, table, "ht", 1e6, draw)
+            merged, observed = run_arm(module, batch, table, "ht", 1e6, draw, merge_cheap_passes=True)
+            torch.testing.assert_close(merged, separate, rtol=5e-5, atol=4e-6)
+            assert observed['logical_decay_denominator'] == expected['logical_decay_denominator']
+            assert observed['loss'] == pytest.approx(expected['loss'], abs=6e-6)
+            assert observed['stages'][0]['name'] == 'cheap_all_with_correction'
+            assert all(stage['name'] != 'cheap_correction' for stage in observed['stages'])
+
+
 def test_bias_corrected_postclip_moments_and_denominator_include_epsilon():
     from scripts.benchmark_multifidelity_control import compare_gradients
 

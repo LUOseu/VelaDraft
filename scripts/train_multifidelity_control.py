@@ -96,7 +96,8 @@ def train_arm(args, cfg, contract, dataset, module, adam, clip):
                     del batch
                     continue
                 _, metrics = run_arm(module, batch, table, args.arm, clip, rng=draws, adam=adam,
-                                     fractions=(args.image_fraction, args.anchor_fraction), return_gradient=False)
+                                     fractions=(args.image_fraction, args.anchor_fraction), return_gradient=False,
+                                     merge_cheap_passes=args.merge_cheap_passes)
                 elapsed = time.perf_counter() - update_start
                 active_wall_s += elapsed
                 step = len(rows) + 1
@@ -144,6 +145,8 @@ def main(argv=None):
                    help="sample all-coordinate optimizer moments every N completed updates; 0 disables")
     p.add_argument("--image-fraction", type=float, default=.5)
     p.add_argument("--anchor-fraction", type=float, default=.5)
+    p.add_argument("--merge-cheap-passes", action="store_true",
+                   help="HT only: combine the cheap base and cheap correction into one weighted backward")
     p.add_argument("--set", action="append", default=[])
     args = p.parse_args(argv)
     if args.updates is None and args.active_seconds is None:
@@ -154,6 +157,8 @@ def main(argv=None):
         p.error("--active-seconds must be finite and positive")
     if args.moment_every < 0:
         p.error("--moment-every must be nonnegative")
+    if args.merge_cheap_passes and args.arm != "ht":
+        p.error("--merge-cheap-passes requires --arm ht")
     if args.host_threads < 1 or not (0 < args.image_fraction <= 1 and 0 < args.anchor_fraction <= 1):
         p.error("use positive threads and fractions in (0, 1]")
     torch.set_num_threads(args.host_threads)
@@ -190,6 +195,7 @@ def main(argv=None):
                    image_fraction=args.image_fraction, anchor_fraction=args.anchor_fraction,
                    updates_limit=args.updates, active_seconds_limit=args.active_seconds,
                    moment_every=args.moment_every,
+                   merged_cheap_passes=args.merge_cheap_passes,
                    optimizer={"name": "AdamW", "schedule": "constant", "state_initialization": "fresh",
                               "master_dtype": "float32", "lr": lr, "max_grad_norm": clip,
                               **{key: adam.optimizer.defaults.get(key)

@@ -79,13 +79,17 @@ def draw_corrections(anchors, keep, has_image, image_fraction, anchor_fraction, 
 
 class FixedMean(DFlashDecayLoss):
     """Run the standard native-dtype reducer with the original logical-batch denominator."""
-    def __init__(self, standard, denominator):
+    def __init__(self, standard, denominator, anchor_weights=None):
         super().__init__(loss_gamma=standard.loss_gamma, normalize="tokens",
                          first_slot=standard.first_slot, weight_dtype=standard.weight_dtype)
         self.denominator = denominator
+        self.anchor_weights = anchor_weights
 
-    def _reduce(self, *args, **kwargs):
-        result = super()._reduce(*args, **kwargs)
+    def _reduce(self, token_nll, block_mask, num_tokens, block_size, *args, **kwargs):
+        if self.anchor_weights is not None:
+            signed = self.anchor_weights.repeat_interleave(block_size - self.first_slot, dim=1)
+            block_mask = block_mask * signed
+        result = super()._reduce(token_nll, block_mask, num_tokens, block_size, *args, **kwargs)
         loss = result.total_loss / self.denominator
         return result._replace(total_loss=loss, dllm_loss=loss.detach())
 
@@ -112,6 +116,8 @@ def correction_batch(batch, table, cheap, group, block_size):
     subset = {k: batch[k][indices, :seq] for k in ("input_ids", "image_mask", "loss_mask", "hidden")}
     subset["position3"] = batch["position3"][:, indices, :seq]
     subset["lengths"] = lengths
+    if cheap is None:
+        return subset, table, None
     cheap = cheap.index_select(0, indices)
     width = int((cheap >= 0).sum(1).max())
     return subset, table, cheap[:, :width]
@@ -174,7 +180,7 @@ class AdamReplay(ControlAdamW):
 
 
 def run_arm(module, batch, table, arm, clip, draw=None, *, rng=None, fractions=(.5, .5), adam=None,
-            return_gradient=True):
+            return_gradient=True, merge_cheap_passes=False):
     """Run fresh forwards/backwards for one arm, including the cheap base inside every HT timing."""
     device = batch["input_ids"].device
     params = [p for p in module.draft_model.parameters() if p.requires_grad]
@@ -182,6 +188,8 @@ def run_arm(module, batch, table, arm, clip, draw=None, *, rng=None, fractions=(
     standard = module.loss_fn
     if arm not in {"full", "cheap", "ht"}:
         raise ValueError(f"unknown control arm {arm}")
+    if merge_cheap_passes and arm != "ht":
+        raise ValueError("Merging cheap passes is supported only in the HT arm.")
     if arm != "ht":
         denom = logical_denominator(module, batch, table)  # reporting only; native CE computes its own
     runtime.synchronize(device)
@@ -224,11 +232,22 @@ def run_arm(module, batch, table, arm, clip, draw=None, *, rng=None, fractions=(
             cheap = quarter_context(batch["image_mask"], batch["position3"], batch["lengths"])
             runtime.synchronize(device)
             quarter_seconds = time.perf_counter() - quarter_start
-        backward("full_all" if arm == "full" else "cheap_all", batch, table, cheap)
         if arm == "ht":
             denom = logical_denominator(module, batch, table)
             if draw is None:
                 draw = draw_corrections(*table, batch["image_mask"].any(1), *fractions, rng)
+        merged = merge_cheap_passes and bool(draw["selected"])
+        base = "full_all" if arm == "full" else "cheap_all"
+        if merged:
+            # Linearity moves the negative cheap residual into the base loss.
+            # Keep the supervision mask for scoring and weight only its reduction.
+            weights = torch.ones_like(table[0], dtype=torch.float32)
+            for row in draw["selected"]:
+                weights[row["row"], row["slots"]] = 1. - 1. / row["p_joint"]
+            module.loss_fn = FixedMean(standard, denom, anchor_weights=weights)
+            base = "cheap_all_with_correction"
+        backward(base, batch, table, cheap)
+        if arm == "ht":
             # Weight after each native backward in FP32. Equal inclusion probabilities
             # can share one physical call without rounding 1/pi into a BF16 slot mask.
             groups = defaultdict(list)
@@ -236,9 +255,10 @@ def run_arm(module, batch, table, arm, clip, draw=None, *, rng=None, fractions=(
                 groups[row["p_joint"]].append(row)
             module.loss_fn = FixedMean(standard, denom)
             for probability, group in groups.items():
-                sub, selected, ctx = correction_batch(batch, table, cheap, group, module.block_size)
+                sub, selected, ctx = correction_batch(batch, table, None if merged else cheap, group, module.block_size)
                 backward("full_correction", sub, selected, None, 1. / probability)
-                backward("cheap_correction", sub, selected, ctx, -1. / probability)
+                if not merged:
+                    backward("cheap_correction", sub, selected, ctx, -1. / probability)
                 del sub, selected, ctx
     finally:
         module.loss_fn = standard
