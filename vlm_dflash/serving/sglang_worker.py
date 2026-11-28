@@ -12,7 +12,7 @@ from weakref import WeakKeyDictionary, WeakMethod, WeakSet, ref
 import torch
 
 from ._sglang_proposal_graph import ProposalGraph, ProposalGraphConfig, attend_packed_local, page_storage_signature
-from ._sglang_visual_route import ROUTE_ENV, NativeVisualRouter, VisualRoute
+from ._sglang_visual_route import BACKEND_ENV, ROUTE_ENV, NativeVisualRouter, VisualRoute
 from .native_visual_kv import NativeVisualRound, borrow_sglang_visual_round
 
 SGLANG_PIN = "0.5.23"
@@ -312,12 +312,12 @@ class _AcceptedTextKV:
                 request.visual_positions + (-1,) * (visual_width - len(request.visual_positions))
                 for request in requests
             ], dtype=torch.long, device=device)
+        elif router is not None:
+            visual_positions = router.select_batch(runner, batch, requests)
         else:
             selected = [
-                router.select(runner, batch, row, request)
-                if router is not None and request.visual_positions
-                else batch.seq_lens.new_tensor(request.visual_positions[::route.stride], dtype=torch.long)
-                for row, request in enumerate(requests)
+                batch.seq_lens.new_tensor(request.visual_positions[::route.stride], dtype=torch.long)
+                for request in requests
             ]
             visual_positions = torch.nn.utils.rnn.pad_sequence(selected, batch_first=True, padding_value=-1)
             if not visual_positions.size(1):
@@ -521,7 +521,7 @@ class _VelaWorker:
             layer_id = layers[-1] if route.layer is None else route.layer
             if layer_id >= len(target.model.layers):
                 raise ValueError("Native visual routing layer is outside the target decoder.")
-            self._vela_router = NativeVisualRouter(route, layer_id)
+            self._vela_router = NativeVisualRouter(route, layer_id, self._vela_route_backend)
             self._vela_router.install(
                 target.model.layers[layer_id].self_attn,
                 target_runner=target_runner if graph.decode.backend == "full" else None,
@@ -535,6 +535,11 @@ class _VelaWorker:
     def _vela_configure(self, layers):
         self._vela_layers = layers
         self._vela_route = VisualRoute.parse(os.environ.get(ROUTE_ENV))
+        self._vela_route_backend = os.environ.get(BACKEND_ENV, "torch")
+        if (self._vela_route_backend not in ("torch", "triton")
+                or (self._vela_route_backend == "triton"
+                    and (self._vela_route is None or self._vela_route.mode != "attention"))):
+            raise ValueError(f"{BACKEND_ENV} expects torch or triton; triton requires attention routing.")
         self._vela_router = None
         self._vela_text = _AcceptedTextKV(self.draft_model)
         self._vela_batch = None
@@ -636,6 +641,7 @@ class _VelaWorker:
             "visual_route": None if self._vela_route is None else {
                 "mode": self._vela_route.mode, "stride": self._vela_route.stride,
                 "layer": None if self._vela_router is None else self._vela_router.layer,
+                "score_backend": None if self._vela_router is None else self._vela_router.backend,
                 "scored_requests": 0 if self._vela_router is None else self._vela_router.calls,
                 "target_query_graph_forwards": 0 if self._vela_router is None else self._vela_router.graph_forwards,
                 "target_query_padded_graph_forwards": 0 if self._vela_router is None else self._vela_router.graph_padded_forwards,

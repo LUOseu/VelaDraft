@@ -8,6 +8,8 @@ from .native_visual_kv import _sglang_pages, _sglang_slots
 
 
 ROUTE_ENV = "VELA_SGLANG_VISUAL_ROUTE"
+BACKEND_ENV = "VELA_SGLANG_VISUAL_ROUTE_BACKEND"
+_ROUTE_LOGIT_LIMIT = 8 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -52,12 +54,18 @@ def _rank(logits, positions, budget):
     valid = positions >= 0
     logits = logits.masked_fill(~valid, -torch.inf)
     scores = logits.softmax(dim=-1).nan_to_num_(0.).mean((0, 1)).masked_fill_(~valid, -torch.inf)
+    return _ordered_positions(scores, positions, budget)
+
+
+def _ordered_positions(scores, positions, max_budget, budgets=None):
     # Stable ties favor earlier logical positions. Present chosen rows in their
     # original order and keep any missing selections padded at the end.
-    order = scores.argsort(descending=True, stable=True)[:budget]
-    chosen = positions[order]
+    order = scores.argsort(dim=-1, descending=True, stable=True)[..., :max_budget]
+    chosen = positions.gather(-1, order)
+    if budgets is not None:
+        chosen.masked_fill_(torch.arange(order.size(-1), device=order.device) >= budgets[:, None], -1)
     sentinel = torch.iinfo(positions.dtype).max
-    ordered = chosen.masked_fill(chosen < 0, sentinel).sort().values
+    ordered = chosen.masked_fill(chosen < 0, sentinel).sort(dim=-1).values
     return ordered.masked_fill_(ordered == sentinel, -1)
 
 
@@ -65,10 +73,37 @@ def select_visual_positions(query, keys, positions, budget, scale):
     return _rank(_grouped_logits(query, keys, scale), positions, budget)
 
 
+def rank_visual_batch(logits, positions, budgets, max_budget):
+    valid = positions >= 0
+    logits = logits.masked_fill(~valid[:, None], -torch.inf)
+    scores = logits.softmax(dim=-1).nan_to_num_(0.).mean(1).masked_fill_(~valid, -torch.inf)
+    return _ordered_positions(scores, positions, max_budget, budgets)
+
+
+def _visual_groups(lengths, max_rows):
+    live = [row for row, length in enumerate(lengths) if length]
+    largest = max(lengths)
+    if len(live) * largest <= min(max_rows, 2 * sum(lengths)):
+        return [live]
+    groups = []
+    for row in sorted(live, key=lengths.__getitem__, reverse=True):
+        if not groups:
+            groups.append([row])
+            continue
+        group = groups[-1]
+        width = lengths[group[0]]
+        if (len(group) + 1) * width > max_rows or width > 2 * lengths[row]:
+            groups.append([row])
+        else:
+            group.append(row)
+    return groups
+
+
 class NativeVisualRouter:
-    def __init__(self, route, layer):
+    def __init__(self, route, layer, backend="torch"):
         self.route = route
         self.layer = layer
+        self.backend = backend
         self.pending = None
         self.calls = 0
         self.graph_queries = None
@@ -157,24 +192,76 @@ class NativeVisualRouter:
         queries = pending[1]
         return queries.index_select(0, committed_query_rows(commit_lens, block_size)) if verify else queries
 
+    @staticmethod
+    def _positions(batch, request):
+        if request.route_positions is None:
+            request.route_positions = batch.seq_lens.new_tensor(request.visual_positions, dtype=torch.long)
+        return request.route_positions
+
+    def _pages(self, runner):
+        pool = runner.token_to_kv_pool
+        return _sglang_pages(pool.get_kv_buffer(self.layer)[0], pool.kv_cache_layout, pool.size, pool.page_size)
+
     def select(self, runner, batch, row, request):
         if request.route_query is None:
             raise RuntimeError("Visual route requires a committed verifier query.")
-        if request.route_positions is None:
-            request.route_positions = batch.seq_lens.new_tensor(request.visual_positions, dtype=torch.long)
-        positions = request.route_positions
-        pool = runner.token_to_kv_pool
-        pages = _sglang_pages(pool.get_kv_buffer(self.layer)[0], pool.kv_cache_layout, pool.size, pool.page_size)
+        positions = self._positions(batch, request)
+        pages = self._pages(runner)
+        page_size = runner.token_to_kv_pool.page_size
         slots = _sglang_slots(
             positions[None, :], runner.req_to_token_pool.req_to_token,
             batch.req_pool_indices[row:row + 1], batch.seq_lens[row:row + 1],
-            page_size=pool.page_size, num_pages=pages.size(0),
+            page_size=page_size, num_pages=pages.size(0),
         )[0]
         logits = []
         for part in slots.split(4096):
             safe = part.clamp_min(0)
-            keys = pages[safe // pool.page_size, safe % pool.page_size]
+            keys = pages[safe // page_size, safe % page_size]
             logits.append(_grouped_logits(request.route_query, keys, self.scale))
         self.calls += 1
         return _rank(torch.cat(logits, dim=-1), positions.masked_fill(slots < 0, -1),
                      self.route.budget(positions.numel()))
+
+    def select_batch(self, runner, batch, requests):
+        positions = [self._positions(batch, request) for request in requests]
+        lengths = [rows.numel() for rows in positions]
+        budgets = [self.route.budget(length) for length in lengths]
+        if not any(budgets):
+            return batch.seq_lens.new_full((len(requests), 1), -1, dtype=torch.long)
+        if self.backend == "torch":
+            selected = [
+                self.select(runner, batch, row, request) if budgets[row] else positions[row]
+                for row, request in enumerate(requests)
+            ]
+            return torch.nn.utils.rnn.pad_sequence(selected, batch_first=True, padding_value=-1)
+
+        if any(request.route_query is None for request, budget in zip(requests, budgets) if budget):
+            raise RuntimeError("Visual route requires a committed verifier query.")
+        sample = next(request.route_query for request, budget in zip(requests, budgets) if budget)
+        groups = _visual_groups(lengths, max(1, _ROUTE_LOGIT_LIMIT // sample.size(0)))
+        pages = self._pages(runner)
+        self.calls += sum(budget > 0 for budget in budgets)
+        if len(groups) == 1 and len(groups[0]) == len(requests):
+            return self._score_group(
+                runner, pages, batch.req_pool_indices, batch.seq_lens,
+                [request.route_query for request in requests], positions, budgets,
+            )
+        selected = batch.seq_lens.new_full((len(requests), max(budgets)), -1, dtype=torch.long)
+        for group in groups:
+            rows = selected.new_tensor(group)
+            routed = self._score_group(
+                runner, pages, batch.req_pool_indices.index_select(0, rows), batch.seq_lens.index_select(0, rows),
+                [requests[row].route_query for row in group], [positions[row] for row in group],
+                [budgets[row] for row in group],
+            )
+            selected[rows, :routed.size(1)] = routed
+        return selected
+
+    def _score_group(self, runner, pages, request_rows, cutoffs, queries, positions, budgets):
+        from ._sglang_visual_route_triton import paged_visual_logits
+
+        logical = torch.nn.utils.rnn.pad_sequence(positions, batch_first=True, padding_value=-1)
+        slots = _sglang_slots(logical, runner.req_to_token_pool.req_to_token, request_rows, cutoffs,
+                              page_size=runner.token_to_kv_pool.page_size, num_pages=pages.size(0))
+        logits = paged_visual_logits(torch.stack(queries), pages, slots, self.scale)
+        return rank_visual_batch(logits, logical.masked_fill(slots < 0, -1), logical.new_tensor(budgets), max(budgets))

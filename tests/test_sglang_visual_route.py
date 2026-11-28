@@ -26,6 +26,74 @@ def test_prefill_tail_and_verify_tail_use_native_rows():
     assert committed_query_rows(torch.tensor([1, 2, 8]), 8).tolist() == [0, 9, 23]
 
 
+def test_batch_route_ranks_each_request_with_its_own_budget():
+    from vlm_dflash.serving._sglang_visual_route import rank_visual_batch
+
+    logits = torch.tensor([[[1., 8., 2., 3.], [0., 4., 1., 2.]],
+                           [[1., 0., 9., 8.], [1., 0., 9., 8.]],
+                           [[0., 9., 2., 3.], [1., 3., 2., 1.]]])
+    positions = torch.tensor([[3, 5, 8, 12], [2, 4, -1, -1], [-1, -1, -1, -1]])
+    ranked = rank_visual_batch(logits, positions, torch.tensor([2, 1, 0]), 2)
+    assert ranked.tolist() == [[5, 12], [2, -1], [-1, -1]]
+
+
+def test_visual_groups_bound_padding_and_exclude_text_only_requests():
+    from vlm_dflash.serving._sglang_visual_route import _visual_groups
+
+    assert _visual_groups([12, 13, 15], 64) == [[0, 1, 2]]
+    assert _visual_groups([3, 0, 32, 28, 16, 2], 48) == [[2], [3], [4], [0, 5]]
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None, reason="requires NVIDIA CUDA")
+def test_batched_router_resolves_mixed_requests_in_native_row_order():
+    rng = torch.Generator(device="cuda").manual_seed(570)
+    key = torch.randn((144, 2, 32), dtype=torch.bfloat16, device="cuda", generator=rng)
+    table = torch.arange(80, device="cuda").repeat(6, 1) + 16
+    table[4, 18] = table[4, 3]
+    table[4, 23] = 0
+    pool = NS(get_kv_buffer=lambda _layer: (key, key), kv_cache_layout="nhd", size=128, page_size=16)
+    runner = NS(token_to_kv_pool=pool, req_to_token_pool=NS(req_to_token=table))
+    batch = NS(req_pool_indices=torch.tensor([4, 3, 5, 1], device="cuda"),
+               seq_lens=torch.tensor([55, 5, 30, 4], device="cuda"))
+    requests = [
+        NS(visual_positions=tuple(range(length)), route_positions=None,
+           route_query=torch.randn((4, 32), device="cuda", dtype=key.dtype, generator=rng) if length else None)
+        for length in (60, 0, 3, 2)
+    ]
+    route = VisualRoute.parse("attention:3:0")
+    eager = NativeVisualRouter(route, 0, "torch")
+    triton = NativeVisualRouter(route, 0, "triton")
+    eager.scale = triton.scale = 32 ** -0.5
+    expected = eager.select_batch(runner, batch, requests)
+    actual = triton.select_batch(runner, batch, requests)
+    assert torch.equal(actual, expected)
+    assert eager.calls == triton.calls == 3
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None, reason="requires NVIDIA CUDA")
+@pytest.mark.parametrize("layout", ["nhd", "hnd"])
+def test_triton_route_logits_match_grouped_gathered_reference(layout):
+    from vlm_dflash.serving._sglang_visual_route_triton import paged_visual_logits
+
+    rng = torch.Generator(device="cuda").manual_seed(11)
+    if layout == "nhd":
+        keys = torch.randn((12, 16, 2, 80), device="cuda", dtype=torch.bfloat16, generator=rng)
+    else:
+        keys = torch.randn((12, 2, 16, 80), device="cuda", dtype=torch.bfloat16, generator=rng).transpose(1, 2)
+    q = torch.randn((3, 8, 80), device="cuda", dtype=torch.bfloat16, generator=rng)
+    slots = torch.arange(48, device="cuda").repeat(3, 1) + torch.tensor([[16], [70], [123]], device="cuda")
+    slots[0, -1] = -1
+    slots[1, -9:] = -1
+    slots[2].fill_(-1)
+    scale = 80 ** -0.5
+    actual = paged_visual_logits(q, keys, slots, scale)
+    safe = slots.clamp_min(0)
+    gathered = keys[safe // 16, safe % 16].float().permute(0, 2, 3, 1)
+    expected = (q.float().reshape(3, 2, 4, 80) @ gathered).reshape(3, 8, 48) * scale
+    expected = expected.masked_fill(slots[:, None, :] < 0, -torch.inf)
+    torch.testing.assert_close(actual, expected, rtol=2e-5, atol=2e-5)
+
+
 @pytest.mark.parametrize("device", ["cpu", pytest.param(
     "cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA graph capture"),
 )])
