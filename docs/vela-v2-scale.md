@@ -80,7 +80,7 @@ Qwen3-VL-8B 用 ChartQA、OCR 和通用图文作为密集目标对照。在 Qwen
 | 验证组 | 现有证据 | 完整验收所需证据 |
 |---|---|---|
 | Roofline 与训练强基线 | 4090 已覆盖 512、1K、4K、8K、16K 视觉长度的 exact 和 Top‑256 延迟、显存及 Speculators v0.8.1 对照，真实 Qwen3-VL-8B 有等有效批量训练记录 | 取得带 Nsight Compute 计数器权限的机器，补同五个长度的实际 DRAM 字节与有效 Tensor Core 利用率 |
-| Time-to-Quality 与两级控制变量 | 4090 已有 8/16 s 的 TV、EDR 和两阶段权重曲线、Q4 已抵达槽位验收、带图/去图一次性准备计费的 MMFlash 图像损失以及三臂多保真真实学习。DSpark 增加八槽位 Q4 和置信度读数，DFlare 增加等时视觉 EDR 与普通 EDR | 扩到多种子和更大数据，计量共同再生及完整训练流水线，复测 Qwen3.5-9B 官方和长视频配方 |
+| Time-to-Quality 与两级控制变量 | 4090 已有 TV、EDR、MMFlash 图像损失和三种子 48 秒多保真续训。两级校正对全量的 Q4 接受率差值为 +2.0 个百分点，配对区间跨零。合并低保真反向在种子 42 等时增加 21.2% 更新，已单独记录接受行为。 [多种子复测](../research/vela_v2_control_repeats_4090/REPORT.md) | 扩大独立留出面板和训练规模，计量共同再生及完整训练流水线，复测 Qwen3.5-9B 官方和长视频配方 |
 | 逐槽 Oracle | ALLaVA 和 OCRBench 各 16 图已有 DFlash、DFlash2、DSpark 与 DFlare 两阶段，后三种均有同父权重等时离策略对照，保留真实提议分布重叠和严格 HF 贪婪 MAL | 扩大面板、种子和目标主干，补各 drafter 的匹配原生引擎 MAL |
 | H20/H200 推理 Pareto | 4090 已有 vLLM 与 SGLang 的 AR、投影和借用三臂，并发 1/8/16/32/64、泊松和突发到达，以及缓存容量和逐 token 差异。vLLM 还实测了 head 与 ragged 主干批处理 | 两硬件的实际 runtime profile、可持续接纳容量及 CUDA Graph 生产模式 |
 | 原生借用草稿 CUDA Graph | SGLang 4090 在真实图像并发 1/8/16 和 37,632 视频 token 双请求执行了借用草稿的完整前向重放，记录实际批型命中和显存 | 更大并发的捕获预算、设备迁移以及 vLLM 和混合主干的接线 |
