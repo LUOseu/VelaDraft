@@ -84,6 +84,16 @@ def test_native_video_opd_updates_resumes_and_validates_source(tmp_path, monkeyp
     logs = read_jsonl(cached / "train" / "train_log.jsonl")
     assert [row["micro_batches"][0]["teacher_prefill_cache"] for row in logs] == ["stored", "hit"]
 
+    cold_resume = tmp_path / "cache-resumed"
+    argv[argv.index("--run-dir") + 1] = str(cold_resume)
+    argv += ["--teacher-prefill-cache-mib", "1"]
+    assert main(argv + ["--stop-after", "1"]) == 0
+    assert main(argv + ["--resume"]) == 0
+    restored = torch.load(cold_resume / "train" / "ckpt_final.pt", weights_only=True)["model"]
+    assert all(torch.equal(actual[name], restored[name]) for name in actual)
+    logs = read_jsonl(cold_resume / "train" / "train_log.jsonl")
+    assert [row["micro_batches"][0]["teacher_prefill_cache"] for row in logs] == ["stored", "stored"]
+
 
 def test_native_prefill_cache_evicts_lru_and_rejects_mutated_media(tmp_path):
     from vlm_dflash.target.branch_scoring import prefill_branch_teacher
