@@ -1,0 +1,730 @@
+{
+  "captured_nccl_training": {
+    "bucketed": {
+      "all_updates": [
+        {
+          "anchor_blocks": 4,
+          "gradient_all_reduce_calls_per_rank": [
+            26
+          ],
+          "gradient_input_bytes_per_rank": [
+            2516716544
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            33554432
+          ],
+          "input_seconds": 5.502024194225669,
+          "loss_weight": 18.99370765686035,
+          "peak_allocated_bytes_per_rank": [
+            41259237376
+          ],
+          "peak_reserved_bytes_per_rank": [
+            43723522048
+          ],
+          "sample_id": "Video-MME/625",
+          "sequence_tokens": 140597,
+          "step": 1,
+          "supervised_slots": 28,
+          "train_step_seconds": 2.7340465150773525,
+          "update_seconds": 8.236070709303021,
+          "visual_rows": 135168
+        }
+      ],
+      "calls": 26,
+      "input_bytes": 2516716544,
+      "losses": [
+        5.175690174102783
+      ],
+      "max_pack_bytes": 33554432,
+      "median_train_step_seconds": 2.7340465150773525,
+      "median_update_seconds": 8.236070709303021,
+      "peak_allocated_bytes": 41259237376
+    },
+    "individual": {
+      "all_updates": [
+        {
+          "anchor_blocks": 4,
+          "gradient_all_reduce_calls_per_rank": [
+            36
+          ],
+          "gradient_input_bytes_per_rank": [
+            2516716544
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            0
+          ],
+          "input_seconds": 6.090364063158631,
+          "loss_weight": 18.99370765686035,
+          "peak_allocated_bytes_per_rank": [
+            41259237376
+          ],
+          "peak_reserved_bytes_per_rank": [
+            43723522048
+          ],
+          "sample_id": "Video-MME/625",
+          "sequence_tokens": 140597,
+          "step": 1,
+          "supervised_slots": 28,
+          "train_step_seconds": 2.762978596612811,
+          "update_seconds": 8.853342659771442,
+          "visual_rows": 135168
+        }
+      ],
+      "calls": 36,
+      "input_bytes": 2516716544,
+      "losses": [
+        5.175690174102783
+      ],
+      "max_pack_bytes": 0,
+      "median_train_step_seconds": 2.762978596612811,
+      "median_update_seconds": 8.853342659771442,
+      "peak_allocated_bytes": 41259237376
+    }
+  },
+  "gradient_only": {
+    "by_cap": {
+      "0": {
+        "calls": 36,
+        "critical_rank_seconds": [
+          2.6929896865040064,
+          2.8927589673548937,
+          2.5294374767690897
+        ],
+        "input_bytes": 2516716544,
+        "max_pack_bytes": 0,
+        "median_seconds": 2.6929896865040064
+      },
+      "64": {
+        "calls": 26,
+        "critical_rank_seconds": [
+          2.642083019018173,
+          2.7974922247231007,
+          2.4615111891180277
+        ],
+        "input_bytes": 2516716544,
+        "max_pack_bytes": 33554432,
+        "median_seconds": 2.642083019018173
+      },
+      "128": {
+        "calls": 18,
+        "critical_rank_seconds": [
+          2.406943440437317,
+          2.5810832660645247,
+          2.917122170329094
+        ],
+        "input_bytes": 2516716544,
+        "max_pack_bytes": 100696064,
+        "median_seconds": 2.5810832660645247
+      },
+      "256": {
+        "calls": 13,
+        "critical_rank_seconds": [
+          2.7619600258767605,
+          2.861110297963023,
+          3.4538364820182323
+        ],
+        "input_bytes": 2516716544,
+        "max_pack_bytes": 201375744,
+        "median_seconds": 2.861110297963023
+      }
+    },
+    "checkpoint_sha256": "86b40b550dae022d8f8669302022c50aaf36441c6f36c1f0adde6628f5c6135c",
+    "elements": 629179136,
+    "parameters": 36,
+    "world": 4
+  },
+  "synthetic_gloo_training": {
+    "bucketed": {
+      "all_updates": [
+        {
+          "anchor_blocks": 16,
+          "gradient_all_reduce_calls_per_rank": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "gradient_input_bytes_per_rank": [
+            82816,
+            82816,
+            82816,
+            82816,
+            82816,
+            82816,
+            82816,
+            82816
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            82816,
+            82816,
+            82816,
+            82816,
+            82816,
+            82816,
+            82816,
+            82816
+          ],
+          "input_seconds": 1.1179596185684204e-05,
+          "loss_weight": 41.893680572509766,
+          "peak_allocated_bytes_per_rank": [
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          "peak_reserved_bytes_per_rank": [
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          "samples": [
+            {
+              "sample_id": "synthetic-0",
+              "sequence_tokens": 135200
+            },
+            {
+              "sample_id": "synthetic-1",
+              "sequence_tokens": 135200
+            }
+          ],
+          "step": 1,
+          "supervised_slots": 48,
+          "train_step_seconds": 0.502889009192586,
+          "update_seconds": 0.5028990302234888,
+          "visual_rows": 270336
+        },
+        {
+          "anchor_blocks": 16,
+          "gradient_all_reduce_calls_per_rank": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "gradient_input_bytes_per_rank": [
+            82816,
+            82816,
+            82816,
+            82816,
+            82816,
+            82816,
+            82816,
+            82816
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            82816,
+            82816,
+            82816,
+            82816,
+            82816,
+            82816,
+            82816,
+            82816
+          ],
+          "input_seconds": 2.427026629447937e-06,
+          "loss_weight": 41.893680572509766,
+          "peak_allocated_bytes_per_rank": [
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          "peak_reserved_bytes_per_rank": [
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          "samples": [
+            {
+              "sample_id": "synthetic-0",
+              "sequence_tokens": 135200
+            },
+            {
+              "sample_id": "synthetic-1",
+              "sequence_tokens": 135200
+            }
+          ],
+          "step": 2,
+          "supervised_slots": 48,
+          "train_step_seconds": 0.41440782882273197,
+          "update_seconds": 0.41440967656672,
+          "visual_rows": 270336
+        },
+        {
+          "anchor_blocks": 16,
+          "gradient_all_reduce_calls_per_rank": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "gradient_input_bytes_per_rank": [
+            82816,
+            82816,
+            82816,
+            82816,
+            82816,
+            82816,
+            82816,
+            82816
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            82816,
+            82816,
+            82816,
+            82816,
+            82816,
+            82816,
+            82816,
+            82816
+          ],
+          "input_seconds": 1.3783574104309082e-06,
+          "loss_weight": 41.893680572509766,
+          "peak_allocated_bytes_per_rank": [
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          "peak_reserved_bytes_per_rank": [
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          "samples": [
+            {
+              "sample_id": "synthetic-0",
+              "sequence_tokens": 135200
+            },
+            {
+              "sample_id": "synthetic-1",
+              "sequence_tokens": 135200
+            }
+          ],
+          "step": 3,
+          "supervised_slots": 48,
+          "train_step_seconds": 0.45584239065647125,
+          "update_seconds": 0.45584367774426937,
+          "visual_rows": 270336
+        },
+        {
+          "anchor_blocks": 16,
+          "gradient_all_reduce_calls_per_rank": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "gradient_input_bytes_per_rank": [
+            82816,
+            82816,
+            82816,
+            82816,
+            82816,
+            82816,
+            82816,
+            82816
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            82816,
+            82816,
+            82816,
+            82816,
+            82816,
+            82816,
+            82816,
+            82816
+          ],
+          "input_seconds": 1.30385160446167e-06,
+          "loss_weight": 41.893680572509766,
+          "peak_allocated_bytes_per_rank": [
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          "peak_reserved_bytes_per_rank": [
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          "samples": [
+            {
+              "sample_id": "synthetic-0",
+              "sequence_tokens": 135200
+            },
+            {
+              "sample_id": "synthetic-1",
+              "sequence_tokens": 135200
+            }
+          ],
+          "step": 4,
+          "supervised_slots": 48,
+          "train_step_seconds": 0.4817138593643904,
+          "update_seconds": 0.48171515949070454,
+          "visual_rows": 270336
+        }
+      ],
+      "calls": 1,
+      "input_bytes": 82816,
+      "losses": [
+        4.445061206817627,
+        4.443408012390137,
+        4.441620826721191,
+        4.43939208984375
+      ],
+      "max_pack_bytes": 82816,
+      "median_train_step_seconds": 0.45584239065647125,
+      "median_update_seconds": 0.45584367774426937,
+      "peak_allocated_bytes": null
+    },
+    "individual": {
+      "all_updates": [
+        {
+          "anchor_blocks": 16,
+          "gradient_all_reduce_calls_per_rank": [
+            25,
+            25,
+            25,
+            25,
+            25,
+            25,
+            25,
+            25
+          ],
+          "gradient_input_bytes_per_rank": [
+            82816,
+            82816,
+            82816,
+            82816,
+            82816,
+            82816,
+            82816,
+            82816
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "input_seconds": 1.0872259736061096e-05,
+          "loss_weight": 41.893680572509766,
+          "peak_allocated_bytes_per_rank": [
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          "peak_reserved_bytes_per_rank": [
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          "samples": [
+            {
+              "sample_id": "synthetic-0",
+              "sequence_tokens": 135200
+            },
+            {
+              "sample_id": "synthetic-1",
+              "sequence_tokens": 135200
+            }
+          ],
+          "step": 1,
+          "supervised_slots": 48,
+          "train_step_seconds": 0.6116386968642473,
+          "update_seconds": 0.6116420142352581,
+          "visual_rows": 270336
+        },
+        {
+          "anchor_blocks": 16,
+          "gradient_all_reduce_calls_per_rank": [
+            25,
+            25,
+            25,
+            25,
+            25,
+            25,
+            25,
+            25
+          ],
+          "gradient_input_bytes_per_rank": [
+            82816,
+            82816,
+            82816,
+            82816,
+            82816,
+            82816,
+            82816,
+            82816
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "input_seconds": 4.407018423080444e-06,
+          "loss_weight": 41.893680572509766,
+          "peak_allocated_bytes_per_rank": [
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          "peak_reserved_bytes_per_rank": [
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          "samples": [
+            {
+              "sample_id": "synthetic-0",
+              "sequence_tokens": 135200
+            },
+            {
+              "sample_id": "synthetic-1",
+              "sequence_tokens": 135200
+            }
+          ],
+          "step": 2,
+          "supervised_slots": 48,
+          "train_step_seconds": 0.4614269807934761,
+          "update_seconds": 0.46142967976629734,
+          "visual_rows": 270336
+        },
+        {
+          "anchor_blocks": 16,
+          "gradient_all_reduce_calls_per_rank": [
+            25,
+            25,
+            25,
+            25,
+            25,
+            25,
+            25,
+            25
+          ],
+          "gradient_input_bytes_per_rank": [
+            82816,
+            82816,
+            82816,
+            82816,
+            82816,
+            82816,
+            82816,
+            82816
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "input_seconds": 2.073124051094055e-06,
+          "loss_weight": 41.893680572509766,
+          "peak_allocated_bytes_per_rank": [
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          "peak_reserved_bytes_per_rank": [
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          "samples": [
+            {
+              "sample_id": "synthetic-0",
+              "sequence_tokens": 135200
+            },
+            {
+              "sample_id": "synthetic-1",
+              "sequence_tokens": 135200
+            }
+          ],
+          "step": 3,
+          "supervised_slots": 48,
+          "train_step_seconds": 0.49336642399430275,
+          "update_seconds": 0.49336824007332325,
+          "visual_rows": 270336
+        },
+        {
+          "anchor_blocks": 16,
+          "gradient_all_reduce_calls_per_rank": [
+            25,
+            25,
+            25,
+            25,
+            25,
+            25,
+            25,
+            25
+          ],
+          "gradient_input_bytes_per_rank": [
+            82816,
+            82816,
+            82816,
+            82816,
+            82816,
+            82816,
+            82816,
+            82816
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "input_seconds": 2.391636371612549e-06,
+          "loss_weight": 41.893680572509766,
+          "peak_allocated_bytes_per_rank": [
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          "peak_reserved_bytes_per_rank": [
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          "samples": [
+            {
+              "sample_id": "synthetic-0",
+              "sequence_tokens": 135200
+            },
+            {
+              "sample_id": "synthetic-1",
+              "sequence_tokens": 135200
+            }
+          ],
+          "step": 4,
+          "supervised_slots": 48,
+          "train_step_seconds": 0.5351713038980961,
+          "update_seconds": 0.535173412412405,
+          "visual_rows": 270336
+        }
+      ],
+      "calls": 25,
+      "input_bytes": 82816,
+      "losses": [
+        4.445061206817627,
+        4.443408012390137,
+        4.441620826721191,
+        4.43939208984375
+      ],
+      "max_pack_bytes": 0,
+      "median_train_step_seconds": 0.49336642399430275,
+      "median_update_seconds": 0.49336824007332325,
+      "peak_allocated_bytes": null
+    }
+  }
+}

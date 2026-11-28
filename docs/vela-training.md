@@ -104,6 +104,8 @@ torchrun --standalone --nproc-per-node=8 scripts/train_visual_sharded.py --backe
 
 Set `--context-parallel-size 4` in the eight-rank example to run two four-rank context groups. Each group advances a different eligible captured record per update, so the store needs at least two eligible records. The launcher selects records in the store's order and records the mapping when capturing phase timings. `--cpu-threads` controls the PyTorch compute threads per rank in the Gloo launcher. [Training mesh validation](../research/vela_v2_training_mesh_4090/REPORT.md)
 
+Set `--grad-bucket-mib` to pack consecutive compatible gradients for the training-world SUM into bounded buffers. Larger tensors are reduced directly. With `--profile-phases`, the summary reports submitted parameter collectives, input bytes, and the largest packing buffer for each rank. The default cap of zero uses one reduction per parameter. The rank-local Python API accepts the same setting as `grad_bucket_bytes` in bytes. [Gradient bucket measurements](../research/vela_v2_gradient_buckets_4090/REPORT.md)
+
 For a custom loader, choose one unpadded reference per step and replicate its token IDs, loss mask and text features. Include the `position3` coordinates for spatial RoPE. Assign each visual row and whole anchor block to one rank. Empty visual or anchor assignments are valid. Select and order features by `draft.target_layer_ids` and supply the matching frozen embedding and vocabulary head from `target_head.pt`. [Capture-layer selection](../vlm_dflash/dflash/features.py)
 
 After initializing the default process group, call the step on every rank with its shard. [Rank-local training API](../vlm_dflash/dflash/visual_sharded_training.py)

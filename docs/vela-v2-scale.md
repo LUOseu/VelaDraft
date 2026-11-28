@@ -88,6 +88,7 @@ Qwen3-VL-8B 用 ChartQA、OCR 和通用图文作为密集目标对照。在 Qwen
 | 逐请求原生验证预算 | SGLang 4090 的 eager FlashInfer 已接入实测成本与实时特征。图感知 Triton 分配器在短图并发 4/8 比校准 eager 吞吐高 6.1%/3.8%，完整宽度吞吐最高。18,816 和 37,632 视频 token 上已实测冷图、热图和 eager 成本。留出长视频未触发图捕获，较长桶用紧凑 eager 少验 32 行。18,816 桶的冷缓存快路径跳过 53/53 次预算特征采集，保持逐 token 输出一致。 [图感知预算](../research/vela_v2_sglang_graph_budget_4090/REPORT.md) · [长视频校准与快路径](../research/vela_v2_sglang_video_graph_budget_4090/REPORT.md) | 混合长度、长输出和高并发画像、跨硬件和跨引擎的结果一致性 |
 | 原生视频推理与问答 | SGLang 4090 用原始 MP4 完成 18,816 和 37,632 视频 token 的三臂对照，覆盖并发 1 和 2、12 道官方问答和同提示多轮描述。并发 2 观测到同批借用 75,264 行视觉 KV | 多视频、多帧长度、更高并发与完整 Video-MME，补同目标的长输出接受率和吞吐 |
 | 原生视频视觉分片 | 已实测原生 MRoPE、单卡 NCCL 135,168 行更新、双 Gloo 数据组各读取一段真实 33,792 行视频，以及 8 rank Gloo 的两个上下文组合成 32K–128K 更新。四 rank 已对照稠密 loss、梯度与 AdamW。 [训练分组与实测](../research/vela_v2_training_mesh_4090/REPORT.md) | 真视频 8 卡 32K–128K 的 NCCL 组、链路字节、显存和端到端结果 |
+| 参数梯度通信 | 视觉分片训练支持显式分桶。发布 DFlash 的 2.34 GiB FP32 梯度在四 rank Gloo 以 128 MiB 分桶将调用从 36 降到 18，提交字节一致。真实 128K 单卡视频已验证 CUDA 打包与 NCCL 路径，四 rank 已对照稠密 AdamW 更新。 [参数归约复测](../research/vela_v2_gradient_buckets_4090/REPORT.md) | 真多卡 NCCL 跨拓扑的峰值、实际链路字节和整步收益 |
 | 精确性和组件消融 | HF 严格串行五种子在原面板各 80/80 一致，OCRBench 子集三种子各 48/48 一致并有作者评分。原生大并发保存了实际分歧 | 同目标的 Qwen3.5-9B、Qwen3.6-35B-A3B、完整任务打分及四 drafter 的端到端七模块消融 |
 
 开发期以可复算的模块读数推进。路线图中的性能目标随各自对照记录，逐 token、梯度与缓存所有权用各自的正确性检查报告。
