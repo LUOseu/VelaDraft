@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import time
+from collections import Counter
 from contextlib import contextmanager
 from functools import lru_cache, partial
 
@@ -513,6 +514,29 @@ def _update_measurements(records):
     }
 
 
+def _teacher_prefill_measurements(records, cache):
+    actions = Counter()
+    reference_count, peak, evictions = 0, 0, 0
+    for record in records:
+        for row in record.get("micro_batches", ()):
+            action = row.get("teacher_prefill_cache")
+            if action is None:
+                continue
+            actions[action] += 1
+            if "teacher_prefill_cache_tensor_bytes" in row:
+                reference_count += 1
+                peak = max(peak, row["teacher_prefill_cache_tensor_bytes"])
+                evictions += row["teacher_prefill_cache_evictions"]
+    accesses = sum(actions.values())
+    return {
+        "actions": dict(actions),
+        "hit_rate": actions["hit"] / accesses if accesses else None,
+        "peak_tensor_bytes": max(peak, cache.peak_bytes),
+        "evictions": max(evictions, cache.evictions),
+        "residency_reference_count": reference_count,
+    }
+
+
 @torch.no_grad()
 def _dflare_fusion_snapshot(draft, master):
     return {
@@ -823,6 +847,7 @@ def _run_locked(args, *, borrowed_visual=None):
             )
             candidates = candidates.to(device)
             cached_prefill = prepared.get("cached_prefill")
+            cache_evictions_before = prefill_cache.evictions if prefill_cache is not None else 0
             store_prefill = None
             if cached_prefill is None:
                 inputs = build_target_inputs(model, prepared, device)
@@ -846,6 +871,9 @@ def _run_locked(args, *, borrowed_visual=None):
                 )
             if video_panel is not None:
                 counts["video_tokens"] = prepared["meta"]["video_tokens"]
+            if prefill_cache is not None:
+                counts["teacher_prefill_cache_tensor_bytes"] = prefill_cache.used_bytes
+                counts["teacher_prefill_cache_evictions"] = prefill_cache.evictions - cache_evictions_before
             (loss / accumulation).backward()
             batch_log.append(
                 {
@@ -932,8 +960,8 @@ def _run_locked(args, *, borrowed_visual=None):
         directory / "train_summary.json",
         {
             "run": identity,
-            **({"teacher_prefill_cache": {"peak_tensor_bytes": prefill_cache.peak_bytes,
-                                         "evictions": prefill_cache.evictions}} if prefill_cache is not None else {}),
+            **({"teacher_prefill_cache": _teacher_prefill_measurements(records, prefill_cache)}
+               if prefill_cache is not None else {}),
             **({"teacher": teacher} if teacher is not None else {}),
             **({"proposal_policy": proposal_policy} if proposal_policy is not None else {}),
             **({"dflare_fusion": fusion} if fusion is not None else {}),

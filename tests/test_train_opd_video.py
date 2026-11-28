@@ -83,6 +83,9 @@ def test_native_video_opd_updates_resumes_and_validates_source(tmp_path, monkeyp
     assert all(torch.equal(final[name], actual[name]) for name in final)
     logs = read_jsonl(cached / "train" / "train_log.jsonl")
     assert [row["micro_batches"][0]["teacher_prefill_cache"] for row in logs] == ["stored", "hit"]
+    stats = read_json(cached / "train" / "train_summary.json")["teacher_prefill_cache"]
+    assert stats["actions"] == {"stored": 1, "hit": 1} and stats["hit_rate"] == 0.5
+    assert stats["residency_reference_count"] == 2 and stats["peak_tensor_bytes"] > 0
 
     cold_resume = tmp_path / "cache-resumed"
     argv[argv.index("--run-dir") + 1] = str(cold_resume)
@@ -93,6 +96,9 @@ def test_native_video_opd_updates_resumes_and_validates_source(tmp_path, monkeyp
     assert all(torch.equal(actual[name], restored[name]) for name in actual)
     logs = read_jsonl(cold_resume / "train" / "train_log.jsonl")
     assert [row["micro_batches"][0]["teacher_prefill_cache"] for row in logs] == ["stored", "stored"]
+    resumed_stats = read_json(cold_resume / "train" / "train_summary.json")["teacher_prefill_cache"]
+    assert resumed_stats["actions"] == {"stored": 2} and resumed_stats["hit_rate"] == 0.0
+    assert resumed_stats["residency_reference_count"] == 2
 
 
 def test_native_prefill_cache_evicts_lru_and_rejects_mutated_media(tmp_path):
