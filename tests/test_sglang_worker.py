@@ -433,6 +433,50 @@ def test_native_request_pool_release_drops_text_before_another_forward(native_wo
     assert pool.free is free
 
 
+def test_native_attention_route_uses_committed_query_hook(native_worker):
+    from vlm_dflash.serving._sglang_visual_route import NativeVisualRouter, VisualRoute
+
+    class RadixAttention(torch.nn.Module):
+        head_dim = 2
+        scaling = 0.5
+
+        def forward(self, query, key, value, batch):
+            return query
+
+    worker = native_worker
+    vision = _vision_request(3)
+    cache = worker._vela_text
+    radix = RadixAttention()
+    route = VisualRoute.parse("attention:2:0")
+    router = NativeVisualRouter(route, 0)
+    router.install(NS(attn=radix))
+    worker._vela_route, worker._vela_router = route, router
+    worker._vela_batch = _batch([vision], [6], prefixes=[0], extends=True)
+    prefill = NS(forward_mode=NS(is_target_verify=lambda: False, is_extend=lambda: True),
+                 extend_seq_lens=torch.tensor([6]))
+    queries = torch.tensor([[1., 0.]] * 5 + [[0., 1.]], dtype=torch.float64)
+    radix(queries, None, None, prefill)
+    worker._append_target_hidden_to_draft_kv_by_loc(
+        target_hidden=_hidden([0, 98, 99, 3, 4, 5]), cache_loc=torch.arange(6), positions=torch.arange(6),
+    )
+    first = cache.proposal(worker.model_runner, _batch([vision], [6]), (0,), 3, route, router)
+    assert first.borrowed.slots.tolist() == [[13]]
+
+    worker._vela_batch = _batch([vision], [6])
+    verify = NS(forward_mode=NS(is_target_verify=lambda: True))
+    queries = torch.tensor([[1., 0.], [0., 1.], [0., 1.]], dtype=torch.float64)
+    radix(queries, None, None, verify)
+    worker._append_target_hidden_to_draft_kv_by_loc(
+        target_hidden=_hidden([6, 88, 99]), cache_loc=torch.arange(3), positions=torch.arange(6, 9),
+        commit_lens=torch.tensor([1]),
+    )
+    after = cache.proposal(worker.model_runner, _batch([vision], [7]), (0,), 3, route, router)
+    assert after.borrowed.slots.tolist() == [[9]]
+    assert router.pending is None and router.calls == 2
+    worker.note_request_finished(rid=vision.rid, natural_stop=True)
+    assert vision not in cache.requests
+
+
 def test_visual_stats_count_resolved_slots_before_reporting_storage_alias(native_worker):
     worker = native_worker
     vision = _vision_request(3)

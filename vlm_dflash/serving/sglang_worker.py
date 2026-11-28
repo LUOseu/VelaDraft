@@ -12,6 +12,7 @@ from weakref import WeakKeyDictionary, WeakMethod, WeakSet, ref
 import torch
 
 from ._sglang_proposal_graph import ProposalGraph, ProposalGraphConfig, attend_packed_local, page_storage_signature
+from ._sglang_visual_route import ROUTE_ENV, NativeVisualRouter, VisualRoute
 from .native_visual_kv import NativeVisualRound, borrow_sglang_visual_round
 
 SGLANG_PIN = "0.5.23"
@@ -39,6 +40,8 @@ class _RequestText:
     prefix_len: int = 0
     text_tokens: int = 0
     chunks: list[torch.Tensor] = field(default_factory=list)
+    route_query: torch.Tensor | None = None
+    route_positions: torch.Tensor | None = None
 
     @classmethod
     def from_request(cls, request):
@@ -285,7 +288,7 @@ class _AcceptedTextKV:
         for part in pending:
             part.request.prefix_len = part.end
 
-    def proposal(self, runner, batch, target_layers, block_size):
+    def proposal(self, runner, batch, target_layers, block_size, route=None, router=None):
         requests = tuple(self.requests.get(request) for request in batch.reqs)
         if any(request is None for request in requests) or tuple(
             request.prefix_len for request in requests
@@ -301,20 +304,24 @@ class _AcceptedTextKV:
             raise ValueError(
                 "VelaServe requires the full visual prompt before its first proposal."
             )
-        visual_width = max(
-            1, max(len(request.visual_positions) for request in requests)
-        )
         text_width = max(request.text_tokens for request in requests)
         device = batch.seq_lens.device
-        visual_positions = torch.tensor(
-            [
-                request.visual_positions
-                + (-1,) * (visual_width - len(request.visual_positions))
+        if route is None:
+            visual_width = max(1, max(len(request.visual_positions) for request in requests))
+            visual_positions = torch.tensor([
+                request.visual_positions + (-1,) * (visual_width - len(request.visual_positions))
                 for request in requests
-            ],
-            dtype=torch.long,
-            device=device,
-        )
+            ], dtype=torch.long, device=device)
+        else:
+            selected = [
+                router.select(runner, batch, row, request)
+                if router is not None and request.visual_positions
+                else batch.seq_lens.new_tensor(request.visual_positions[::route.stride], dtype=torch.long)
+                for row, request in enumerate(requests)
+            ]
+            visual_positions = torch.nn.utils.rnn.pad_sequence(selected, batch_first=True, padding_value=-1)
+            if not visual_positions.size(1):
+                visual_positions = visual_positions.new_full((len(requests), 1), -1)
         rope_deltas = torch.tensor(
             [[request.rope_delta] for request in requests],
             dtype=torch.long,
@@ -506,6 +513,16 @@ class _VelaWorker:
             target, target_runner.spec_aux_config.dflash_target_layer_ids
         )
         self._vela_configure(layers)
+        route = self._vela_route
+        if route is not None and route.mode == "attention":
+            graph = get_exec().graph.cuda_graph_config
+            if graph.decode.backend != "disabled" or graph.prefill.backend != "disabled":
+                raise ValueError("Native attention routing requires eager target prefill and verification.")
+            layer_id = layers[-1] if route.layer is None else route.layer
+            if layer_id >= len(target.model.layers):
+                raise ValueError("Native visual routing layer is outside the target decoder.")
+            self._vela_router = NativeVisualRouter(route, layer_id)
+            self._vela_router.install(target.model.layers[layer_id].self_attn)
         _LOGGER.info(
             "VelaServe SGLang enabled with visual target layers %s and request-owned draft text K/V",
             layers,
@@ -513,6 +530,8 @@ class _VelaWorker:
 
     def _vela_configure(self, layers):
         self._vela_layers = layers
+        self._vela_route = VisualRoute.parse(os.environ.get(ROUTE_ENV))
+        self._vela_router = None
         self._vela_text = _AcceptedTextKV(self.draft_model)
         self._vela_batch = None
         self._vela_round = None
@@ -610,6 +629,11 @@ class _VelaWorker:
             "peak_proposal_text_tokens": self._vela_peak_text,
             "borrowed_pages_alias_target_storage": self._vela_target_alias,
             "stock_draft_kv_pool_allocated": self.draft_model_runner.token_to_kv_pool is not None,
+            "visual_route": None if self._vela_route is None else {
+                "mode": self._vela_route.mode, "stride": self._vela_route.stride,
+                "layer": None if self._vela_router is None else self._vela_router.layer,
+                "scored_requests": 0 if self._vela_router is None else self._vela_router.calls,
+            },
             "proposal_graph": {
                 "captures": self._vela_graph_captures,
                 "replays": sum(self._vela_graph_replays.values()),
@@ -635,6 +659,8 @@ class _VelaWorker:
         finally:
             self._vela_batch = None
             self._vela_round = None
+            if self._vela_router is not None:
+                self._vela_router.pending = None
 
     def _append_target_hidden_to_draft_kv_by_loc(
         self,
@@ -653,6 +679,11 @@ class _VelaWorker:
             self._vela_text.commit(
                 batch.reqs, target_hidden, commit_lens, self.block_size
             )
+        if self._vela_router is not None:
+            queries = self._vela_router.take(commit_lens, self.block_size, len(batch.reqs))
+            for request, query in zip(batch.reqs, queries):
+                entry = self._vela_text.requests[request]
+                entry.route_query = query if entry.visual_positions else None
 
     def _vela_forward(self, forward_batch):
         batch = self._vela_batch
@@ -665,7 +696,7 @@ class _VelaWorker:
             )
         block_size = self.block_size
         round_ = self._vela_text.proposal(
-            self.model_runner, batch, self._vela_layers, block_size
+            self.model_runner, batch, self._vela_layers, block_size, self._vela_route, self._vela_router,
         )
         positions = (
             forward_batch.positions.reshape(-1, block_size) + round_.rope_deltas

@@ -27,6 +27,7 @@ from vlm_dflash.eval.native_video import (
 )
 from vlm_dflash.eval.video_mme import load_video_mme
 from vlm_dflash.serving._sglang_proposal_graph import BATCHES_ENV, DEFAULT_CAPACITY, TEXT_ENV, VISUAL_ENV
+from vlm_dflash.serving._sglang_visual_route import ROUTE_ENV, VisualRoute
 
 FORMAT = "veladraft-native-visual-sglang-load-v1"
 VIDEO_FORMAT = "veladraft-native-video-sglang-load-v1"
@@ -130,6 +131,7 @@ def engine_configuration(args):
         BATCHES_ENV: ",".join(map(str, graph_batches)) if graph_batches else None,
         TEXT_ENV: str(args.proposal_graph_text or DEFAULT_CAPACITY) if graph_batches else None,
         VISUAL_ENV: str(args.proposal_graph_visual or DEFAULT_CAPACITY) if graph_batches else None,
+        ROUTE_ENV: getattr(args, "visual_route", None),
     }
 
 
@@ -460,7 +462,8 @@ def run(args):
         if args.arm == "borrowed":
             report["borrowed_runtime_sources_sha256"] = {
                 name: digest(worker.with_name(name)) for name in (
-                    "_sglang_proposal_graph.py", "native_visual_kv.py", "shared_visual_kv.py", "_shared_visual_kv_triton.py",
+                    "_sglang_proposal_graph.py", "_sglang_visual_route.py", "native_visual_kv.py",
+                    "shared_visual_kv.py", "_shared_visual_kv_triton.py",
                 )
             }
     args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -508,6 +511,7 @@ def parse_args(argv=None):
     parser.add_argument("--arm", choices=tuple(ARM_NAMES), help="Inference arm. Omit for AR with no draft.")
     parser.add_argument("--draft", type=Path, help="Local SGLang DFlash checkpoint directory.")
     parser.add_argument("--visual-target-layers", help="Borrowed visual target layers in draft-layer order.")
+    parser.add_argument("--visual-route", help="Borrowed rows selected by stride:N or attention:N[:layer].")
     parser.add_argument("--engine-options", type=Path, help="Local JSON file with additional SGLang Engine options.")
     parser.add_argument("--limit", type=int, help="Number of prepared sessions to cycle through. Images default to 16.")
     parser.add_argument("--requests", type=int, default=128, help="Number of offered requests per workload.")
@@ -556,6 +560,13 @@ def parse_args(argv=None):
         parser.error("AR uses no draft. Projected and borrowed arms require --draft.")
     if args.visual_target_layers and args.arm != "borrowed":
         parser.error("--visual-target-layers requires the borrowed arm")
+    if args.visual_route is not None:
+        try:
+            route = VisualRoute.parse(args.visual_route)
+        except ValueError as error:
+            parser.error(str(error))
+        if args.arm != "borrowed" or (route.mode == "attention" and args.target_graph):
+            parser.error("--visual-route requires the borrowed arm and eager target execution for attention routing")
     capacities = (args.proposal_graph_text, args.proposal_graph_visual)
     if any(value is not None and value < 1 for value in capacities):
         parser.error("Proposal graph token capacities must be positive")
