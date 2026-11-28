@@ -9,6 +9,7 @@ import importlib.metadata
 import io
 import json
 import os
+from math import isfinite
 from pathlib import Path
 import time
 import traceback
@@ -83,6 +84,23 @@ def metric_delta(before,after):
                 accepted_draft_tokens_per_round=values['accepted']/values['rounds'] if values['rounds'] else None,
                 accepted_draft_fraction=values['accepted']/values['proposed'] if values['proposed'] else None,
                 definition='accepted draft tokens only; no synthetic +1 bonus')
+
+
+def serialize_generated_logprobs(tokens, logprobs):
+    """Preserve one sorted native score row per reported generated token."""
+    if logprobs is None or len(logprobs) != len(tokens):
+        raise RuntimeError("The native engine did not return one logprob row per generated token.")
+    rows = []
+    for token, alternatives in zip(tokens, logprobs, strict=True):
+        if token not in alternatives:
+            raise RuntimeError("The native logprob row omitted the generated token.")
+        ranked = sorted(alternatives.items(), key=lambda item: (-item[1].logprob, item[0]))
+        rows.append([
+            {"token_id": int(candidate), "rank": int(value.rank) if value.rank is not None else None,
+             "logprob": float(value.logprob) if isfinite(value.logprob) else None}
+            for candidate, value in ranked
+        ])
+    return rows
 
 
 def messages_for(session,turn,reference,system_prompt=None):

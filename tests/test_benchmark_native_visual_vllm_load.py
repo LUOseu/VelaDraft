@@ -146,6 +146,36 @@ def test_stream_metrics_use_visible_deltas_and_native_admission():
     assert case["summary"]["output_tokens_per_second"] == pytest.approx(4 / 0.09)
 
 
+def test_selected_logprob_trace_follows_delta_tokens_without_empty_chunk_duplication():
+    from scripts import benchmark_native_visual_vllm_load as bench
+
+    ordinary = SimpleNamespace(logprobs=None)
+    traced = SimpleNamespace(logprobs=2)
+    seen = {}
+
+    class Engine:
+        async def generate(self, prompt, params, request_id):
+            seen[prompt] = params
+            logprobs = [{token: SimpleNamespace(rank=1, logprob=-0.25)} for token in (7, 8)]
+            chunk = delta(request_id, [7, 8])
+            chunk.outputs[0].logprobs = logprobs if params is traced else None
+            yield chunk
+            terminal = delta(request_id, [], finished=True, reason="length")
+            terminal.outputs[0].logprobs = logprobs if params is traced else None
+            yield terminal
+
+    case = asyncio.run(bench.measure_case(
+        Engine(), ordinary, [("selected", "first"), ("ordinary", "second")], "trace", 1,
+        concurrency=2, submissions={}, params_by_session={"selected": traced},
+    ))
+    first, second = case["requests"]
+    assert seen == {"first": traced, "second": ordinary}
+    assert case["summary"]["completed"] == 2
+    assert first["prompt_token_ids"] == [80, 81] and first["tokens"] == [7, 8]
+    assert first["logprobs"] == [[{"token_id": x, "rank": 1, "logprob": -0.25}] for x in (7, 8)]
+    assert "logprobs" not in second and "prompt_token_ids" not in second
+
+
 def test_case_with_burst_arrivals_submits_readied_requests_without_waiting_for_prior_outputs():
     from scripts import benchmark_native_visual_vllm_load as bench
 

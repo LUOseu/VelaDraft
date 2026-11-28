@@ -8,34 +8,21 @@ import json
 import sys
 import time
 from copy import deepcopy
-from math import isfinite
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from vlm_dflash.eval.native import digest, load_sessions, target_stop_token_ids
 from vlm_dflash.eval.native_runtime import (
-    configure_visual_vllm, metric_delta, metrics, prepare_visual_requests, visual_vllm_options,
+    configure_visual_vllm, metric_delta, metrics, prepare_visual_requests, serialize_generated_logprobs, visual_vllm_options,
 )
 
 
 def _logprob_trace(output):
     completion, = output.outputs
     tokens = list(completion.token_ids)
-    if completion.logprobs is None or len(completion.logprobs) != len(tokens):
-        raise RuntimeError("The native engine did not return one logprob row per generated token.")
-    rows = []
-    for token, alternatives in zip(tokens, completion.logprobs, strict=True):
-        if token not in alternatives:
-            raise RuntimeError("The native logprob row omitted the generated token.")
-        ranked = sorted(alternatives.items(), key=lambda item: (-item[1].logprob, item[0]))
-        rows.append([
-            {"token_id": int(candidate), "rank": int(value.rank) if value.rank is not None else None,
-             "logprob": float(value.logprob) if isfinite(value.logprob) else None}
-            for candidate, value in ranked
-        ])
     return {
         "prompt_token_ids": list(output.prompt_token_ids), "tokens": tokens,
-        "finish_reason": completion.finish_reason, "logprobs": rows,
+        "finish_reason": completion.finish_reason, "logprobs": serialize_generated_logprobs(tokens, completion.logprobs),
     }
 
 

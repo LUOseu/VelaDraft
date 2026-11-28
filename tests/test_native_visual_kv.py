@@ -128,49 +128,92 @@ def test_visual_proposer_retains_runner_when_upstream_only_accepts_it():
 
 
 @pytest.mark.parametrize("borrow_visual", [False, True])
-def test_vllm_draft_head_chunks_keep_native_order_and_empty_rows(borrow_visual):
+@pytest.mark.parametrize("forward_width", [1, 2, 3])
+@pytest.mark.parametrize("device", [
+    "cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")),
+])
+def test_vllm_draft_batches_keep_native_order_and_empty_rows(borrow_visual, forward_width, device):
     from tests.test_shared_visual_proposer import tiny_draft
     from tests.test_vllm_visual_worker import _metadata, _owner
     from vlm_dflash.serving.vllm_visual_worker import CompactTextDraft
 
-    draft = tiny_draft()
-    embed = torch.nn.Embedding(draft.config.vocab_size, draft.config.hidden_size)
-    head = torch.nn.Linear(draft.config.hidden_size, draft.config.vocab_size)
+    draft = tiny_draft().to(device)
+    embed = torch.nn.Embedding(draft.config.vocab_size, draft.config.hidden_size).to(device)
+    head = torch.nn.Linear(draft.config.hidden_size, draft.config.vocab_size).to(device)
     # Let the request context distinguish the scores in this untrained fixture.
     with torch.no_grad():
         embed.weight[draft.mask_token_id].zero_()
     calls = []
+    scored = []
+    reference_scored = []
 
     def score(hidden):
         calls.append(hidden.size(0))
+        scored.append(hidden)
+        return head(hidden)
+
+    def reference_score(hidden):
+        reference_scored.append(hidden)
         return head(hidden)
 
     options = {"image_token_id": 5, "visual_budget": 2, "borrow_visual": borrow_visual}
-    single = CompactTextDraft(draft, embed, head, **options)
-    batched = CompactTextDraft(draft, embed, score, draft_head_batch_size=2, **options)
+    single = CompactTextDraft(draft, embed, reference_score, **options)
+    batched = CompactTextDraft(
+        draft, embed, score, draft_head_batch_size=2, draft_forward_batch_size=forward_width,
+        max_model_len=11, **options,
+    )
     prompts = {"a": [1, 5, 2], "b": [3, 5, 4, 8], "c": [5, 9], "missing": [4, 5, 2], "empty": [6]}
     pages = {req: idx for idx, req in enumerate(prompts, start=2)}
-    pools = [torch.randn(2, 7, 16, 2, 8) for _ in draft.layers]
+    pools = [torch.randn(2, 7, 16, 2, 8).to(device) for _ in draft.layers]
+    group_rows = {1: [1, 1, 1], 2: [2, 1], 3: [3]}[forward_width]
+    # The projected prefill's three-way padding would require 12 rows.
+    initial_groups = [2, 1] if forward_width == 3 and not borrow_visual else group_rows
 
-    def compare(order, lengths, starts, positions, anchors, rejected=None):
-        table = torch.tensor([[pages[req]] for req in order], dtype=torch.int32)
+    def compare(order, lengths, starts, positions, anchors, rejected=None, *, expected_groups=group_rows):
+        table = torch.tensor([[pages[req]] for req in order], dtype=torch.int32, device=device)
+        positions = torch.tensor(positions).repeat(3, 1) + torch.arange(3)[:, None]
+        hidden = torch.randn(starts[-1], draft.fc.in_features)
+        if rejected is not None:
+            for stop, count in zip(starts[1:], rejected.tolist(), strict=True):
+                hidden[stop - count:stop] = torch.nan
         args = (
             order, prompts, anchors, _metadata(table, lengths, starts), _owner(table), pools,
-            torch.tensor(positions).expand(3, -1), torch.randn(starts[-1], draft.fc.in_features),
+            positions.to(device), hidden.to(device),
         )
-        kwargs = {"num_rejected_tokens": rejected, "skip_missing_prefix": True}
+        kwargs = {
+            "num_rejected_tokens": rejected, "skip_missing_prefix": True,
+            "mrope_deltas": {"a": None, "b": 1, "c": -1, "missing": None, "empty": None},
+        }
         expected = single.propose(*args, **kwargs)
-        actual = batched.propose(*args, **kwargs)
+        forward_rows = []
+        hook = draft.register_forward_pre_hook(
+            lambda module, args, kwargs: forward_rows.append(kwargs["noise_embedding"].size(0)), with_kwargs=True,
+        )
+        try:
+            actual = batched.propose(*args, **kwargs)
+        finally:
+            hook.remove()
         if isinstance(expected, torch.Tensor):
             assert torch.equal(actual, expected)
         else:
             assert actual == expected
+        assert forward_rows == expected_groups
+        torch.testing.assert_close(torch.cat(scored), torch.cat(reference_scored), rtol=2e-5, atol=2e-6)
+        scored.clear()
+        reference_scored.clear()
         assert batched.cache_lengths() == single.cache_lengths()
+        for req in single._states:
+            expected_state, actual_state = single._states[req], batched._states[req]
+            assert actual_state.prefix == expected_state.prefix
+            for left, right in zip(actual_state.cache.layers, expected_state.cache.layers, strict=True):
+                torch.testing.assert_close(left.keys, right.keys, rtol=1e-5, atol=1e-6)
+                torch.testing.assert_close(left.values, right.values, rtol=1e-5, atol=1e-6)
         return actual
 
     compare(
         ["a", "b", "c"], [3, 4, 2], [0, 3, 7, 9],
         [0, 1, 2, 0, 1, 2, 3, 0, 1], [6, 7, 8],
+        expected_groups=initial_groups,
     )
     result = compare(
         ["c", "missing", "a", "empty", "b"], [4, 4, 5, 1, 5], [0, 2, 3, 5, 6, 7],
@@ -178,15 +221,22 @@ def test_vllm_draft_head_chunks_keep_native_order_and_empty_rows(borrow_visual):
     )
     assert result[1] == result[3] == []
     assert len({tuple(result[i]) for i in (0, 2, 4)}) == 3
+    # Re-prefill c with only a borrowed visual row while b rolls back its cache.
+    compare(["c", "b", "a"], [1, 5, 7], [0, 1, 3, 5], [0, 3, 4, 5, 6], [8, 12, 11], torch.tensor([0, 1, 1]))
+    assert batched.cache_lengths() == ({"a": 5, "b": 3, "c": 0, "empty": 0} if borrow_visual
+                                       else {"a": 6, "b": 4, "c": 1, "empty": 0})
     rows = draft.block_size - 1
-    assert calls == [2 * rows, rows, 2 * rows, rows]
+    assert calls == [2 * rows, rows] * 3
     stats = batched.cache_stats()
     assert stats["skipped_missing_prefix"] == 1
-    assert stats["proposal_requests"] == 6
+    assert stats["proposal_requests"] == 9
     assert stats["draft_head_batch_size"] == 2
-    assert stats["draft_head_calls"] == 4
+    assert stats["draft_head_calls"] == 6
     assert stats["draft_head_max_rows_per_call"] == 2 * rows
-    assert single.cache_stats()["draft_head_calls"] == 6
+    assert stats["draft_forward_batch_size"] == forward_width
+    assert stats["draft_forward_calls"] == len(initial_groups) + 2 * len(group_rows)
+    assert stats["draft_forward_max_rows_per_call"] == forward_width
+    assert single.cache_stats()["draft_head_calls"] == 9
     assert single.cache_stats()["draft_head_max_rows_per_call"] == rows
 
 

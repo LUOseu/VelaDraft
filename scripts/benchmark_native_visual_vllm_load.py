@@ -18,7 +18,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from vlm_dflash.eval.native import digest, load_sessions, save, target_stop_token_ids
 from vlm_dflash.eval.native_runtime import (
-    configure_visual_vllm, metric_delta, prepare_visual_requests, visual_vllm_options,
+    configure_visual_vllm, metric_delta, prepare_visual_requests, serialize_generated_logprobs, visual_vllm_options,
 )
 
 FORMAT = "veladraft-native-visual-vllm-load-v1"
@@ -117,6 +117,9 @@ async def measure_request(engine, params, session, request_id, offered_s, origin
         "num_cached_tokens": None, "tokens": [], "chunks": [],
         "finish_reason": None, "stop_reason": None,
     }
+    trace_logprobs = getattr(params, "logprobs", None) is not None
+    if trace_logprobs:
+        row["logprobs"] = []
     deadline = row["submit_s"] + timeout
     late_s = None
 
@@ -131,10 +134,14 @@ async def measure_request(engine, params, session, request_id, offered_s, origin
                 if output.request_id != request_id or len(output.outputs) != 1 or output.outputs[0].index != 0:
                     raise RuntimeError("Native stream request or completion identity changed")
                 completion = output.outputs[0]
+                if trace_logprobs and completion.token_ids:
+                    row["logprobs"].extend(serialize_generated_logprobs(completion.token_ids, completion.logprobs))
                 row["chunks"].append({"received_s": received_s, "token_count": len(completion.token_ids)})
                 row["tokens"].extend(completion.token_ids)
                 if output.prompt_token_ids is not None:
                     row["prompt_token_count"] = len(output.prompt_token_ids)
+                    if trace_logprobs and "prompt_token_ids" not in row:
+                        row["prompt_token_ids"] = list(output.prompt_token_ids)
                 row["num_cached_tokens"] = output.num_cached_tokens
                 if output.metrics is not None:
                     row["engine"] = engine_timing(output.metrics)
@@ -244,13 +251,14 @@ def summarize(rows):
 
 
 async def measure_case(engine, params, sessions, case_id, timeout, *, concurrency=None, offsets_s=None,
-                       submissions, clock=time.perf_counter):
+                       submissions, clock=time.perf_counter, params_by_session=None):
     if (concurrency is None) == (offsets_s is None) or not sessions:
         raise ValueError("Supply requests and exactly one closed-loop or open-loop load plan")
     if offsets_s is not None and len(offsets_s) != len(sessions):
         raise ValueError("An open-loop load plan needs an offset for every request")
 
     origin = clock()
+    params_by_session = params_by_session or {}
     pending = set()
     rows = []
     try:
@@ -266,7 +274,8 @@ async def measure_case(engine, params, sessions, case_id, timeout, *, concurrenc
                 if delay > 0:
                     await asyncio.sleep(delay)
             pending.add(asyncio.create_task(measure_request(
-                engine, params, session, f"{case_id}-{index:06d}", offered_s, origin, timeout, submissions, clock,
+                engine, params_by_session.get(session[0], params), session, f"{case_id}-{index:06d}",
+                offered_s, origin, timeout, submissions, clock,
             )))
         rows.extend(await asyncio.gather(*pending))
     finally:
@@ -355,10 +364,16 @@ async def run_sweep(args, report, sessions, stop_ids):
             key: getattr(scheduler, key) for key in
             ("max_num_seqs", "max_num_batched_tokens", "enable_chunked_prefill", "async_scheduling", "stream_interval")
         }
-        params = SamplingParams(
+        sampling = dict(
             temperature=0.0, max_tokens=args.new_tokens, seed=args.seed,
             stop_token_ids=stop_ids, output_kind=RequestOutputKind.DELTA,
         )
+        params = SamplingParams(**sampling)
+        params_by_session = {}
+        if diagnostic := report.get("logprob_trace"):
+            diagnostic["logprobs_mode"] = engine.vllm_config.model_config.logprobs_mode
+            trace_params = SamplingParams(**sampling, logprobs=diagnostic["requested_top_k"])
+            params_by_session = dict.fromkeys(diagnostic["session_ids"], trace_params)
 
         async def worker_stats():
             telemetry = await asyncio.wait_for(engine.collective_rpc("vela_visual_stats", timeout=60), timeout=65)
@@ -384,6 +399,7 @@ async def run_sweep(args, report, sessions, stop_ids):
                 result = await measure_case(
                     engine, params, measured_inputs, case_id, args.timeout, submissions=submissions,
                     concurrency=case.get("concurrency"), offsets_s=case.get("offsets_s"),
+                    params_by_session=params_by_session,
                 )
                 result.update({"workload": case, "repeat": repeat, "worker_before": before})
                 report["cases"].append(result)
@@ -428,6 +444,15 @@ def run(args):
         "session_images": {session["id"]: session["image_sha256"] for session in sessions},
         "cases": [],
     }
+    if args.trace_logprobs is not None:
+        known = set(report["session_images"])
+        traced = set(args.trace_session_id) or known
+        if unknown := traced - known:
+            raise ValueError(f"Trace session IDs outside the selected panel: {sorted(unknown)}")
+        report["logprob_trace"] = {
+            "requested_top_k": args.trace_logprobs, "session_ids": sorted(traced),
+            "timing_scope": "instrumented diagnostic with logprob collection, separate from performance comparisons",
+        }
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("x") as output:
         json.dump(report, output, indent=2, allow_nan=False)
@@ -468,6 +493,9 @@ def main(argv=None):
     parser.add_argument("--max-pixels", type=int, default=501760)
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.6)
     parser.add_argument("--target-graph", action="store_true")
+    parser.add_argument("--trace-logprobs", type=int, help="Record native scores in a diagnostic stream.")
+    parser.add_argument("--trace-session-id", action="append", default=[],
+                        help="Limit logprob collection to this session ID. Repeat to select multiple sessions.")
     args = parser.parse_args(argv)
     if min(args.limit, args.requests, args.repeats, args.new_tokens, args.speculative_tokens,
            args.max_model_len, args.max_num_seqs, args.min_pixels) < 1 or not 0 < args.gpu_memory_utilization <= 1:
@@ -482,6 +510,10 @@ def main(argv=None):
         parser.error("select at least one workload")
     if len(set(args.concurrency)) != len(args.concurrency) or len(set(args.poisson_rps)) != len(args.poisson_rps):
         parser.error("workload values must be unique")
+    if args.trace_logprobs is not None and args.trace_logprobs < 2:
+        parser.error("--trace-logprobs must be at least two")
+    if args.trace_session_id and args.trace_logprobs is None:
+        parser.error("--trace-session-id requires --trace-logprobs")
     run(args)
 
 

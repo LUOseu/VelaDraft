@@ -6,12 +6,14 @@ import argparse
 import json
 import os
 from bisect import bisect_left
+from copy import copy
 from dataclasses import dataclass
 from functools import wraps
 from pathlib import Path
 from types import SimpleNamespace
 
 import torch
+from torch.nn.utils.rnn import pad_sequence
 from transformers.cache_utils import DynamicCache
 
 from ..utils import sha256_file
@@ -44,17 +46,69 @@ class _TextState:
         self.prefix = prefix
 
 
+@dataclass(frozen=True, slots=True)
+class _DraftRequest:
+    row: int
+    state: _TextState
+    start: int
+    stop: int
+    base: int
+    committed: int
+    mrope_delta: int | None
+
+    def context_positions(self) -> list[int]:
+        visual = self.state.visual
+        excluded = (set(visual[bisect_left(visual, self.base):bisect_left(visual, self.committed)])
+                    if self.state.borrow_visual else ())
+        return [pos for pos in range(self.base, self.committed) if pos not in excluded]
+
+    def context_length(self) -> int:
+        if self.state.borrow_visual:
+            return self.state.text_length(self.committed) - self.state.text_length(self.base)
+        return self.committed - self.base
+
+
+class _BatchedDraftCache:
+    """Stage compact per-request KV updates and pack one attention layer at a time."""
+
+    def __init__(self, requests, past_lengths, context_lengths):
+        self.previous = [request.state.cache for request in requests]
+        self.updated = [copy(cache) for cache in self.previous]
+        for cache in self.updated:
+            cache.layers = [copy(layer) for layer in cache.layers]
+        self.past_lengths = past_lengths
+        self.context_lengths = context_lengths
+
+    def update(self, key, value, layer_idx, cache_kwargs):
+        for row, (cache, length) in enumerate(zip(self.updated, self.context_lengths, strict=True)):
+            if length:
+                cache.update(key[row:row + 1, :, :length], value[row:row + 1, :, :length], layer_idx, cache_kwargs)
+        if not any(self.past_lengths):
+            return key, value
+        layers = [cache.layers[layer_idx] if length else None
+                  for cache, length in zip(self.previous, self.past_lengths, strict=True)]
+        empty = key.new_empty((0, key.size(1), key.size(-1)))
+        past_key = pad_sequence([layer.keys[0].transpose(0, 1) if layer is not None else empty for layer in layers],
+                                batch_first=True)
+        past_value = pad_sequence([layer.values[0].transpose(0, 1) if layer is not None else empty for layer in layers],
+                                  batch_first=True)
+        return torch.cat((past_key.transpose(1, 2), key), dim=2), torch.cat((past_value.transpose(1, 2), value), dim=2)
+
+
 class CompactTextDraft:
     """Keep only committed projected text KV for each live native request."""
 
     def __init__(
         self, draft, embed_tokens, compute_logits, *, image_token_id: int, visual_budget: int,
         video_token_id: int | None = None, borrow_visual: bool = True, draft_head_batch_size: int = 1,
+        draft_forward_batch_size: int = 1, max_model_len: int | None = None,
     ):
         if visual_budget < 1:
             raise ValueError("The native visual budget must be positive.")
         if type(draft_head_batch_size) is not int or draft_head_batch_size < 1:
             raise ValueError("The draft head batch size must be a positive integer.")
+        if type(draft_forward_batch_size) is not int or draft_forward_batch_size < 1:
+            raise ValueError("The draft forward batch size must be a positive integer.")
         self.draft = draft
         self.embed_tokens = embed_tokens
         self.compute_logits = compute_logits
@@ -62,11 +116,15 @@ class CompactTextDraft:
         self.visual_budget = visual_budget
         self.borrow_visual = borrow_visual
         self.draft_head_batch_size = draft_head_batch_size
+        self.draft_forward_batch_size = draft_forward_batch_size
+        self.max_model_len = max_model_len if max_model_len is not None else draft.config.max_position_embeddings
         self._states: dict[str, _TextState] = {}
         self.proposal_batches = 0
         self.proposal_requests = 0
         self.draft_head_calls = 0
         self.draft_head_max_rows_per_call = 0
+        self.draft_forward_calls = 0
+        self.draft_forward_max_rows_per_call = 0
         self.committed_visual_rows = 0
         self.skipped_missing_prefix = 0
         self.peak_private_text_rows = 0
@@ -101,6 +159,9 @@ class CompactTextDraft:
             "draft_head_batch_size": self.draft_head_batch_size,
             "draft_head_calls": self.draft_head_calls,
             "draft_head_max_rows_per_call": self.draft_head_max_rows_per_call,
+            "draft_forward_batch_size": self.draft_forward_batch_size,
+            "draft_forward_calls": self.draft_forward_calls,
+            "draft_forward_max_rows_per_call": self.draft_forward_max_rows_per_call,
             "committed_visual_rows": self.committed_visual_rows,
             "skipped_missing_prefix": self.skipped_missing_prefix,
             "peak_private_text_rows_at_proposal_boundary": self.peak_private_text_rows,
@@ -117,6 +178,101 @@ class CompactTextDraft:
         tokens = logits.argmax(-1).reshape(len(pending), self.draft.block_size - 1)
         for (row, _), proposal in zip(pending, tokens.unbind(0), strict=True):
             proposals[row] = proposal
+
+    def _forward_groups(self, requests):
+        group = []
+        widest = 0
+        for request in requests:
+            length = request.context_length()
+            # Limit padded auxiliary hidden states for mixed prefill/decode.
+            if group and (len(group) == self.draft_forward_batch_size
+                          or (len(group) + 1) * max(widest, length) > self.max_model_len):
+                yield group
+                group = []
+                widest = 0
+            group.append(request)
+            widest = max(widest, length)
+        if group:
+            yield group
+
+    def _forward_single(self, request, anchors, offsets, bound, target_positions, target_hidden_states):
+        row, state = request.row, request.state
+        device = target_hidden_states.device
+        text = torch.tensor(request.context_positions(), device=device, dtype=torch.long)
+        take = text - request.base + request.start
+        context = target_hidden_states.index_select(0, take).unsqueeze(0)
+        context_axes = target_positions.index_select(-1, take)
+        if request.mrope_delta is None:
+            query_axes = target_positions[:, request.stop - 1:request.stop] + 1 + offsets
+        else:
+            query_axes = (request.committed + request.mrope_delta + offsets).unsqueeze(0).expand(3, -1)
+        positions = torch.cat((text, request.committed + offsets)).unsqueeze(0)
+        axes = torch.cat((context_axes, query_axes), dim=-1).unsqueeze(1)
+        noise_ids = torch.full((1, offsets.numel()), self.draft.mask_token_id, dtype=torch.long, device=device)
+        # A discarded prefill chunk can supply a padding anchor.
+        noise_ids[0, 0] = anchors[row].clamp_min(0)
+        view = {"borrowed_visual_kv": NativeVisualRound(bound.pages, bound.slots[row:row + 1])} if bound else {}
+        output = self.draft(
+            position_ids=positions, multimodal_position_ids=axes,
+            noise_embedding=self.embed_tokens(noise_ids), target_hidden=context,
+            past_key_values=state.cache, use_cache=True, **view,
+        )
+        state.truncate(request.committed)
+        return output
+
+    def _forward_batch(self, requests, anchors, offsets, bound, target_positions, target_hidden_states):
+        device = target_hidden_states.device
+        block = offsets.numel()
+        past_lengths = [request.state.cache.get_seq_length() for request in requests]
+        text = [request.context_positions() for request in requests]
+        context_lengths = [len(positions) for positions in text]
+        past_width, context_width = max(past_lengths), max(context_lengths)
+        rows, committed, last, deltas, has_delta, past, lengths = torch.tensor([
+            (request.row, request.committed, request.stop - 1, request.mrope_delta or 0,
+             request.mrope_delta is not None, past_len, context_len)
+            for request, past_len, context_len in zip(requests, past_lengths, context_lengths, strict=True)
+        ], device=device, dtype=torch.long).T.unbind()
+        take = torch.tensor([
+            [pos - request.base + request.start for pos in positions] + [request.start] * (context_width - length)
+            for request, positions, length in zip(requests, text, context_lengths, strict=True)
+        ], device=device, dtype=torch.long)
+        visible_context = torch.arange(context_width, device=device) < lengths[:, None]
+        context = target_hidden_states[take].masked_fill_(~visible_context[:, :, None], 0)
+        context_positions = torch.tensor([
+            positions + [0] * (context_width - length) for positions, length in zip(text, context_lengths, strict=True)
+        ], device=device, dtype=torch.long)
+        query_positions = committed[:, None] + offsets
+        query_axes = torch.where(has_delta[None, :, None].bool(), query_positions + deltas[:, None],
+                                 target_positions[:, last, None] + 1 + offsets)
+        positions = torch.cat((context_positions, query_positions), dim=-1)
+        axes = torch.cat((target_positions[:, take], query_axes), dim=-1)
+        noise_ids = torch.full((len(requests), block), self.draft.mask_token_id, dtype=torch.long, device=device)
+        noise_ids[:, 0] = anchors.index_select(0, rows).clamp_min(0)
+        noise = self.embed_tokens(noise_ids)
+
+        attention = {}
+        visible = None
+        if min(past_lengths) != past_width or min(context_lengths) != context_width:
+            visible_past = torch.arange(past_width, device=device) < past[:, None]
+            visible = torch.cat((visible_past, visible_context, torch.ones_like(noise_ids, dtype=torch.bool)), dim=-1)
+        if bound is not None:
+            local = None if visible is None else visible[:, None, :].expand(-1, block, -1)
+            attention["borrowed_visual_kv"] = NativeVisualRound(bound.pages, bound.slots.index_select(0, rows), local)
+        elif visible is not None:
+            width = visible.size(-1)
+            # Keep each row aligned for the CUDA efficient SDPA bias kernel.
+            mask = noise.new_zeros((len(requests), 1, 1, (width + 7) // 8 * 8))[..., :width]
+            attention["attention_mask"] = mask.masked_fill_(~visible[:, None, None, :], -torch.inf)
+
+        cache = _BatchedDraftCache(requests, past_lengths, context_lengths)
+        output = self.draft(
+            position_ids=positions, multimodal_position_ids=axes,
+            noise_embedding=noise, target_hidden=context, past_key_values=cache, use_cache=True, **attention,
+        )
+        for request, updated in zip(requests, cache.updated, strict=True):
+            request.state.cache = updated
+            request.state.prefix = request.committed
+        return output
 
     @torch.inference_mode()
     def propose(
@@ -179,7 +335,6 @@ class CompactTextDraft:
                 self._states.pop(req, None)
                 self.skipped_missing_prefix += 1
                 position_rows.append([-1] * self.visual_budget)
-                rows.append(None)
                 continue
             state.visual = visual
             if state.prefix != base:
@@ -188,7 +343,9 @@ class CompactTextDraft:
             visual_count = bisect_left(state.visual, committed)
             selected = state.visual[:min(visual_count, self.visual_budget)]
             position_rows.append(list(selected) + [-1] * (self.visual_budget - len(selected)))
-            rows.append((state, start, stop - rejected_count, base, committed))
+            if start < stop - rejected_count:
+                delta = mrope_deltas[req] if mrope_deltas is not None else None
+                rows.append(_DraftRequest(row, state, start, stop - rejected_count, base, committed, delta))
 
         bound = (
             borrow_vllm_v1_visual_round(
@@ -204,40 +361,20 @@ class CompactTextDraft:
         offsets = torch.arange(block, device=device, dtype=torch.long)
         proposals = [None] * batch
         pending = []
-        for row, request in enumerate(rows):
-            if request is None or request[1] == request[2]:
-                continue
-            state, start, stop, base, committed = request
-            visual_set = set(state.visual[bisect_left(state.visual, base):bisect_left(state.visual, committed)])
-            excluded = visual_set if self.borrow_visual else set()
-            text = torch.tensor([i for i in range(base, committed) if i not in excluded], device=device, dtype=torch.long)
-            take = text - base + start
-            context = target_hidden_states.index_select(0, take).unsqueeze(0)
-            context_axes = target_positions.index_select(-1, take)
-            delta = mrope_deltas[request_ids[row]] if mrope_deltas is not None else None
-            if delta is None:
-                query_axes = target_positions[:, stop - 1:stop] + 1 + offsets
-            else:
-                query_axes = (committed + delta + offsets).unsqueeze(0).expand(3, -1)
-            positions = torch.cat((text, committed + offsets)).unsqueeze(0)
-            axes = torch.cat((context_axes, query_axes), dim=-1).unsqueeze(1)
-            noise_ids = torch.full((1, block), self.draft.mask_token_id, dtype=torch.long, device=device)
-            # During a discarded prefill chunk the engine may supply a padding
-            # anchor. The text part is still valid and must enter the cache.
-            noise_ids[0, 0] = anchors[row].clamp_min(0)
-            view = {"borrowed_visual_kv": NativeVisualRound(bound.pages, bound.slots[row:row + 1])} if bound else {}
-            output = self.draft(
-                position_ids=positions, multimodal_position_ids=axes,
-                noise_embedding=self.embed_tokens(noise_ids), target_hidden=context,
-                past_key_values=state.cache, use_cache=True,
-                **view,
-            )
-            state.truncate(committed)
-            self.committed_visual_rows += bisect_left(state.visual, committed) - bisect_left(state.visual, base)
-            pending.append((row, output[0, 1:]))
-            if len(pending) == self.draft_head_batch_size:
-                self._score_head(pending, proposals)
-                pending.clear()
+        groups = ((request,) for request in rows) if self.draft_forward_batch_size == 1 else self._forward_groups(rows)
+        forward_inputs = (anchors, offsets, bound, target_positions, target_hidden_states)
+        for group in groups:
+            self.draft_forward_calls += 1
+            self.draft_forward_max_rows_per_call = max(self.draft_forward_max_rows_per_call, len(group))
+            output = (self._forward_single(group[0], *forward_inputs) if len(group) == 1
+                      else self._forward_batch(group, *forward_inputs))
+            for request, hidden in zip(group, output.unbind(0), strict=True):
+                visual = request.state.visual
+                self.committed_visual_rows += bisect_left(visual, request.committed) - bisect_left(visual, request.base)
+                pending.append((request.row, hidden[1:]))
+                if len(pending) == self.draft_head_batch_size:
+                    self._score_head(pending, proposals)
+                    pending.clear()
         if pending:
             self._score_head(pending, proposals)
         self.proposal_batches += 1
@@ -341,6 +478,8 @@ class _VisualDFlashMixin:
             video_token_id=getattr(target_config, "video_token_id", None),
             borrow_visual=options.get("representation", "borrowed") == "borrowed",
             draft_head_batch_size=options.get("draft_head_batch_size", 1),
+            draft_forward_batch_size=options.get("draft_forward_batch_size", 1),
+            max_model_len=self.max_model_len,
         )
         self._draft_attn_layer_names = set()
         self.supports_mm_inputs = False
@@ -382,6 +521,23 @@ class _VisualDFlashMixin:
             # Allow two FP32 buffers each for logits and staged/concatenated hidden rows.
             head_bytes = 2 * torch.float32.itemsize * head_rows * (cfg.vocab_size + cfg.hidden_size)
             elements += head_bytes // self.dtype.itemsize
+        if self._visual_draft.draft_forward_batch_size > 1:
+            batch_size = min(self._visual_draft.draft_forward_batch_size, self.max_batch_size)
+            block = self.model.block_size
+            state_rows = batch_size * self.max_model_len
+            packed_rows = state_rows + self.max_model_len + batch_size * block
+            kv_width = 2 * cfg.num_key_value_heads * cfg.head_dim
+            # Old and updated compact caches coexist through each forward. Only
+            # the current layer has padded KV, with space for packing temporaries.
+            elements += kv_width * (state_rows * cfg.num_hidden_layers + 4 * packed_rows)
+            elements += self.max_model_len * (self.model.fc.in_features + (cfg.num_hidden_layers + 3) * cfg.hidden_size)
+            # RoPE and the fallback projected SDPA backend may use FP32 scratch.
+            scratch_bytes = 24 * torch.float32.itemsize * (self.max_model_len + batch_size * block) * cfg.head_dim
+            if not self._visual_draft.borrow_visual:
+                scratch_bytes += 2 * cfg.num_attention_heads * packed_rows * (
+                    cfg.head_dim * (self.dtype.itemsize + torch.float32.itemsize) + block * torch.float32.itemsize
+                )
+            elements += scratch_bytes // self.dtype.itemsize
         torch.empty(elements, dtype=self.dtype, device=self.device)
 
     def propose(
@@ -472,10 +628,12 @@ class NativeVisualWorkerStats:
 
 
 def prepare(checkpoint: Path, out: Path, target_layers: list[int], visual_budget: int,
-            representation="borrowed", draft_head_batch_size: int = 1) -> None:
+            representation="borrowed", draft_head_batch_size: int = 1, draft_forward_batch_size: int = 1) -> None:
     """Create native dispatch metadata while keeping the original draft weights."""
     if type(draft_head_batch_size) is not int or draft_head_batch_size < 1:
         raise ValueError("The draft head batch size must be a positive integer.")
+    if type(draft_forward_batch_size) is not int or draft_forward_batch_size < 1:
+        raise ValueError("The draft forward batch size must be a positive integer.")
     checkpoint = checkpoint.resolve()
     payload = torch.load(checkpoint, map_location="cpu", mmap=True, weights_only=True)
     if payload.get("format") != "vlm-dflash-ckpt-v1" or payload.get("algorithm", "dflash") != "dflash":
@@ -500,6 +658,8 @@ def prepare(checkpoint: Path, out: Path, target_layers: list[int], visual_budget
     }
     if draft_head_batch_size > 1:
         settings[_MARKER]["draft_head_batch_size"] = draft_head_batch_size
+    if draft_forward_batch_size > 1:
+        settings[_MARKER]["draft_forward_batch_size"] = draft_forward_batch_size
     out.mkdir(parents=True, exist_ok=False)
     (out / "config.json").write_text(json.dumps(config, indent=2) + "\n")
 
@@ -513,9 +673,11 @@ def main():
     parser.add_argument("--representation", choices=("borrowed", "projected"), default="borrowed")
     parser.add_argument("--draft-head-batch-size", type=int, default=1,
                         help="Maximum requests per draft vocabulary-head call. Defaults to %(default)s.")
+    parser.add_argument("--draft-forward-batch-size", type=int, default=1,
+                        help="Maximum requests per draft backbone call. Defaults to %(default)s.")
     args = parser.parse_args()
     prepare(args.checkpoint, args.out, args.target_layers, args.visual_budget, args.representation,
-            draft_head_batch_size=args.draft_head_batch_size)
+            draft_head_batch_size=args.draft_head_batch_size, draft_forward_batch_size=args.draft_forward_batch_size)
 
 
 if __name__ == "__main__":
