@@ -103,3 +103,40 @@ def test_borrowed_bf16_continuation_binds_resume_and_preserves_float32_masters(t
     summary = read_json(run / "train" / "train_summary.json")
     assert summary["backend"] == "gathered_sdpa" and summary["run"]["options"]["borrowed_visual_kv"] == expected
     assert summary["end"]["grad_norm"] > 0
+
+
+@pytest.mark.parametrize("objective", ("on_policy_tv", "edr"))
+def test_selected_teacher_cli_matches_full_bf16_adamw_and_binds_resume(tmp_path, objective):
+    from transformers import Qwen3VLForConditionalGeneration
+
+    from tests.test_visual_sharded_resume import _assert_exact
+    from vlm_dflash.cli import main
+    from vlm_dflash.utils import read_json
+
+    config = _tiny_model().config
+    config.text_config.num_hidden_layers = 5
+    config.text_config.vocab_size = 65
+    config.text_config.rope_parameters["mrope_interleaved"] = True
+    model = Qwen3VLForConditionalGeneration(config).eval()
+    argv = _write_opd_inputs(tmp_path, model, dtype="bfloat16", draft_layers=2) + ["--objective", objective]
+    if objective == "edr":
+        argv += ["--edr-visual-priority", "1", "--set", "capture.visual_probe.layer_ids=[1]",
+                 "--set", "capture.visual_probe.top_k=2"]
+    baseline = argv + ["--run-dir", str(tmp_path / "all")]
+    selected = argv + ["--run-dir", str(tmp_path / "selected")]
+    capture = ["--teacher-hidden-capture", "selected"]
+    assert main(baseline) == 0
+    assert main(selected + capture + ["--stop-after", "1"]) == 0
+    with pytest.raises(ValueError, match="OPD resume requires"):
+        main(selected + ["--resume"])
+    assert main(selected + capture + ["--resume"]) == 0
+    outputs = [tmp_path / mode / "train" for mode in ("all", "selected")]
+    full, kept = [torch.load(path / "ckpt_final.pt", weights_only=True) for path in outputs]
+    assert full["step"] == kept["step"] > 1
+    _assert_exact(full["model"], kept["model"])
+    full_state, kept_state = [torch.load(path / "opd_last.pt", weights_only=True) for path in outputs]
+    for key in ("master", "optimizer"):
+        _assert_exact(full_state[key], kept_state[key])
+    notes = [read_json(path / "train_summary.json") for path in outputs]
+    assert "teacher_hidden_capture" not in notes[0]["run"]["options"]
+    assert notes[1]["run"]["options"]["teacher_hidden_capture"] == "selected"

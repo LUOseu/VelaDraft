@@ -7,12 +7,14 @@ from dataclasses import dataclass
 import torch
 from transformers.cache_utils import Cache, DynamicCache, DynamicLayer
 
+from ..adapters import adapter_for_model
+
 
 @dataclass(frozen=True, eq=False)
 class BranchTeacherState:
     """Native post-layer states and cache for one unpadded verifier request."""
 
-    hidden_states: tuple[torch.Tensor, ...]
+    hidden_states: tuple[torch.Tensor | None, ...]
     position_ids: torch.Tensor  # original Qwen MRoPE coordinates [3, 1, S]
     past_key_values: DynamicCache
     text_mask: torch.Tensor  # [S]
@@ -39,13 +41,15 @@ class _PrefixCache(Cache):
 
 
 @torch.no_grad()
-def prefill_branch_teacher(model, trunk_inputs: dict) -> BranchTeacherState:
+def prefill_branch_teacher(model, trunk_inputs: dict, *, hidden_layer_ids=None) -> BranchTeacherState:
     """Run the vision and text stacks once on a complete multimodal reference row.
 
     Accepts Qwen3-VL processor tensors, optionally with the original [3,1,S]
     spatial positions or [4,1,S] text-plus-spatial positions. Positions are
     computed from this request so interleaved media and text keep their native
-    coordinates. Returned hidden states can also be inputs to a trainable draft.
+    coordinates. With zero-based `hidden_layer_ids`, keep only the requested
+    draft taps and normalized final state. Other slots are None and the HF
+    layer indexing is preserved.
     """
     if getattr(model.config, "model_type", None) != "qwen3_vl" or model.training:
         raise ValueError("The branch teacher requires a Qwen3-VL target in eval mode.")
@@ -93,11 +97,19 @@ def prefill_branch_teacher(model, trunk_inputs: dict) -> BranchTeacherState:
         raise ValueError("Explicit positions must match the original unpacked text and media coordinates.")
     # Supplying the positions bypasses HF's model-wide rope_deltas state.
     args["position_ids"] = position4
-    output = core(**args, use_cache=True, output_hidden_states=True, return_dict=True)
+    if hidden_layer_ids is None:
+        output = core(**args, use_cache=True, output_hidden_states=True, return_dict=True)
+        hidden_states = output.hidden_states
+    else:
+        adapter = adapter_for_model(model)
+        with adapter.capture_hidden_layers(model, hidden_layer_ids, include_final=True) as captured:
+            output = core(**args, use_cache=True, output_hidden_states=False, return_dict=True)
+        # Index zero is the initial embedding. Decoder layer i has index i + 1.
+        hidden_states = (None, *(captured.get(i) for i in range(len(core.language_model.layers))))
     cache = output.past_key_values
     if not isinstance(cache, DynamicCache) or any(type(layer) is not DynamicLayer for layer in cache.layers):
         raise ValueError("Branch scoring requires full-attention DynamicCache layers.")
-    return BranchTeacherState(output.hidden_states, positions, cache, expected_types[0].eq(0), model)
+    return BranchTeacherState(hidden_states, positions, cache, expected_types[0].eq(0), model)
 
 
 def _tree_suffix(model, state, anchors, tokens):
@@ -128,7 +140,7 @@ def _tree_suffix(model, state, anchors, tokens):
     prefix = max(roots) + 1
     root_ids = anchors.new_tensor(roots)
     coords = state.position_ids.index_select(2, root_ids) + anchors.new_tensor(depths)
-    dtype = state.hidden_states[0].dtype
+    dtype = state.hidden_states[-1].dtype
     mask = torch.full((len(nodes), prefix + len(nodes)), -torch.inf, dtype=dtype, device=anchors.device)
     mask[:, :prefix].masked_fill_(torch.arange(prefix, device=anchors.device) <= root_ids[:, None], 0)
     mask[anchors.new_tensor(rows), prefix + anchors.new_tensor(ancestors)] = 0

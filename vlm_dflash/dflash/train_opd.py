@@ -110,9 +110,10 @@ def _reference_rows(state, ids, anchors, width):
     return state.hidden_states[-1][0, positions].clone(), ids[0, positions + 1]
 
 
-def _prefill(model, model_inputs, candidates, probe_config, priority, *, replay_anchors):
+def _prefill(model, model_inputs, candidates, probe_config, priority, *, replay_anchors, hidden_layer_ids=None):
     prefill = (partial(prefill_gdn_branch_teacher, anchors=replay_anchors)
-               if model.config.model_type in GDN_MODEL_TYPES else prefill_branch_teacher)
+               if model.config.model_type in GDN_MODEL_TYPES
+               else partial(prefill_branch_teacher, hidden_layer_ids=hidden_layer_ids))
     if not priority:
         return prefill(model, model_inputs), None
     ids = model_inputs["input_ids"][0]
@@ -148,7 +149,8 @@ def _borrowed_anchor_states(draft, target, state, ids, anchors, *, horizon, opti
 
 
 def _objective(model, draft, model_inputs, candidates, args, generator, probe_config, teacher_mode, backend, backward,
-               *, borrowed_visual=None, contiguous_context=False, dspark_confidence_coef=0.0):
+               *, borrowed_visual=None, contiguous_context=False, dspark_confidence_coef=0.0,
+               teacher_hidden_capture="all"):
     ids = model_inputs["input_ids"]
     head = model.lm_head
     selector = getattr(draft, "candidate_selector", None)
@@ -163,6 +165,7 @@ def _objective(model, draft, model_inputs, candidates, args, generator, probe_co
             replay_anchors = selected
     state, priorities = _prefill(
         model, model_inputs, candidates, probe_config, args.edr_visual_priority, replay_anchors=replay_anchors,
+        hidden_layer_ids=draft.target_layer_ids if teacher_hidden_capture == "selected" else None,
     )
     hybrid = isinstance(state, GDNBranchState)
     metrics = {}
@@ -504,6 +507,9 @@ def _run_locked(args, *, borrowed_visual=None):
     runtime.seed_all(seed, device)
     contract = resolve_contract(cfg["target"]["model"], contract_defaults_from_config(cfg))
     model_type = contract["target"]["model_type"]
+    teacher_hidden_capture = getattr(args, "teacher_hidden_capture", "all")
+    if teacher_hidden_capture == "selected" and (model_type != "qwen3_vl" or borrowed_visual is not None):
+        raise ValueError("Selected teacher hidden capture requires Qwen3-VL with projected draft context.")
     if borrowed_visual is not None:
         if algorithm.name != "dflash":
             raise ValueError("Borrowed visual KV training requires a plain DFlash checkpoint.")
@@ -552,6 +558,8 @@ def _run_locked(args, *, borrowed_visual=None):
         )
     }
     opts["teacher_mode"] = teacher_mode
+    if teacher_hidden_capture == "selected":
+        opts["teacher_hidden_capture"] = teacher_hidden_capture
     if algorithm.name == "dspark":
         opts["dspark_confidence_coef"] = dspark_confidence_coef
     if borrowed_visual is not None:
@@ -738,6 +746,7 @@ def _run_locked(args, *, borrowed_visual=None):
                 model, draft, inputs, candidates, args, rng, probe_config, teacher_mode, backend, backward,
                 borrowed_visual=borrowed_visual, contiguous_context=contiguous_context,
                 dspark_confidence_coef=dspark_confidence_coef,
+                teacher_hidden_capture=teacher_hidden_capture,
             )
             (loss / accumulation).backward()
             batch_log.append(

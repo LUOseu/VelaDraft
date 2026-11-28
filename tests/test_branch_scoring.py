@@ -181,6 +181,31 @@ def test_native_video_branches_match_independent_prefixes(include_images):
 
 
 @torch.no_grad()
+def test_selected_video_teacher_keeps_only_draft_taps_and_matches_branch_scores():
+    from tests.test_video_feature_capture import _video_row
+    from vlm_dflash.target.branch_scoring import prefill_branch_teacher, score_teacher_branches
+
+    model = _tiny_model()
+    trunk = _video_row(2)["inputs"]
+    full = prefill_branch_teacher(model, trunk)
+    selected = prefill_branch_teacher(model, trunk, hidden_layer_ids=(1,))
+    assert selected.hidden_states[0] is None and selected.hidden_states[1] is None
+    torch.testing.assert_close(selected.hidden_states[2], full.hidden_states[2], rtol=0, atol=0)
+    torch.testing.assert_close(selected.hidden_states[-1], full.hidden_states[-1], rtol=0, atol=0)
+    torch.testing.assert_close(selected.position_ids, full.position_ids, rtol=0, atol=0)
+    assert torch.equal(selected.text_mask, full.text_mask)
+    for actual, expected in zip(selected.past_key_values.layers, full.past_key_values.layers, strict=True):
+        assert torch.equal(actual.keys, expected.keys) and torch.equal(actual.values, expected.values)
+    anchors = torch.tensor([trunk["input_ids"].size(1) - 1] * 2)
+    paths = torch.tensor([[11, 12, 13], [11, 14, 15]])
+    for mode in ("tree", "serial"):
+        assert torch.equal(
+            score_teacher_branches(model, selected, anchors, paths, mode=mode),
+            score_teacher_branches(model, full, anchors, paths, mode=mode),
+        )
+
+
+@torch.no_grad()
 def test_full_vocabulary_proposals_match_native_cached_generation():
     from vlm_dflash.target.branch_scoring import prefill_branch_teacher, score_teacher_branches
 

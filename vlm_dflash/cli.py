@@ -920,6 +920,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--teacher-mode", choices=("tree", "indexed", "serial"), default="tree",
         help="Packed tree on Qwen3-VL, indexed GDN on Qwen3.5, or cached serial scoring",
     )
+    opd.add_argument("--teacher-hidden-capture", choices=("all", "selected"), default="all",
+                     help="Keep only draft feature layers and the final teacher state on Qwen3-VL")
     opd.add_argument("--anchors", type=int, default=4, help="Maximum differentiable anchors per row")
     opd.add_argument("--branches", type=int, default=2, help="Fresh sampled branches per anchor")
     opd.add_argument("--horizon", type=int, help="Proposal width, defaults to the checkpoint's full draft width")
