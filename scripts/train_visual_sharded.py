@@ -222,6 +222,10 @@ def _summarize_update_profiles(rank_profiles, context_size=None, first_step=1):
         "synthetic inputs reuse the prebuilt rank-local batch.",
         "memory_scope": "CUDA allocator peaks over input materialization and training for each update.",
         "updates": updates,
+        "rank_updates": [
+            [{"step": step_number, **row} for step_number, row in enumerate(rank, start=first_step)]
+            for rank in rank_profiles
+        ],
     }
 
 
@@ -343,8 +347,10 @@ def main(argv=None):
             if not len(data):
                 raise ValueError("offline capture is empty")
             if data_size > 1:
-                eligible = [index for index in range(len(data))
-                            if _candidate_anchors(data[index]["loss_mask"], draft.block_size).numel()]
+                eligible = run_on_rank_zero(lambda: [
+                    index for index in range(len(data))
+                    if _candidate_anchors(data[index]["loss_mask"], draft.block_size).numel()
+                ])
                 if len(eligible) < data_size:
                     raise ValueError("The feature store needs one eligible record per data-parallel group.")
         else:

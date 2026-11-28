@@ -62,7 +62,7 @@ def test_bf16_captured_mesh_continuation_matches_uninterrupted_adamw(tmp_path, c
         "--context-parallel-size", str(context_size),
         "--draft-dtype", "bfloat16", "--anchors", "3", "--features", str(paths.features),
         "--contract", str(paths.contract), "--checkpoint", str(paths.checkpoint),
-        "--save-state-every", "2", "--no-save-weights",
+        "--save-state-every", "2", "--no-save-weights", "--profile-phases",
     ]
 
     def launch(out, steps, *flags):
@@ -92,6 +92,12 @@ def test_bf16_captured_mesh_continuation_matches_uninterrupted_adamw(tmp_path, c
     else:
         assert report["sample_ids"] == ["0", "2", "3", "0"]
     assert report["losses"] == uninterrupted["losses"]
+    per_rank = report["profile"]["rank_updates"]
+    assert len(per_rank) == 2
+    assert [[row["step"] for row in updates] for updates in per_rank] == [[3, 4], [3, 4]]
+    assert [[row["sample_id"] for row in updates] for updates in per_rank] == (
+        [["0", "2"], ["1", "3"]] if context_size == 1 else [["3", "0"], ["3", "0"]]
+    )
 
     if context_size == 1:
         same_target = launch(tmp_path / "same", 4, "--resume-state", str(resumed_out / "train_state.pt"))
