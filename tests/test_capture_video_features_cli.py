@@ -1,6 +1,7 @@
 import json
 from shutil import which
 import subprocess
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -40,6 +41,45 @@ def test_select_video_frames_rejects_invalid_clock(tmp_path):
     frames, meta = write_frames(tmp_path, [0.11, 1.1, 0.8, 2.43])
     with pytest.raises(ValueError, match="increasing"):
         read_sampled_video(frames, meta, frame_count=2)
+
+
+def test_capture_output_does_not_publish_an_interrupted_write(tmp_path):
+    from scripts.capture_video_features import staged_capture_output
+
+    output = tmp_path / "capture"
+    with pytest.raises(OSError, match="write interrupted"):
+        with staged_capture_output(output) as stage:
+            (stage / "capture_summary.json").write_text("{")
+            raise OSError("write interrupted")
+    assert not output.exists()
+    with staged_capture_output(output) as stage:
+        (stage / "capture_summary.json").write_text("{}")
+    assert (output / "capture_summary.json").read_text() == "{}"
+
+
+def test_vision_rope_chunks_match_native_strided_bf16_with_tail():
+    from scripts.capture_video_features import chunked_vision_rope
+    from transformers.models.qwen3_vl import modeling_qwen3_vl as hf
+
+    source = torch.randn(11, 3, 2, 8, dtype=torch.bfloat16)
+    q, k, _ = source.unbind(dim=1)
+    angles = torch.randn(11, 8)
+    cos, sin = angles.cos(), angles.sin()
+    original = hf.apply_rotary_pos_emb_vision
+    expected = original(q, k, cos, sin)
+    lengths = []
+
+    def observed(q, k, cos, sin):
+        lengths.append(len(q))
+        return original(q, k, cos, sin)
+
+    with patch.object(hf, "apply_rotary_pos_emb_vision", observed):
+        with chunked_vision_rope(4):
+            result = hf.apply_rotary_pos_emb_vision(q, k, cos, sin)
+        assert hf.apply_rotary_pos_emb_vision is observed
+    assert lengths == [4, 4, 3]
+    for actual, native in zip(result, expected, strict=True):
+        torch.testing.assert_close(actual, native, rtol=0, atol=0)
 
 
 @pytest.mark.skipif(not which("ffmpeg") or not which("ffprobe"), reason="requires FFmpeg")

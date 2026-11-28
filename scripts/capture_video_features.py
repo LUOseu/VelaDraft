@@ -15,6 +15,8 @@ import sys
 import tempfile
 import time
 from contextlib import contextmanager
+from threading import RLock, get_ident
+from unittest.mock import patch
 
 import numpy as np
 import torch
@@ -30,6 +32,36 @@ from vlm_dflash.target.load import load_target
 from vlm_dflash.target.prompts import render_conversation
 from vlm_dflash.target.sample_capture import forward_and_capture, storage_dtype
 from vlm_dflash.utils import read_json, sha256_file, sha256_json, write_json, write_jsonl
+
+
+_vision_rope_patch_lock = RLock()
+
+
+@contextmanager
+def chunked_vision_rope(chunk_rows: int):
+    """Run the native elementwise vision RoPE on bounded row ranges."""
+    if chunk_rows < 1:
+        yield
+        return
+    from transformers.models.qwen3_vl import modeling_qwen3_vl as hf
+
+    with _vision_rope_patch_lock:
+        original = hf.apply_rotary_pos_emb_vision
+        owner = get_ident()
+
+        def apply(q, k, cos, sin):
+            if len(q) <= chunk_rows or get_ident() != owner:
+                return original(q, k, cos, sin)
+            q_out, k_out = torch.empty_like(q), torch.empty_like(k)
+            for start in range(0, len(q), chunk_rows):
+                rows = slice(start, start + chunk_rows)
+                q_part, k_part = original(q[rows], k[rows], cos[rows], sin[rows])
+                q_out[rows].copy_(q_part)
+                k_out[rows].copy_(k_part)
+            return q_out, k_out
+
+        with patch.object(hf, "apply_rotary_pos_emb_vision", apply):
+            yield
 
 
 def read_sampled_video(frame_path, meta_path, frame_count=None):
@@ -127,12 +159,21 @@ def put_target_head(model, out, dtype, contract, old_head):
     return not tied
 
 
-def write_store(out, record, model, dtype, contract, layers, report, old_head):
+@contextmanager
+def staged_capture_output(out):
+    """Publish a completed capture directory in one rename."""
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=f".{out.name}-", dir=out.parent) as stage:
         store = Path(stage) / "store"
+        store.mkdir()
+        yield store
+        store.rename(out)
+
+
+def write_store(out, record, model, dtype, contract, layers, report, old_head):
+    with staged_capture_output(out) as store:
         feature_dir = store / "features"
-        feature_dir.mkdir(parents=True)
+        feature_dir.mkdir()
         has_head = put_target_head(model, feature_dir, dtype, contract, old_head)
         shard_name = "shard_000.pt"
         torch.save({"samples": [record]}, feature_dir / shard_name)
@@ -157,7 +198,6 @@ def write_store(out, record, model, dtype, contract, layers, report, old_head):
         report["shard_size_bytes"] = (feature_dir / shard_name).stat().st_size
         report["target_head_sha256"] = sha256_file(feature_dir / "target_head.pt")
         write_json(store / "capture_summary.json", report)
-        store.rename(out)
 
 
 @torch.inference_mode()
@@ -217,11 +257,11 @@ def capture(args):
     if full_ids.numel() > max_positions:
         raise ValueError(f"Native input length {full_ids.numel()} exceeds target context {max_positions}.")
     layers = contract_capture_layer_ids(contract)
-    with measured_phase(readings, "capture_features", device):
+    with measured_phase(readings, "capture_features", device), chunked_vision_rope(args.vision_rope_chunk_rows):
         record = forward_and_capture(
             model, inputs, full_ids, layers, image_id, dtype,
             merge_size=processor.video_processor.merge_size, store_final_hidden=args.store_final_hidden,
-            tokenizer=processor.tokenizer,
+            tokenizer=processor.tokenizer, hidden_capture=args.hidden_capture,
         )
     record.update(
         sample_id=source["sample_id"], prompt_len=prompt_tokens, answer_len=answer.numel(),
@@ -231,18 +271,29 @@ def capture(args):
         raise RuntimeError("Capture has inconsistent video geometry or 3-axis MRoPE positions.")
     if not torch.isfinite(record["hidden"]).all():
         raise RuntimeError("Video feature capture produced non-finite features.")
+    # Hash the original storage bytes without converting BF16 or making a
+    # second full host copy of a long-context feature tensor.
+    hidden_bytes = memoryview(record["hidden"].contiguous().view(torch.uint8).numpy())
     report = {
         "source": source, "model_fingerprint": model_fingerprint, "question": args.question,
         "video_token_id": video_id, "video_grid_thw": grid, "video_tokens": expected,
         "video_span_count": len(record["video_spans"]), "sequence_tokens": full_ids.numel(),
         "prompt_tokens": prompt_tokens, "answer_ids": answer.tolist(), "capture_layers": layers,
+        "hidden_capture": args.hidden_capture, "hidden_shape": list(record["hidden"].shape),
+        "vision_rope_chunk_rows": args.vision_rope_chunk_rows,
+        "hidden_dtype": str(record["hidden"].dtype),
+        "hidden_sha256": hashlib.sha256(hidden_bytes).hexdigest(),
         "teacher_answer_source": "this_input" if args.reference is None else sha256_file(args.reference),
         "prompt_ids_sha256": sha256_json(inputs["input_ids"][0].tolist()),
         "position3_sha256": hashlib.sha256(record["position3"].contiguous().numpy().tobytes()).hexdigest(),
         "mrope_axis_ranges": [[int(axis.min()), int(axis.max())] for axis in record["position3"]],
         "timing": readings, "torch": str(torch.__version__), "device": runtime.device_name(device),
     }
-    write_store(args.out, record, model, dtype, contract, layers, report, args.target_head)
+    if args.summary_only:
+        with staged_capture_output(args.out) as store:
+            write_json(store / "capture_summary.json", report)
+    else:
+        write_store(args.out, record, model, dtype, contract, layers, report, args.target_head)
     print(json.dumps({key: report[key] for key in ("video_tokens", "sequence_tokens", "video_span_count", "timing")}),
           flush=True)
 
@@ -259,11 +310,19 @@ def main(argv=None):
     parser.add_argument("--reference", type=Path, help="Previous capture_summary.json for paired feature-only timing.")
     parser.add_argument("--target-head", type=Path, help="Reuse the same target's compatible offline target_head.pt.")
     parser.add_argument("--store-final-hidden", action="store_true")
+    parser.add_argument("--hidden-capture", choices=("all", "selected"), default="selected",
+                        help="Retain only requested native hidden states, or use HF's all-layer reference.")
+    parser.add_argument("--summary-only", action="store_true",
+                        help="Measure and hash the captured tensors without writing feature shards.")
+    parser.add_argument("--vision-rope-chunk-rows", type=int, default=0,
+                        help="Partition native vision Q/K rotation by row. Zero keeps the original operator call.")
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
     if args.new_tokens < 2 or not args.question.strip():
         parser.error("Use a nonempty video question and allow at least two new tokens.")
+    if args.vision_rope_chunk_rows < 0:
+        parser.error("--vision-rope-chunk-rows must be nonnegative.")
     capture(args)
 
 

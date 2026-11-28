@@ -26,7 +26,8 @@ capture() {
   shift 2
   python scripts/capture_video_features.py --config "$CONFIG" --contract "$CONTRACT" \
     --frames "$INPUTS/frames.npy" --media-metadata "$INPUTS/media.json" --frame-count "$count" \
-    --question "$QUESTION" --new-tokens 48 --target-head "$HEAD" --out "$RESULTS/$label" "$@"
+    --question "$QUESTION" --new-tokens 48 --target-head "$HEAD" \
+    --hidden-capture all --out "$RESULTS/$label" "$@"
 }
 
 train() {

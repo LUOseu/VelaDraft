@@ -17,6 +17,7 @@ post-final-norm tensor the target ``lm_head`` consumes).
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from pathlib import Path
 
 import torch
@@ -204,6 +205,8 @@ def forward_and_capture_batch(
     store_final_hidden: bool = False,
     tokenizer=None,
     visual_probe: VisualProbeConfig | None = None,
+    *,
+    hidden_capture: str = "all",
 ) -> list[dict]:
     """Batched capture forward: one padded model call for several prepared rows.
 
@@ -213,6 +216,8 @@ def forward_and_capture_batch(
     positions never reach a record. Mathematically each row runs the same
     teacher-forced forward as :func:`forward_and_capture` does alone.
     """
+    if hidden_capture not in ("all", "selected"):
+        raise ValueError("hidden_capture must be 'all' or 'selected'.")
     video_records = _video_capture_metadata(model, prepared_list, image_token_id, merge_size)
     device = next(model.parameters()).device
     lengths = [int(item["full_ids"].numel()) for item in prepared_list]
@@ -235,13 +240,15 @@ def forward_and_capture_batch(
     forward_kwargs = {
         "input_ids": input_ids,
         "attention_mask": attention_mask,
-        "output_hidden_states": True,
+        "output_hidden_states": hidden_capture == "all",
         "use_cache": False,
         "logits_to_keep": 1,
     }
     from ..adapters import adapter_for_model
 
     adapter = adapter_for_model(model)
+    if hidden_capture == "selected" and adapter.info.name != "qwen3_vl":
+        raise ValueError("Selected hidden capture supports the native Qwen3-VL adapter.")
     forward_kwargs.update(adapter.capture_forward_inputs(prepared_list, device))
     # The target's own multimodal forward *must* see the same token-type map
     # the processor emitted (extended over the regen answer with text=0):
@@ -261,33 +268,41 @@ def forward_and_capture_batch(
                 extended_mm[row_index] = extended
                 stacked[row_index, : lengths[row_index]] = extended[0]
             forward_kwargs["mm_token_type_ids"] = stacked
-    probe_records = None
-    if visual_probe is None:
-        output = model(**forward_kwargs)
-    else:
+    probe = None
+    if visual_probe is not None:
         visual_token_id = model.config.video_token_id if video_records is not None else image_token_id
         probe = SinglePassVisualProbe(
             visual_probe, [predecessor_positions(item) for item in prepared_list],
             [item["full_ids"].eq(visual_token_id).nonzero().flatten() for item in prepared_list],
             [attention_mask[row, :length].bool() for row, length in enumerate(lengths)],
         )
-        with probe.observe(model):
-            output = model(**forward_kwargs)
-        probe_records = probe.records(model, output.hidden_states[-1])
-    hidden_states = output.hidden_states
+    need_final = store_final_hidden or probe is not None
+    with ExitStack() as hooks:
+        if probe is not None:
+            hooks.enter_context(probe.observe(model))
+        if hidden_capture == "selected":
+            captured = hooks.enter_context(adapter.capture_hidden_layers(model, layer_ids, include_final=need_final))
+        output = model(**forward_kwargs)
+    if hidden_capture == "selected":
+        layer_states = [captured[layer_id] for layer_id in layer_ids]
+        final_state = captured[len(model.model.language_model.layers) - 1] if need_final else None
+    else:
+        layer_states = [output.hidden_states[layer_id + 1] for layer_id in layer_ids]
+        final_state = output.hidden_states[-1] if need_final else None
+    probe_records = probe.records(model, final_state) if probe is not None else None
     # A device-mapped target leaves each layer's output on its own GPU.
-    fuse_device = hidden_states[layer_ids[0] + 1].device
+    fuse_device = layer_states[0].device
     records = []
     for row_index, item in enumerate(prepared_list):
         length = lengths[row_index]
         fused = torch.cat(
-            [hidden_states[layer_id + 1][row_index, :length].to(fuse_device) for layer_id in layer_ids], dim=-1
+            [state[row_index, :length].to(fuse_device) for state in layer_states], dim=-1
         )
         # hidden_states[-1] is the post-final-norm tensor; ``lm_head`` applied to it
         # reproduces the target's own output logits (verified by the capture-time
         # teacher-logits check in the smoke pipeline).
         final_hidden = (
-            hidden_states[-1][row_index, :length].to(dtype).cpu() if store_final_hidden else None
+            final_state[row_index, :length].to(dtype).cpu() if store_final_hidden else None
         )
         row_inputs = input_ids[row_index : row_index + 1, :length]
         row_mask = attention_mask[row_index : row_index + 1, :length]
@@ -352,6 +367,8 @@ def forward_and_capture(
     tokenizer=None,
     visual_probe: VisualProbeConfig | None = None,
     probe_positions: torch.Tensor | None = None,
+    *,
+    hidden_capture: str = "all",
 ) -> dict:
     """One capture forward; returns the sample record consumed by training.
 
@@ -384,6 +401,7 @@ def forward_and_capture(
         merge_size=merge_size,
         store_final_hidden=store_final_hidden,
         tokenizer=tokenizer,
+        **({"hidden_capture": hidden_capture} if hidden_capture != "all" else {}),
         **({"visual_probe": visual_probe} if visual_probe is not None else {}),
     )[0]
 

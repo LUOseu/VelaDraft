@@ -59,7 +59,7 @@ python scripts/benchmark_proposal_tree.py --config "$CONFIG" --dataset-run "$PRE
 
 实时线性预算用 `scripts/benchmark_adaptive_verification.py --live-visual-rounds`。对完整请求成本的对照增加 `--profile-include-round-overhead`，用图像隔离的校准集计入每轮草稿、视觉读出和调度开销。真实 8B 模型的固定和自适应四臂在严格逐步验证下各有 16/16 等价。 [运行时读数](../research/vela_v2_runtime_4090/REPORT.md)
 
-原生 Qwen3-VL 视频先用 `scripts/sample_video_frames.py` 保留实际帧时间戳，再用 `scripts/capture_video_features.py` 写入带视频 token ID 和三轴 MRoPE 的离线 FeatureStore。单卡 NCCL 已用原生视频行完成 16,896 和 33,792 位置的训练更新。HF 服务入口可对照全量投影、固定 stride 和同视觉预算的实时 Top‑K 借用。验证记录包含真实草稿私有缓存长度和逐 token 输出。 [4090 视频实测](../research/vela_v2_video_4090/REPORT.md) · [原生视频复现](../research/vela_v2_video_4090/REPRODUCE.md)
+原生 Qwen3-VL 视频先用 `scripts/sample_video_frames.py` 保留实际帧时间戳，再用 `scripts/capture_video_features.py` 写入带视频 token ID 和三轴 MRoPE 的离线 FeatureStore。取特征时默认按需保留目标层，可用 `--hidden-capture all` 跑 HF 全层对照。单卡 NCCL 已用原生视频完成 16,896、33,792、67,584 和 135,168 位置的训练更新。128K 捕获采用视觉 RoPE 行分块与 CUDA expandable segments。HF 服务入口可对照全量投影、固定 stride 和同视觉预算的实时 Top‑K 借用。 [4090 视频实测](../research/vela_v2_video_4090/REPORT.md) · [长视频按需捕获](../research/vela_v2_long_capture_4090/REPORT.md)
 
 多卡试验先检查每 rank 的视觉行、文本和整块 anchor 所有权，再在同节点 NCCL 扫描 32K、64K、128K，记录 dtype、互连拓扑、传输计数、峰值与端到端更新时长。参考 launcher 以一个上下文组执行一个样本，设备数由 `torchrun` 设置。 [视觉分片启动方式](vela-training.md#visual-context-parallel-training)
 
@@ -81,7 +81,7 @@ Qwen3-VL-8B 用 ChartQA、OCR 和通用图文作为密集目标对照。在 Qwen
 | Time-to-Quality 与两级控制变量 | 4090 已有 8/16 s 的 TV、EDR 和两阶段权重曲线、Q4 已抵达槽位验收、带图/去图一次性准备计费的 MMFlash 图像损失以及三臂多保真真实学习。DSpark 增加八槽位 Q4 和置信度读数，DFlare 增加等时视觉 EDR 与普通 EDR | 扩到多种子和更大数据，计量共同再生及完整训练流水线，复测 Qwen3.5-9B 官方和长视频配方 |
 | 逐槽 Oracle | ALLaVA 和 OCRBench 各 16 图已有 DFlash、DFlash2、DSpark 与 DFlare 两阶段，后三种均有同父权重等时离策略对照，保留真实提议分布重叠和严格 HF 贪婪 MAL | 扩大面板、种子和目标主干，补各 drafter 的匹配原生引擎 MAL |
 | H20/H200 推理 Pareto | 4090 已有 vLLM 与 SGLang 的 AR、投影和借用三臂，并发 1/8/16/32/64、泊松和突发到达，以及缓存容量和逐 token 差异。vLLM 还实测了 head 与 ragged 主干批处理 | 两硬件的实际 runtime profile、可持续接纳容量及 CUDA Graph 生产模式 |
-| 原生视频视觉分片 | 4090 的两个真实视频输入覆盖原生 MRoPE 特征捕获、单卡 NCCL 16,896/33,792 行更新，以及同预算的 HF 视频路由对照 | 真视频 8 卡 32K–128K 的通信、显存和规模化端到端结果 |
+| 原生视频视觉分片 | 4090 已实测原生 MRoPE 特征捕获、单卡 NCCL 16,896 到 135,168 行更新，以及同预算的 HF 视频路由对照。32K 按需捕获和 HF 全层捕获的特征与位置逐字节一致 | 真视频 8 卡 32K–128K 的通信、显存和规模化端到端结果 |
 | 精确性和组件消融 | HF 严格串行五种子在原面板各 80/80 一致，OCRBench 子集三种子各 48/48 一致并有作者评分。原生大并发保存了实际分歧 | 同目标的 Qwen3.5-9B、Qwen3.6-35B-A3B、完整任务打分及四 drafter 的端到端七模块消融 |
 
 开发期以可复算的模块读数推进。路线图中的性能目标随各自对照记录，逐 token、梯度与缓存所有权用各自的正确性检查报告。

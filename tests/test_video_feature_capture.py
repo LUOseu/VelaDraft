@@ -4,6 +4,7 @@ import pytest
 import torch
 
 from tests.test_single_pass_visual_probe import _prepared, _tiny_model
+from vlm_dflash.adapters import adapter_for_model
 from vlm_dflash.target.sample_capture import (
     extend_mm_token_type_ids,
     forward_and_capture,
@@ -68,6 +69,73 @@ def test_video_probe_ranks_video_placeholder_positions():
     selected = record["visual_topk_indices"].long()
     assert selected.shape == (len(positions), 3) and (selected >= 0).all()
     assert (row["full_ids"][selected] == model.config.video_token_id).all()
+
+
+@pytest.mark.parametrize("store_final,with_probe", [(False, False), (True, False), (False, True)])
+def test_selected_capture_reproduces_native_layers_for_ragged_video(store_final, with_probe):
+    model = _tiny_model()
+    rows = [_video_row(2), _video_row(1, width=2, answer=(11,))]
+    for row in rows:
+        prompt = row["inputs"]["input_ids"].numel()
+        row["probe_positions"] = torch.arange(prompt - 1, row["full_ids"].numel() - 1)
+    # An early DeepStack layer and the final normalized layer must both follow
+    # the native hidden_states indexing, in the requested order.
+    layers = [2, 0] if not with_probe else [1, 0]
+    probe = VisualProbeConfig(layer_ids=(0, 2), top_k=2) if with_probe else None
+    opts = {"merge_size": 2, "store_final_hidden": store_final, "visual_probe": probe}
+    baseline = forward_and_capture_batch(model, rows, layers, 60, torch.float32, **opts)
+    seen = []
+    language = model.model.language_model
+    with language.register_forward_hook(lambda _m, _a, out: seen.append(out.hidden_states)):
+        selected = forward_and_capture_batch(
+            model, rows, layers, 60, torch.float32, hidden_capture="selected", **opts,
+        )
+    assert seen == [None]
+    assert len(selected) == len(baseline)
+    for found, expected in zip(selected, baseline, strict=True):
+        assert found.keys() == expected.keys()
+        for key, value in expected.items():
+            if torch.is_tensor(value):
+                torch.testing.assert_close(found[key], value, rtol=0, atol=0)
+            else:
+                assert found[key] == value
+
+
+def test_selected_capture_removes_hooks_on_failed_forward():
+    model = _tiny_model()
+    row = _video_row(1)
+    language = model.model.language_model
+    observed = [language, *language.layers]
+    original = [tuple(module._forward_hooks) for module in observed]
+    adapter = adapter_for_model(model)
+
+    def fail(*_args):
+        raise RuntimeError("forced after the selected layer")
+
+    with language.layers[1].register_forward_pre_hook(fail):
+        with pytest.raises(RuntimeError, match="forced after the selected layer"):
+            forward_and_capture(
+                model, row["inputs"], row["full_ids"], [0], 60, torch.float32,
+                merge_size=2, hidden_capture="selected",
+            )
+        with pytest.raises(RuntimeError, match="forced after the selected layer"):
+            with adapter.capture_hidden_layers(model, [0]) as partial:
+                language(input_ids=torch.tensor([[1, 2, 3]]), output_hidden_states=False, use_cache=False)
+        assert not partial
+    assert [tuple(module._forward_hooks) for module in observed] == original
+
+
+def test_nested_selected_capture_keeps_each_forward_separate():
+    model = _tiny_model()
+    language = model.model.language_model
+    adapter = adapter_for_model(model)
+    opts = {"output_hidden_states": False, "use_cache": False}
+    with adapter.capture_hidden_layers(model, [0]) as outer:
+        with adapter.capture_hidden_layers(model, [1]) as inner:
+            language(input_ids=torch.tensor([[3, 8, 9]]), **opts)
+        assert not outer and inner.keys() == {1}
+        language(input_ids=torch.tensor([[1, 4, 5, 6]]), **opts)
+    assert outer.keys() == {0} and outer[0].shape[1] == 4 and inner[1].shape[1] == 3
 
 
 @pytest.mark.parametrize("case", ("mixed batch", "mixed row", "missing tensors", "wrong count", "wrong spans"))
