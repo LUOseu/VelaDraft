@@ -258,11 +258,20 @@ def _two_context_groups_training(rank, rendezvous):
             dense_opt.zero_grad(set_to_none=True)
             expected_loss.backward()
             dense_opt.step()
+            bucket_bytes = 4096 if step else 0
             actual = visual_sharded_train_step(draft, local, opt, embed_tokens=embed, lm_head=head,
                                                context_group=context_group, loss_decay_gamma=None,
-                                               visual_chunk_rows=3, ce_chunk_rows=3)
+                                               visual_chunk_rows=3, ce_chunk_rows=3, grad_bucket_bytes=bucket_bytes)
             torch.testing.assert_close(actual.loss, expected_loss, rtol=2e-5, atol=3e-6)
             torch.testing.assert_close(actual.loss_weight, weight)
+            parameter_count = len(list(draft.parameters()))
+            assert actual.gradient_sync.input_bytes == sum(p.grad.nbytes for p in draft.parameters())
+            if bucket_bytes:
+                assert 0 < actual.gradient_sync.calls < parameter_count
+                assert 0 < actual.gradient_sync.max_pack_bytes <= bucket_bytes
+            else:
+                assert actual.gradient_sync.calls == parameter_count
+                assert actual.gradient_sync.max_pack_bytes == 0
             for got, ref in zip(draft.parameters(), dense.parameters(), strict=True):
                 torch.testing.assert_close(got.grad, ref.grad, rtol=1e-4, atol=3e-6)
                 torch.testing.assert_close(got, ref, rtol=1e-4, atol=3e-6)

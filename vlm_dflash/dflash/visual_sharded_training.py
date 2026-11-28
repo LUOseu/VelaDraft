@@ -41,9 +41,57 @@ class VisualShardedBatch:
 
 
 @dataclass(frozen=True)
+class GradientSync:
+    calls: int
+    input_bytes: int
+    max_pack_bytes: int
+
+
+@dataclass(frozen=True)
 class VisualShardedStep:
     loss: torch.Tensor
     loss_weight: torch.Tensor
+    gradient_sync: GradientSync = GradientSync(0, 0, 0)
+
+
+def _gradient_buckets(gradients, limit):
+    bucket, used = [], 0
+    for grad in gradients:
+        size = grad.nbytes
+        packable = grad.is_contiguous() and 0 < size < limit
+        if bucket and (not packable or used + size > limit
+                       or grad.dtype != bucket[0].dtype or grad.device != bucket[0].device):
+            yield bucket
+            bucket, used = [], 0
+        if packable:
+            bucket.append(grad)
+            used += size
+        else:
+            yield [grad]
+    if bucket:
+        yield bucket
+
+
+@torch.no_grad()
+def _sum_replicated_gradients(gradients, bucket_bytes):
+    if any(grad is None for grad in gradients):
+        raise RuntimeError("Every trainable replica parameter must receive a gradient on each rank.")
+    calls = input_bytes = max_pack_bytes = 0
+    for bucket in _gradient_buckets(gradients, bucket_bytes):
+        calls += 1
+        if len(bucket) == 1:
+            grad = bucket[0]
+            input_bytes += grad.nbytes
+            dist.all_reduce(grad, op=dist.ReduceOp.SUM)
+            continue
+        packed = torch.cat([grad.view(-1) for grad in bucket])
+        input_bytes += packed.nbytes
+        max_pack_bytes = max(max_pack_bytes, packed.nbytes)
+        dist.all_reduce(packed, op=dist.ReduceOp.SUM)
+        for dest, part in zip(bucket, packed.split([grad.numel() for grad in bucket]), strict=True):
+            dest.copy_(part.view_as(dest))
+        del part, packed
+    return GradientSync(calls, input_bytes, max_pack_bytes)
 
 
 def _validate_batch(draft: Qwen3DFlashDraftModel, batch: VisualShardedBatch) -> None:
@@ -150,6 +198,7 @@ def visual_sharded_train_step(
     visual_chunk_rows: int = 256,
     ce_chunk_rows: int = 128,
     context_group: dist.ProcessGroup | None = None,
+    grad_bucket_bytes: int = 0,
 ) -> VisualShardedStep:
     """Run one globally normalized DFlash CE update across the default process group.
 
@@ -192,6 +241,8 @@ def visual_sharded_train_step(
         )
     if visual_chunk_rows < 1 or ce_chunk_rows < 1:
         raise ValueError("Visual and CE chunk sizes must be positive.")
+    if type(grad_bucket_bytes) is not int or grad_bucket_bytes < 0:
+        raise ValueError("The gradient bucket cap must be a nonnegative integer number of bytes.")
     if loss_decay_gamma is not None and (
         not math.isfinite(loss_decay_gamma) or loss_decay_gamma <= 0
     ):
@@ -258,9 +309,8 @@ def visual_sharded_train_step(
         counter=lambda **_: None,
     )
     (local.total_loss / denominator).backward()
-    for parameter in trainable:
-        dist.all_reduce(parameter.grad, op=dist.ReduceOp.SUM)
+    gradient_sync = _sum_replicated_gradients(tuple(parameter.grad for parameter in trainable), grad_bucket_bytes)
     numerator = local.total_loss.detach().clone()
     dist.all_reduce(numerator, op=dist.ReduceOp.SUM)
     optimizer.step()
-    return VisualShardedStep(loss=numerator / denominator, loss_weight=loss_weight)
+    return VisualShardedStep(loss=numerator / denominator, loss_weight=loss_weight, gradient_sync=gradient_sync)

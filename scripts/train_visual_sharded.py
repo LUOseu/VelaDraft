@@ -177,6 +177,9 @@ def _profile_rank_update(batch, step, block_size, device, sample_id, started, tr
         "anchor_blocks": batch.anchors.numel(),
         "supervised_slots": int(valid.sum().item()),
         "loss_weight": float(step.loss_weight),
+        "gradient_all_reduce_calls": step.gradient_sync.calls,
+        "gradient_input_bytes": step.gradient_sync.input_bytes,
+        "gradient_max_pack_bytes": step.gradient_sync.max_pack_bytes,
         "input_seconds": train_started - started,
         "train_step_seconds": finished - train_started,
         "update_seconds": finished - started,
@@ -202,6 +205,8 @@ def _summarize_update_profiles(rank_profiles, context_size=None):
         for key in ("input_seconds", "train_step_seconds", "update_seconds"):
             update[key] = max(rank[key] for rank in ranks)
         for key in ("peak_allocated_bytes", "peak_reserved_bytes"):
+            update[f"{key}_per_rank"] = [rank[key] for rank in ranks]
+        for key in ("gradient_all_reduce_calls", "gradient_input_bytes", "gradient_max_pack_bytes"):
             update[f"{key}_per_rank"] = [rank[key] for rank in ranks]
         updates.append(update)
     return {
@@ -231,6 +236,8 @@ def main(argv=None):
     parser.add_argument("--cpu-threads", type=int, default=1, help="PyTorch compute threads per Gloo rank")
     parser.add_argument("--context-parallel-size", type=int,
                         help="ranks per reference sequence, defaulting to the entire training world")
+    parser.add_argument("--grad-bucket-mib", type=int, default=0,
+                        help="cap for packing consecutive compatible gradients, 0 reduces tensors individually")
     parser.add_argument("--visual-rows", type=int, default=129)
     parser.add_argument("--anchors", type=int, default=3)
     parser.add_argument("--steps", type=int, default=2)
@@ -251,11 +258,13 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if (
         args.visual_rows < 0
+        or args.grad_bucket_mib < 0
         or (args.context_parallel_size is not None and args.context_parallel_size < 1)
         or min(args.anchors, args.steps, args.visual_chunk_rows, args.ce_chunk_rows, args.cpu_threads) < 1
     ):
         parser.error(
-            "visual rows must be nonnegative and anchors, steps, chunk sizes, and threads must be positive"
+            "visual rows and gradient bucket size must be nonnegative. "
+            "Anchors, steps, chunk sizes and threads must be positive"
         )
     if "RANK" not in os.environ:
         parser.error("launch this script with torchrun --standalone --nproc-per-node=2")
@@ -375,6 +384,7 @@ def main(argv=None):
                 ce_chunk_rows=args.ce_chunk_rows,
                 loss_decay_gamma=loss_decay_gamma,
                 context_group=context_group,
+                grad_bucket_bytes=args.grad_bucket_mib << 20,
             )
             if args.profile_phases:
                 runtime.synchronize(device)
@@ -426,6 +436,7 @@ def main(argv=None):
                     "anchors": args.anchors,
                     "visual_chunk_rows": args.visual_chunk_rows,
                     "ce_chunk_rows": args.ce_chunk_rows,
+                    "grad_bucket_bytes": args.grad_bucket_mib << 20,
                     "learning_rate": rate,
                     "seed": args.seed,
                 }
