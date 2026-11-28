@@ -1,0 +1,545 @@
+"""Checkpoint continuation with shared-trunk, branch-local on-policy training."""
+
+from __future__ import annotations
+
+import math
+import time
+from contextlib import contextmanager
+from functools import lru_cache, partial
+
+import torch
+
+from .. import runtime
+from ..adapters import adapter_for_model
+from ..algorithms import get_algorithm
+from ..config import apply_overrides, load_config, validate_runtime_config
+from ..contract import contract_defaults_from_config, resolve_contract
+from ..data.sharegpt import load_sharegpt, row_image_paths
+from ..objectives import resolve_recipe
+from ..provenance import assert_identity, identity_from_contract
+from ..target.load import load_target, require_single_device_target
+from ..target.sample_capture import extend_mm_token_type_ids, prepare_sample_record
+from ..target.visual_probe import SinglePassVisualProbe, visual_probe_from_config
+from ..utils import append_jsonl, read_jsonl, sha256_file, sha256_json, write_json
+from .factory import load_checkpoint, model_attention_implementation
+from .on_policy import branch_tv_objective, draft_anchor_states, reference_distribution_stats, sample_proposals
+from .train import _clone_tree, _make_optimizer_and_scheduler, _reconcile_train_log
+
+_STATE_FORMAT = "vlm-dflash-opd-state-v1"
+_PLAN_VERSION = "vlm-dflash-opd-training-plan-v1"
+
+
+def eligible_anchors(loss_mask, horizon):
+    """Select starts with a known answer token followed by one supervised block."""
+    if loss_mask.ndim != 1 or horizon < 1:
+        raise ValueError("Expected a one-dimensional supervision mask and a positive horizon.")
+    if loss_mask.numel() <= horizon:
+        return loss_mask.new_empty((0,), dtype=torch.long)
+    return loss_mask.bool().unfold(0, horizon + 1, 1).all(dim=-1).nonzero().flatten()
+
+
+@lru_cache(maxsize=2)
+def _epoch_order(row_count, seed):
+    return torch.randperm(row_count, generator=torch.Generator().manual_seed(seed))
+
+
+def next_training_row(cursor, row_count, seed):
+    epoch, offset = divmod(cursor, row_count)
+    return int(_epoch_order(row_count, seed + epoch)[offset])
+
+
+def next_supervised_example(rows, cursor, seed, prepare, objective, horizon):
+    """Scan distinct rows across the shuffle boundary and retain the consumed cursor."""
+    visited = set()
+    while len(visited) < len(rows):
+        index = next_training_row(cursor, len(rows), seed)
+        cursor += 1
+        if index in visited:
+            continue
+        visited.add(index)
+        row = rows[index]
+        prepared = prepare(row)
+        candidates = _select_anchors(prepared, objective, horizon)
+        if candidates.numel():
+            return cursor, row, prepared, candidates
+    raise ValueError("No eligible supervised anchor in any regenerated example.")
+
+
+def build_target_inputs(model, prepared, device):
+    ids = prepared["full_ids"].unsqueeze(0)
+    kwargs = adapter_for_model(model).capture_forward_inputs([prepared], device)
+    mm_types = prepared["inputs"].get("mm_token_type_ids")
+    if mm_types is not None:
+        kwargs["mm_token_type_ids"] = extend_mm_token_type_ids(mm_types, ids.shape[1]).to(device)
+    return {**kwargs, "input_ids": ids.to(device)}
+
+
+def _select_anchors(prepared, objective, horizon):
+    mask = prepared["meta"]["loss_mask"].bool()
+    if objective != "edr":
+        return eligible_anchors(mask, horizon)
+    # Fixed-horizon EDR uses a contiguous known output path. Each position
+    # after the initial clean answer token is predicted until the recorded end.
+    positions = mask.nonzero().flatten()
+    if positions.numel() < 3:
+        return positions[:0]
+    if (positions[1:] != positions[:-1] + 1).any() or positions[-1] != mask.numel() - 1:
+        raise ValueError("EDR expects one contiguous supervised answer ending at the reference boundary.")
+    return positions[:-1]
+
+
+def _reference_rows(state, ids, anchors, width):
+    positions = (anchors[:, None] + torch.arange(width, device=ids.device)).clamp(max=ids.size(1) - 2)
+    return state.hidden_states[-1][0, positions].clone(), ids[0, positions + 1]
+
+
+def _prefill(model, model_inputs, candidates, probe_config, priority):
+    from ..target.branch_scoring import prefill_branch_teacher
+
+    if not priority:
+        return prefill_branch_teacher(model, model_inputs), None
+    ids = model_inputs["input_ids"][0]
+    # A proposal round already knows the token at its anchor. Probe attention
+    # and entropy at that same prefix for sampling priority, both under no grad.
+    images = (ids == model.config.image_token_id).nonzero().flatten()
+    probe = SinglePassVisualProbe(probe_config, [candidates], [images], [torch.ones_like(ids, dtype=torch.bool)])
+    with probe.observe(model):
+        state = prefill_branch_teacher(model, model_inputs)
+    record = probe.records(model, state.hidden_states[-1])[0]
+    proxy = record["visual_mass"] * record["target_entropy"] / math.log(model.lm_head.weight.size(0))
+    return state, 1 + priority * proxy.to(ids.device)
+
+
+def _objective(model, draft, state, ids, candidates, args, generator, priorities, backend, backward):
+    from ..target.branch_scoring import score_teacher_branches
+
+    head = model.lm_head
+    count = min(args.anchors, candidates.numel())
+    mode, horizon = args.objective, args.horizon
+
+    def states(anchors):
+        return draft_anchor_states(
+            draft, model, state, ids, anchors, horizon=horizon, backend=backend, backward_mode=backward
+        )
+
+    if mode == "edr":
+        from ..edr import expected_rounds_objective
+
+        # Estimate occupancy and successors over the full retained trajectory.
+        # Replay only the selected anchors with a differentiable draft forward.
+        with torch.no_grad():
+            stats = []
+            for anchor_batch in candidates.split(args.anchors):
+                target, labels = _reference_rows(state, ids, anchor_batch, horizon)
+                stats.append(
+                    reference_distribution_stats(
+                        head, states(anchor_batch), target, labels, args.chunk_rows, args.temperature
+                    )
+                )
+            all_accept, all_overlap = [torch.cat(part) for part in zip(*stats, strict=True)]
+            plan = expected_rounds_objective(
+                all_accept,
+                all_overlap,
+                budget=count,
+                generator=generator,
+                priorities=priorities,
+                terminal="fixed_horizon",
+            )
+        selected = candidates.index_select(0, plan.selected_indices)
+        target, labels = _reference_rows(state, ids, selected, horizon)
+        accept, overlap = reference_distribution_stats(
+            head, states(selected), target, labels, args.chunk_rows, args.temperature
+        )
+        # EDR's full-trajectory sum, divided by fixed sequence length to set
+        # scale for this continuation. This establishes the explicit per-row
+        # weighting when shorter and longer records contribute to one update.
+        loss = plan.surrogate(accept, overlap) / candidates.numel()
+        return loss, {
+            "anchor_count": selected.numel(),
+            "available_anchors": candidates.numel(),
+            "conditional_rounds": float(plan.expected_rounds),
+            "sampling_coverage": float(plan.coverage),
+            "branch_rows": 0,
+            "student_proposal_slots": selected.numel() * horizon,
+        }
+
+    permutation = torch.randperm(candidates.numel(), device=ids.device, generator=generator)
+    selected = candidates[permutation[:count]].sort().values
+    student = states(selected)
+    if mode == "on_policy_tv":
+        proposal = sample_proposals(
+            head,
+            student,
+            temperature=args.temperature,
+            branches=args.branches,
+            chunk_rows=args.chunk_rows,
+            generator=generator,
+        )
+        replicas = selected.repeat_interleave(args.branches)
+        target = score_teacher_branches(model, state, replicas, proposal.flatten(0, 1), mode=args.teacher_mode)
+        # The target result may use inference-only storage. The vocabulary
+        # checkpoint receives ordinary, detached inputs even in that case.
+        target = target.clone().reshape(count, args.branches, horizon, -1)
+        branch_rows = count * args.branches
+    else:
+        target = _reference_rows(state, ids, selected, horizon)[0].unsqueeze(1)
+        branch_rows = 0
+    loss, accepted = branch_tv_objective(
+        head, student, target, temperature=args.temperature, chunk_rows=args.chunk_rows
+    )
+    return loss, {
+        "anchor_count": count,
+        "available_anchors": candidates.numel(),
+        "surrogate_accepted_draft_tokens": float(accepted),
+        "branch_rows": branch_rows,
+        "student_proposal_slots": count * horizon,
+    }
+
+
+def _source_digest(rows_file, meta_file, rows, media):
+    paths = sorted({p for row in rows for p in row_image_paths(row, media)})
+    return sha256_json(
+        {
+            "regen": sha256_file(rows_file),
+            "meta": sha256_file(meta_file),
+            "images": [
+                (str(p.relative_to(media)) if p.is_relative_to(media) else str(p), sha256_file(p)) for p in paths
+            ],
+        }
+    )
+
+
+def _atomic_save(value, path):
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    torch.save(value, tmp)
+    tmp.replace(path)
+
+
+def _validate_args(args):
+    if min(args.steps, args.anchors, args.branches, args.chunk_rows) < 1 or args.save_every < 0:
+        raise ValueError("Use positive steps, anchors, branches and chunk rows, and a nonnegative save interval.")
+    if args.stop_after is not None and not 1 <= args.stop_after <= args.steps:
+        raise ValueError("--stop-after must lie inside the planned optimizer horizon.")
+    if not math.isfinite(args.temperature) or args.temperature <= 0:
+        raise ValueError("Branch training requires a finite positive temperature.")
+    priority = args.edr_visual_priority
+    if not math.isfinite(priority) or priority < 0 or priority and args.objective != "edr":
+        raise ValueError("--edr-visual-priority is a finite nonnegative EDR-only option.")
+
+
+@contextmanager
+def exclusive_run_directory(path):
+    """Prevent another process from overwriting an active run's journal or checkpoint."""
+    import fcntl
+
+    path.mkdir(parents=True, exist_ok=True)
+    with (path / ".opd.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError(f"OPD run directory is already in use: {path}") from exc
+        yield
+
+
+def validate_opd_config(cfg):
+    if get_algorithm(cfg.get("algorithm")).name != "dflash":
+        raise ValueError("train-opd uses the fixed-anchor DFlash checkpoint format.")
+    drafter = cfg.get("drafter") or {}
+    backend = str(drafter.get("attention_backend", "flex_attention"))
+    recipe = resolve_recipe(cfg, "dflash")
+    if (
+        backend not in {"vela_attn", "flex_attention", "sdpa"}
+        or drafter.get("visual_top_k")
+        or (recipe is not None and recipe.name != "controlled_ce")
+    ):
+        raise ValueError("Use a full-context DFlash config and vela_attn, flex_attention or sdpa.")
+    regroup = (cfg.get("train") or {}).get("regroup") or {}
+    if drafter.get("visual_loss_lambda") or regroup.get("mode") not in (None, "", "null", "none", "off"):
+        raise ValueError("The branch objective manages its own anchor weights and physical layout.")
+    return backend
+
+
+def _shared_training_device(cfg):
+    require_single_device_target(cfg, "train-opd")
+    validate_runtime_config(cfg)
+    train = (cfg.get("train") or {}).get("device", "cuda:0")
+    target = (cfg.get("target") or {}).get("device") or train
+
+    def placement(value):
+        device = torch.device(str(value).strip().lower())
+        # The runtime resolves an unspecified accelerator index to zero and
+        # all CPU spellings to its single host device.
+        return device.type, 0 if device.type == "cpu" else device.index or 0
+
+    if placement(train) != placement(target):
+        raise ValueError(f"train.device={train} and target.device={target} must identify one device for the shared head.")
+    return runtime.ensure_runtime_device(train, context="train-opd shared device")
+
+
+def _continuation_metadata(original, identity, *, training_backend, draft_device, target_device, references_per_update):
+    """Keep the inference contract and describe which training produced the new weights."""
+    inference_fields = ("format", "algorithm", "draft_config", "head", "identity", "mask_token_id", "block_size",
+                        "target_layer_ids", "capture_layer_ids")
+    metadata = {k: original[k] for k in inference_fields if k in original}
+    prior = {k: v for k, v in original.items() if k not in inference_fields and k != "model"}
+    prior["sha256"] = identity["draft_checkpoint_sha256"]
+    digest = sha256_json(identity)
+    options = identity["options"]
+    inference = model_attention_implementation(original.get("inference_attention_backend",
+                                                           original.get("attention_backend", "flex_attention")))
+    return {
+        **metadata,
+        "base_checkpoint": prior,
+        # load_checkpoint uses attention_backend to dispatch inference.
+        "attention_backend": inference,
+        "inference_attention_backend": inference,
+        "training_attention_backend": training_backend,
+        "draft_device": str(draft_device),
+        "draft_backend": draft_device.type,
+        "target_device": str(target_device),
+        "feature_mode": "online",
+        "feature_backend": "huggingface",
+        "feature_source_digest": identity["dataset_sha256"],
+        "feature_source_digest_scope": "regenerated reference rows, dataset metadata and image bytes",
+        "training_plan_version": _PLAN_VERSION,
+        "training_plan_digest": digest,
+        "objective_profile": options["objective"],
+        "train_recipe": {"name": options["objective"], "scheme": _PLAN_VERSION},
+        "num_anchors": options["anchors"],
+        "loss_decay_gamma": None,
+        "on_policy_training": {
+            **options, "digest": digest, "initial_step": original.get("step"),
+            "config_sha256": identity["config_sha256"], "references_per_microstep": 1,
+            "references_per_update": references_per_update,
+        },
+    }
+
+
+def _update_measurements(records):
+    peaks = [r["peak_allocated_bytes"] for r in records if r.get("peak_allocated_bytes") is not None]
+    return {
+        "updates": len(records),
+        "completed_update_wall_seconds": sum(r["wall_seconds"] for r in records),
+        "peak_allocated_bytes": max(peaks, default=None),
+        "updates_with_memory_peak": len(peaks),
+    }
+
+
+def run(args):
+    _validate_args(args)
+    with exclusive_run_directory(args.run_dir):
+        return _run_locked(args)
+
+
+def _run_locked(args):
+    cfg = apply_overrides(load_config(args.config), args.set)
+    backend = validate_opd_config(cfg)
+    device = _shared_training_device(cfg)
+    train = cfg.get("train") or {}
+    drafter = cfg["drafter"]
+    accumulation = int(train.get("grad_accumulation_steps", 1))
+    if accumulation < 1:
+        raise ValueError("Gradient accumulation must be positive.")
+    if (
+        args.objective == "on_policy_tv"
+        and args.teacher_mode == "tree"
+        and (cfg["target"].get("attn_implementation", "sdpa") not in {"sdpa", "eager"})
+    ):
+        raise ValueError("On-policy tree scoring requires target.attn_implementation=sdpa or eager.")
+    seed = int(train.get("seed", 42))
+    runtime.seed_all(seed, device)
+    args.horizon = int(drafter["block_size"]) - 1 if args.horizon is None else args.horizon
+    if not 1 <= args.horizon < int(drafter["block_size"]):
+        raise ValueError("Proposal horizon must be in [1, block_size - 1].")
+    contract = resolve_contract(cfg["target"]["model"], contract_defaults_from_config(cfg))
+    if contract["target"]["model_type"] != "qwen3_vl":
+        raise ValueError("This scorer requires Qwen3-VL full GQA attention.")
+    rows_file = args.dataset_run / "regen" / "target_data.jsonl"
+    meta_file = args.dataset_run / "data" / "meta.json"
+    rows, media = load_sharegpt(rows_file, meta_path=meta_file)
+    if not rows:
+        raise ValueError("The regenerated training set is empty.")
+    probe_config = visual_probe_from_config(cfg, contract) if args.edr_visual_priority else None
+    if args.edr_visual_priority and probe_config is None:
+        raise ValueError("Visual EDR priority needs capture.visual_probe with explicit target layers.")
+    opts = {
+        key: getattr(args, key)
+        for key in (
+            "steps",
+            "horizon",
+            "anchors",
+            "branches",
+            "temperature",
+            "objective",
+            "teacher_mode",
+            "chunk_rows",
+            "edr_visual_priority",
+        )
+    }
+    identity = {
+        "config_sha256": sha256_json(cfg),
+        "dataset_sha256": _source_digest(rows_file, meta_file, rows, media),
+        "draft_checkpoint_sha256": sha256_file(args.checkpoint),
+        "options": opts,
+    }
+    digest = sha256_json(identity)
+    directory = args.run_dir / "train"
+    state_file = directory / "opd_last.pt"
+    log_path = directory / "train_log.jsonl"
+    if args.resume:
+        saved = torch.load(state_file, map_location="cpu", weights_only=True)
+        if saved.get("format") != _STATE_FORMAT or saved["digest"] != digest:
+            raise ValueError(
+                "OPD resume requires the same resolved config, data, initial weights and optimizer horizon."
+            )
+    else:
+        if any(p.name != ".opd.lock" for p in args.run_dir.iterdir()):
+            raise FileExistsError("Use a fresh continuation directory or request --resume.")
+        saved = None
+
+    draft, original = load_checkpoint(args.checkpoint)
+    frozen_identity = identity_from_contract(contract)
+    assert_identity(frozen_identity, original["identity"], "on-policy checkpoint")
+    if original.get("algorithm", "dflash") != "dflash" or original.get("block_size") != int(drafter["block_size"]):
+        raise ValueError("Continuation requires a DFlash checkpoint with the configured block size.")
+    if getattr(draft.config, "attention_dropout", 0):
+        raise ValueError("Branch checkpoint replay requires a deterministic drafter with zero attention dropout.")
+    draft.config._attn_implementation = model_attention_implementation(backend)
+    dtype = {"bfloat16": torch.bfloat16, "float16": torch.float16, "float32": torch.float32}.get(
+        train.get("draft_dtype", "bfloat16")
+    )
+    if dtype is None:
+        raise ValueError("train.draft_dtype must be bfloat16, float16 or float32.")
+    model, processor = load_target(cfg, contract, device=str(device))
+    model.eval().requires_grad_(False)
+    if model.get_input_embeddings().weight.dtype != dtype:
+        raise ValueError("Use matching train.draft_dtype and target.dtype for the shared target head.")
+    draft = draft.to(device=device, dtype=dtype).train()
+    params = dict(draft.named_parameters())
+    masters = {
+        name: torch.nn.Parameter(p.detach().float().clone()) for name, p in params.items() if p.requires_grad
+    }
+    optimizer, scheduler = _make_optimizer_and_scheduler(list(masters.values()), train, args.steps, device)
+    step, cursor = 0, 0
+    directory.mkdir(parents=True, exist_ok=True)
+    if saved is not None:
+        step, cursor = saved["step"], saved["cursor"]
+        draft.load_state_dict(saved["model"], strict=True)
+        with torch.no_grad():
+            for name, master in masters.items():
+                master.copy_(saved["master"][name])
+        optimizer.load_state_dict(saved["optimizer"])
+        scheduler.load_state_dict(saved["scheduler"])
+        _reconcile_train_log(log_path, step)
+        del saved
+    else:
+        write_json(args.run_dir / "contract.json", contract)
+        write_json(args.run_dir / "config.json", cfg)
+        _atomic_save(original, directory / "ckpt_init.pt")
+    export_metadata = _continuation_metadata(
+        original, identity, training_backend=backend, draft_device=next(draft.parameters()).device,
+        target_device=model.lm_head.weight.device, references_per_update=accumulation,
+    )
+    del original
+
+    def save_progress():
+        _atomic_save(
+            {
+                "format": _STATE_FORMAT,
+                "digest": digest,
+                "step": step,
+                "cursor": cursor,
+                "model": _clone_tree(draft.state_dict()),
+                "master": _clone_tree(masters),
+                "optimizer": _clone_tree(optimizer.state_dict()),
+                "scheduler": _clone_tree(scheduler.state_dict()),
+            },
+            state_file,
+        )
+
+    ceiling = args.stop_after or args.steps
+    seq_len = int((cfg.get("capture") or {}).get("seq_length", 2048))
+    prepare = partial(prepare_sample_record, processor, media_dir=media, seq_length=seq_len)
+    backward = drafter.get("vela_backward", "atomic")
+    print(
+        f"OPD batches: one reference per microstep, {accumulation} reference(s) per optimizer update.", flush=True
+    )
+    while step < ceiling:
+        runtime.synchronize(device)
+        peak_reset = runtime.reset_peak_memory_stats(device)
+        start = time.perf_counter()
+        batch_log = []
+        rng = torch.Generator(device=device).manual_seed(seed + 1_000_003 * (step + 1))
+        optimizer.zero_grad(set_to_none=True)
+        draft.zero_grad(set_to_none=True)
+        for _ in range(accumulation):
+            cursor, row, prepared, candidates = next_supervised_example(
+                rows, cursor, seed, prepare, args.objective, args.horizon
+            )
+            candidates = candidates.to(device)
+            inputs = build_target_inputs(model, prepared, device)
+            state, priorities = _prefill(model, inputs, candidates, probe_config, args.edr_visual_priority)
+            loss, counts = _objective(
+                model, draft, state, inputs["input_ids"], candidates, args, rng, priorities, backend, backward
+            )
+            del state
+            (loss / accumulation).backward()
+            batch_log.append(
+                {
+                    **counts,
+                    "id": row.get("id"),
+                    "loss": float(loss.detach()),
+                    "reference_length": inputs["input_ids"].shape[1],
+                }
+            )
+        for name, master in masters.items():
+            gradient = params[name].grad
+            master.grad = None if gradient is None else gradient.detach().float()
+        norm = torch.nn.utils.clip_grad_norm_(
+            list(masters.values()), float(train.get("max_grad_norm", 1.0)), error_if_nonfinite=True
+        )
+        optimizer.step()
+        scheduler.step()
+        with torch.no_grad():
+            for name, master in masters.items():
+                params[name].copy_(master)
+        runtime.synchronize(device)
+        step += 1
+        record = {
+            "step": step,
+            "wall_seconds": time.perf_counter() - start,
+            "peak_allocated_bytes": runtime.max_memory_allocated(device) if peak_reset else None,
+            "grad_norm": float(norm),
+            "cursor": cursor,
+            "lr": scheduler.get_last_lr()[0],
+            "micro_batches": batch_log,
+        }
+        append_jsonl(log_path, record)
+        print(f"OPD {step}/{args.steps} loss={batch_log[-1]['loss']:.5f} grad={float(norm):.4f}", flush=True)
+        if args.save_every and step % args.save_every == 0 and step != ceiling:
+            save_progress()
+    save_progress()
+    _atomic_save(
+        {
+            **export_metadata,
+            "step": step,
+            "model": _clone_tree(draft.state_dict()),
+        },
+        directory / "ckpt_final.pt",
+    )
+    records = read_jsonl(log_path) if log_path.exists() else []
+    write_json(
+        directory / "train_summary.json",
+        {
+            "run": identity,
+            "stopped_at": step,
+            **_update_measurements(records),
+            "objective": args.objective,
+            "references_per_update": accumulation,
+            "backend": backend,
+            "target_device": export_metadata["target_device"],
+            "draft_device": export_metadata["draft_device"],
+            "end": records[-1] if records else None,
+        },
+    )
+    return 0

@@ -1,0 +1,185 @@
+"""Score sampled text branches against one frozen multimodal Qwen3-VL trunk."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import torch
+from transformers.cache_utils import Cache, DynamicCache, DynamicLayer
+
+
+@dataclass(frozen=True, eq=False)
+class BranchTeacherState:
+    """Native post-layer states and cache for one unpadded verifier request."""
+
+    hidden_states: tuple[torch.Tensor, ...]
+    position_ids: torch.Tensor  # original Qwen MRoPE coordinates [3, 1, S]
+    past_key_values: DynamicCache
+    text_mask: torch.Tensor  # [S]
+    _model: torch.nn.Module
+
+
+class _PrefixCache(Cache):
+    """Expose a trunk prefix to one decoder forward; appended K/V die after each layer."""
+
+    def __init__(self, trunk: DynamicCache, length: int):
+        super().__init__(layers=trunk.layers)
+        self.length = length
+
+    def get_seq_length(self, layer_idx=0):
+        return self.length
+
+    def get_mask_sizes(self, query_length, layer_idx):
+        return self.length + query_length, 0
+
+    def update(self, key_states, value_states, layer_idx, *args, **kwargs):
+        layer = self.layers[layer_idx]
+        return (torch.cat((layer.keys[..., :self.length, :], key_states), dim=-2),
+                torch.cat((layer.values[..., :self.length, :], value_states), dim=-2))
+
+
+@torch.no_grad()
+def prefill_branch_teacher(model, trunk_inputs: dict) -> BranchTeacherState:
+    """Run the vision and text stacks once on a complete image/reference row.
+
+    Accepts Qwen3-VL processor tensors, optionally with the original [3,1,S]
+    spatial positions or [4,1,S] text-plus-spatial positions. Positions are
+    computed from this request so interleaved images and text keep their native
+    coordinates. Returned hidden states can also be inputs to a trainable draft.
+    """
+    if getattr(model.config, "model_type", None) != "qwen3_vl" or model.training:
+        raise ValueError("The branch teacher requires a Qwen3-VL target in eval mode.")
+    core = model.model
+    config = core.language_model.config
+    if (any(t != "full_attention" for t in (getattr(config, "layer_types", None) or []))
+            or getattr(config, "sliding_window", None) or getattr(config, "attention_chunk_size", None)):
+        raise ValueError("The branch teacher requires full causal attention in every layer.")
+    rope_type = core.language_model.rotary_emb.rope_type
+    if "dynamic" in rope_type or rope_type == "longrope":
+        raise ValueError("Length-dependent RoPE cannot share exact cache states between different prefixes.")
+    fields = {"input_ids", "attention_mask", "mm_token_type_ids", "image_grid_thw", "pixel_values", "position_ids"}
+    controls = {"output_hidden_states", "use_cache", "return_dict", "logits_to_keep"}
+    unknown = set(trunk_inputs) - fields - controls
+    if unknown:
+        raise ValueError(f"Unsupported packed, cached or non-image trunk inputs: {sorted(unknown)}")
+    device = model.get_input_embeddings().weight.device
+    args = {k: v.to(device) for k, v in trunk_inputs.items() if k in fields and v is not None}
+    ids = args.get("input_ids")
+    if ids is None or ids.ndim != 2 or ids.shape[0] != 1 or ids.dtype != torch.long or not ids.shape[1]:
+        raise ValueError("input_ids must contain one nonempty unpadded [1,S] row of token IDs.")
+    mask = args.get("attention_mask")
+    if mask is not None and (mask.shape != ids.shape or not (mask == 1).all()):
+        raise ValueError("The trunk requires an unpadded, unpacked sequence with all real keys.")
+    image_mask = ids.eq(model.config.image_token_id)
+    types = args.get("mm_token_type_ids", torch.zeros_like(ids))
+    if types.shape != ids.shape or not torch.equal(types, image_mask.to(types.dtype)):
+        raise ValueError("mm_token_type_ids must identify exactly the Qwen3-VL image tokens and text.")
+    has_image = bool(image_mask.any())
+    if (("pixel_values" in args) != has_image or ("image_grid_thw" in args) != has_image
+            or ids.eq(model.config.video_token_id).any()):
+        raise ValueError("Every image needs its pixels and original grid; the branch teacher accepts text and images.")
+    positions, _ = core.get_rope_index(ids, types, image_grid_thw=args.get("image_grid_thw"))
+    absolute = torch.arange(ids.shape[1], device=device).reshape(1, 1, -1)
+    position4 = torch.cat((absolute, positions), dim=0)
+    provided = args.get("position_ids")
+    if provided is not None and not (torch.equal(provided, positions) or torch.equal(provided, position4)):
+        raise ValueError("Explicit positions must match the original unpacked text and image coordinates.")
+    # Supplying the positions bypasses HF's model-wide rope_deltas state.
+    args["position_ids"] = position4
+    output = core(**args, use_cache=True, output_hidden_states=True, return_dict=True)
+    cache = output.past_key_values
+    if not isinstance(cache, DynamicCache) or any(type(layer) is not DynamicLayer for layer in cache.layers):
+        raise ValueError("Branch scoring requires full-attention DynamicCache layers.")
+    return BranchTeacherState(output.hidden_states, positions, cache, ~image_mask[0], model)
+
+
+def _tree_suffix(model, state, anchors, tokens):
+    # Node identity includes the trunk anchor and the entire preceding history.
+    # The negative parent IDs represent trunk roots and cannot collide with nodes.
+    node_for_edge = {}
+    nodes, roots, depths = [], [], []
+    rows, ancestors, paths = [], [], []
+    histories = torch.cat((anchors[:, None], tokens), dim=1).tolist()
+    for anchor, *history in histories:
+        parent = -anchor - 1
+        path = []
+        for depth, token in enumerate(history, start=1):
+            edge = (parent, token)
+            node = node_for_edge.get(edge)
+            if node is None:
+                node = node_for_edge[edge] = len(nodes)
+                nodes.append(token)
+                roots.append(anchor)
+                depths.append(depth)
+                rows.extend([node] * depth)
+                ancestors.extend(path)
+                ancestors.append(node)
+            path.append(node)
+            parent = node
+        paths.append(path)
+
+    prefix = max(roots) + 1
+    root_ids = anchors.new_tensor(roots)
+    coords = state.position_ids.index_select(2, root_ids) + anchors.new_tensor(depths)
+    dtype = state.hidden_states[0].dtype
+    mask = torch.full((len(nodes), prefix + len(nodes)), -torch.inf, dtype=dtype, device=anchors.device)
+    mask[:, :prefix].masked_fill_(torch.arange(prefix, device=anchors.device) <= root_ids[:, None], 0)
+    mask[anchors.new_tensor(rows), prefix + anchors.new_tensor(ancestors)] = 0
+    out = model.model.language_model(input_ids=anchors.new_tensor([nodes]), position_ids=coords,
+                                     attention_mask=mask[None, None], past_key_values=_PrefixCache(state.past_key_values, prefix),
+                                     use_cache=False, output_hidden_states=False, return_dict=True)
+    hidden = out.last_hidden_state[0]
+    return hidden[torch.tensor(paths, dtype=torch.long, device=hidden.device)]
+
+
+@torch.no_grad()
+def score_teacher_branches(model, state: BranchTeacherState, anchors: torch.Tensor, proposal_tokens: torch.Tensor,
+                           *, mode: str = "tree") -> torch.Tensor:
+    """Return normalized pre-head states [R,L,H] for the next-token score at each proposal.
+
+    Anchor indices are absolute and inclusive. Slot zero uses the trunk hidden
+    at the anchor. Each subsequent slot consumes the preceding proposal token.
+    Tree mode uses one decoder call for all distinct nonempty histories. Serial
+    mode uses one native causal decoder call per branch, reusing the same trunk.
+    """
+    if mode not in ("tree", "serial"):
+        raise ValueError("Branch scoring mode must be tree or serial.")
+    if model is not state._model or model.training:
+        raise ValueError("Branch states must be scored by their original verifier in eval mode.")
+    if (anchors.ndim != 1 or anchors.dtype != torch.long or proposal_tokens.ndim != 2
+            or proposal_tokens.dtype != torch.long or proposal_tokens.shape[0] != len(anchors)):
+        raise ValueError("Expected inclusive long anchors [R] and matching long proposal_tokens [R,L].")
+    device = state.position_ids.device
+    anchors, proposal_tokens = anchors.to(device), proposal_tokens.to(device)
+    if ((anchors < 0) | (anchors >= state.position_ids.shape[-1])).any():
+        raise ValueError("An anchor is outside the original trunk.")
+    if not state.text_mask[anchors].all():
+        raise ValueError("A branch needs a known text anchor outside image spans.")
+    cfg = model.config
+    # Generated IDs have no attached media, including any sampled image/video
+    # control tokens. HF cached generation embeds them as text.
+    if ((proposal_tokens < 0) | (proposal_tokens >= cfg.text_config.vocab_size)).any():
+        raise ValueError("Proposal token IDs must fall within the teacher vocabulary.")
+    end = state.hidden_states[-1]
+    count, width = proposal_tokens.shape
+    if not count or not width:
+        return end.new_empty((count, width, end.shape[-1]))
+    first = end[0].index_select(0, anchors.to(end.device)).unsqueeze(1)
+    if width == 1:
+        return first
+    tokens = proposal_tokens[:, :-1]
+    if mode == "tree":
+        if cfg.text_config._attn_implementation not in ("eager", "sdpa"):
+            raise ValueError("The packed tree ancestor mask requires the eager or SDPA Qwen3-VL attention backend.")
+        suffix = _tree_suffix(model, state, anchors, tokens)
+    else:
+        states = []
+        depth = torch.arange(1, width, device=device)
+        for anchor, branch in zip(anchors.tolist(), tokens):
+            coords = state.position_ids[:, :, anchor:anchor + 1] + depth
+            out = model.model.language_model(input_ids=branch[None], position_ids=coords,
+                                             past_key_values=_PrefixCache(state.past_key_values, anchor + 1),
+                                             use_cache=False, output_hidden_states=False, return_dict=True)
+            states.append(out.last_hidden_state[0])
+        suffix = torch.stack(states)
+    return torch.cat((first, suffix), dim=1)

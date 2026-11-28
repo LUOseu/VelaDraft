@@ -201,7 +201,9 @@ def build_export_config(run_dir: Path, checkpoint: dict, checkpoint_name: str) -
             # training-only chunk/fusion path is recorded separately so the
             # exported artifact loads without torch_npu.
             "attention_backend": model_attention_implementation(checkpoint["attention_backend"]),
-            "training_attention_backend": checkpoint["attention_backend"],
+            "training_attention_backend": checkpoint.get(
+                "training_attention_backend", checkpoint["attention_backend"]
+            ),
             "mask_token_id": int(checkpoint["mask_token_id"]),
             "target_layer_ids": [int(x) for x in checkpoint["target_layer_ids"]],
             # Ordered layer list the training features were captured with; a

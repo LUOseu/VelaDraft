@@ -688,6 +688,12 @@ def cmd_train(args) -> int:
 # eval / export
 # --------------------------------------------------------------------------- #
 
+def cmd_train_opd(args) -> int:
+    from .dflash.train_opd import run
+
+    return run(args)
+
+
 def cmd_native_eval(args) -> int:
     from .eval.native import run
     return run(args)
@@ -879,6 +885,37 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     train.set_defaults(func=cmd_train)
+
+    opd = sub.add_parser("train-opd", help="Continue Qwen3-VL DFlash using shared-trunk branch distillation")
+    opd.add_argument("--config", required=True)
+    opd.add_argument(
+        "--dataset-run", required=True, type=Path, help="Prepared VelaDraft run with regen/target_data.jsonl"
+    )
+    opd.add_argument("--checkpoint", required=True, type=Path, help="Published DFlash training weights")
+    opd.add_argument("--run-dir", required=True, type=Path, help="Separate continuation directory")
+    opd.add_argument("--steps", required=True, type=int)
+    opd.add_argument(
+        "--stop-after", type=int, help="Stop at this committed update and retain a resumable state"
+    )
+    opd.add_argument("--resume", action="store_true")
+    opd.add_argument(
+        "--save-every", default=0, type=int, help="Periodic resume-state interval in optimizer updates"
+    )
+    opd.add_argument("--objective", choices=("on_policy_tv", "off_policy_tv", "edr"), default="on_policy_tv")
+    opd.add_argument("--teacher-mode", choices=("tree", "serial"), default="tree")
+    opd.add_argument("--anchors", type=int, default=4, help="Maximum differentiable anchors per row")
+    opd.add_argument("--branches", type=int, default=2, help="Fresh sampled branches per anchor")
+    opd.add_argument("--horizon", type=int, help="Proposal width, defaults to block_size - 1")
+    opd.add_argument("--chunk-rows", type=int, default=64, help="Rows per vocabulary projection")
+    opd.add_argument("--temperature", type=float, default=1.0)
+    opd.add_argument(
+        "--edr-visual-priority",
+        type=float,
+        default=0.0,
+        help="Increase PPS sampling probability using the causal visual probe without changing the EDR weights",
+    )
+    opd.add_argument("--set", action="append", default=[])
+    opd.set_defaults(func=cmd_train_opd)
 
     native_eval = sub.add_parser("native-eval", help="native vLLM paired E2E timing; prepared exports/explicit adapters")
     from .eval.native import add_arguments

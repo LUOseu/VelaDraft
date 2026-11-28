@@ -1,0 +1,144 @@
+"""Compare cached teacher branches to literal Qwen3-VL image-and-text forwards."""
+
+import pytest
+import torch
+
+from tests.test_single_pass_visual_probe import _tiny_model
+
+
+def _two_image_trunk():
+    ids = torch.tensor([[5, 61, 60, 60, 60, 60, 62, 7, 8, 61, 60, 60, 60, 60, 62, 9, 10, 11]])
+    return {
+        "input_ids": ids,
+        "attention_mask": torch.ones_like(ids),
+        "mm_token_type_ids": ids.eq(60).long(),
+        "image_grid_thw": torch.tensor([[1, 4, 4], [1, 4, 4]]),
+        "pixel_values": torch.linspace(-0.8, 1.1, 32 * 96).reshape(32, 96),
+    }
+
+
+@torch.no_grad()
+def _literal(model, trunk, anchor, tokens):
+    ids = torch.cat((trunk["input_ids"][:, :anchor + 1], tokens[None, :-1]), dim=-1)
+    image_count = ids.eq(60).sum().item() // 4
+    args = dict(input_ids=ids, attention_mask=torch.ones_like(ids), mm_token_type_ids=ids.eq(60).long())
+    if image_count:
+        args.update(image_grid_thw=trunk["image_grid_thw"][:image_count],
+                    pixel_values=trunk["pixel_values"][:16 * image_count])
+    output = model(**args, output_hidden_states=True, use_cache=False, logits_to_keep=1)
+    return output.hidden_states[-1][0, anchor:]
+
+
+@pytest.mark.parametrize("backend", ("sdpa", "eager"))
+def test_shared_trunk_matches_literal_multimodal_teacher_and_reuses_kv(backend):
+    from vlm_dflash.target.branch_scoring import prefill_branch_teacher, score_teacher_branches
+
+    model, trunk = _tiny_model(), _two_image_trunk()
+    model.set_attn_implementation(backend)
+    anchors = torch.tensor([8, 8, 16, 8])
+    proposals = torch.tensor([[12, 13, 14, 15], [12, 13, 21, 22], [12, 14, 15, 16], [12, 13, 14, 40]])
+    expected = torch.stack([_literal(model, trunk, a.item(), p) for a, p in zip(anchors, proposals)])
+    with torch.no_grad():
+        expected_trunk = model(**trunk, output_hidden_states=True, use_cache=False, logits_to_keep=1).hidden_states
+    positions, _ = model.model.get_rope_index(trunk["input_ids"], trunk["mm_token_type_ids"], trunk["image_grid_thw"])
+    assert (positions[1] != positions[2]).any()
+    model.model.rope_deltas = torch.tensor([[111]])
+    calls, vision_calls, head_calls = [], [], []
+    text = model.model.language_model
+    handle = text.register_forward_pre_hook(
+        lambda mod, args, kw: calls.append(kw["input_ids"] if kw.get("input_ids") is not None else kw["inputs_embeds"]),
+        with_kwargs=True,
+    )
+    vision = model.model.visual.register_forward_pre_hook(lambda mod, args: vision_calls.append(1))
+    head = model.lm_head.register_forward_pre_hook(lambda mod, args: head_calls.append(1))
+    try:
+        state = prefill_branch_teacher(model, trunk)
+        assert len(calls) == len(vision_calls) == 1
+        torch.testing.assert_close(state.position_ids, positions)
+        assert len(state.hidden_states) == len(expected_trunk)
+        for got, ref in zip(state.hidden_states, expected_trunk):
+            torch.testing.assert_close(got, ref)
+            assert not got.requires_grad
+        snapshot = [(k.data_ptr(), v.data_ptr(), k.clone(), v.clone()) for k, v, _ in state.past_key_values]
+        for mode in ("tree", "serial", "tree"):
+            calls.clear()
+            result = score_teacher_branches(model, state, anchors, proposals, mode=mode)
+            torch.testing.assert_close(result, expected, rtol=2e-5, atol=2e-6)
+            if mode == "tree":
+                # Four distinct nodes at anchor 8 and three at 16.
+                assert [t.shape[1] for t in calls] == [7]
+            else:
+                assert [t.shape[1] for t in calls] == [3] * 4
+            assert not result.requires_grad and model.model.rope_deltas.item() == 111
+            for (keys, values, _), (kptr, vptr, k, v) in zip(state.past_key_values, snapshot):
+                assert keys.data_ptr() == kptr and values.data_ptr() == vptr
+                torch.testing.assert_close(keys, k, rtol=0, atol=0)
+                torch.testing.assert_close(values, v, rtol=0, atol=0)
+        assert len(vision_calls) == 1 and head_calls == []
+        calls.clear()
+        slot_zero = score_teacher_branches(model, state, anchors, proposals[:, :1], mode="tree")
+        torch.testing.assert_close(slot_zero[:, 0], state.hidden_states[-1][0, anchors])
+        assert calls == []
+    finally:
+        handle.remove()
+        vision.remove()
+        head.remove()
+
+
+def test_earlier_anchor_cannot_see_a_future_image_text_or_sibling():
+    from vlm_dflash.target.branch_scoring import prefill_branch_teacher, score_teacher_branches
+
+    model, trunk = _tiny_model(), _two_image_trunk()
+    anchors = torch.tensor([8, 16])
+    proposals = torch.tensor([[11, 12, 13], [14, 15, 16]])
+    first = score_teacher_branches(model, prefill_branch_teacher(model, trunk), anchors, proposals)
+    changed = {name: value.clone() for name, value in trunk.items()}
+    changed["pixel_values"][16:] *= -10
+    changed["input_ids"][0, 15:] = torch.tensor([35, 19, 22])
+    other = proposals.clone()
+    other[1] = torch.tensor([23, 24, 25])
+    second = score_teacher_branches(model, prefill_branch_teacher(model, changed), anchors, other)
+    torch.testing.assert_close(first[0], second[0], rtol=2e-5, atol=2e-6)
+    assert not torch.allclose(first[1], second[1])
+
+
+@torch.no_grad()
+def test_full_vocabulary_proposals_match_native_cached_generation():
+    from vlm_dflash.target.branch_scoring import prefill_branch_teacher, score_teacher_branches
+
+    model, trunk = _tiny_model(), _two_image_trunk()
+    state = prefill_branch_teacher(model, trunk)
+    # A sampled control-token ID is an ordinary generated embedding when no
+    # new media is attached to the decode. It must stay in the proposal law.
+    proposals = torch.tensor([[60, 63, 17, 60]])
+    prefix = model(**trunk, use_cache=True, output_hidden_states=True, logits_to_keep=1)
+    native = [prefix.hidden_states[-1][0, -1]]
+    cache = prefix.past_key_values
+    for token in proposals[0, :-1]:
+        output = model(input_ids=token.view(1, 1), past_key_values=cache, use_cache=True,
+                       output_hidden_states=True, logits_to_keep=1)
+        native.append(output.hidden_states[-1][0, -1])
+        cache = output.past_key_values
+    for mode in ("tree", "serial"):
+        actual = score_teacher_branches(model, state, torch.tensor([17]), proposals, mode=mode)
+        torch.testing.assert_close(actual[0], torch.stack(native), rtol=2e-5, atol=2e-6)
+
+
+def test_branch_input_contract_rejects_packing_hybrid_layers_and_visual_anchors():
+    from vlm_dflash.target.branch_scoring import prefill_branch_teacher, score_teacher_branches
+
+    model, trunk = _tiny_model(), _two_image_trunk()
+    invalid = trunk["attention_mask"].clone()
+    invalid[0, 5] = 0
+    with pytest.raises(ValueError, match="unpadded|padding"):
+        prefill_branch_teacher(model, {**trunk, "attention_mask": invalid})
+    with pytest.raises(ValueError, match="packed|unpadded"):
+        prefill_branch_teacher(model, {**trunk, "attention_mask": invalid[:, None, None]})
+    state = prefill_branch_teacher(model, trunk)
+    with pytest.raises(ValueError, match="text"):
+        score_teacher_branches(model, state, torch.tensor([3]), torch.tensor([[1, 2]]))
+    with pytest.raises(ValueError, match="anchor"):
+        score_teacher_branches(model, state, torch.tensor([19]), torch.tensor([[1, 2]]))
+    model.config.text_config.layer_types = ["full_attention", "sliding_attention", "full_attention"]
+    with pytest.raises(ValueError, match="full|hybrid|sliding"):
+        prefill_branch_teacher(model, trunk)

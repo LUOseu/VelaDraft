@@ -135,3 +135,11 @@ and the residual AL gap (-17%) is the registered blocker
   (`tests/reference_dflash/manifest.json`) to regression-test a bridge against
   the reference acceptance;
 - provenance gates that make teacher/target drift fail loudly.
+
+## Borrowing target visual K/V
+
+`vlm_dflash.serving.shared_visual_kv` reads target-owned K/V pages in place and merges visual attention with the drafter's local text and bidirectional noise attention. A caller provides verified per-request slot IDs and keeps the underlying allocation live across CUDA Graph replay. The page-table helper resolves original visual positions through each request's block table and excludes positions outside its current committed prefix. Select the storage layout explicitly when borrowing a native cache tensor.
+
+`python -m vlm_dflash.serving.shared_visual_proposer` exercises one HF Qwen3-VL DFlash proposal round using chosen target attention layers. Its reference gathers the same target K/V and uses SDPA. The experimental representation uses verifier K/V for visual tokens, while the published DFlash checkpoint normally derives visual K/V from captured hidden states. Cache aliasing and agreement with the gathered reference establish correctness for the borrowed representation.
+
+The greedy HF verifier accepts an optional width callback. Per-round margins and earlier accepted-prefix outcomes can calibrate a verifier cost policy. The allocator uses calibrated conditional success probabilities and per-width measurements of the current target. The benchmark times the complete request independently of the profile used for allocation. [Paged attention benchmark](../scripts/benchmark_shared_visual_kv.py) · [Adaptive verification benchmark](../scripts/benchmark_adaptive_verification.py)

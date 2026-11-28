@@ -66,3 +66,28 @@ def test_target_wall_timer_synchronizes_before_and_after_generation(monkeypatch,
     )
     assert result[0]["tokens"] == [2]
     assert events == ["sync", "clock", "generate", "sync", "clock"]
+
+
+def test_warm_start_eval_baseline_reports_checkpoint_provenance(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    import torch
+
+    from vlm_dflash.eval import run
+
+    model = torch.nn.Linear(1, 1)
+    draft = torch.nn.Linear(1, 1)
+    monkeypatch.setattr(run, "adapter_for_model", lambda model: object())
+    algorithm = SimpleNamespace(
+        configure_verify_backend=lambda enabled: None,
+        load_decoder=lambda path: (draft, {"step": 75000}),
+    )
+    results, _, _, _ = run.run_checkpoints(
+        model, tmp_path, {}, {}, [],
+        algorithm=algorithm, checkpoint_names=["ckpt_init.pt"], verification="sequential",
+        strict_parallel_margin=None, verify_backend="parity", block_size=8,
+        draft_dtype=torch.float32, max_new_tokens=1, stop_ids=set(),
+    )
+    initial = results["ckpt_init.pt"]
+    assert initial["role"] == "acceptance baseline (initial checkpoint)"
+    assert initial["checkpoint_step"] == 75000

@@ -35,6 +35,7 @@ from typing import Callable, Optional, Tuple, TypedDict
 
 import torch
 from torch import nn
+from typing_extensions import NotRequired
 from torch.nn import functional as F
 from torch.nn.attention import SDPBackend, sdpa_kernel
 from transformers import DynamicCache
@@ -100,6 +101,7 @@ class _DFlashAcceptanceEvent(TypedDict):
     generated_position: int
     accepted_tokens: int
     draft_tokens: int
+    draft_margins: NotRequired[list[float]]
 
 
 class _DFlashGenerationStats(TypedDict):
@@ -368,6 +370,7 @@ class Qwen3DFlashAttention(nn.Module):
         spatial_rope_gate: torch.Tensor | None = None,
         past_key_values: Optional[Cache] = None,
         cache_position: Optional[torch.LongTensor] = None,
+        borrowed_visual_kv=None,
         **kwargs,
     ) -> Tuple[torch.Tensor, Optional[torch.Tensor]]:
         """Attend from draft tokens to target context and the draft block.
@@ -393,6 +396,8 @@ class Qwen3DFlashAttention(nn.Module):
             hidden] and optional attention weights.
         """
         bsz, q_len = hidden_states.shape[:-1]
+        if borrowed_visual_kv is not None and (self.training or past_key_values is not None or attention_mask is not None):
+            raise ValueError("the one-round borrowed visual KV path requires eval, an uncached draft and an unmasked block")
         ctx_len = target_hidden.shape[1]
         q = self.q_proj(hidden_states).view(bsz, q_len, -1, self.head_dim)
         q = self.q_norm(q).transpose(1, 2)
@@ -421,7 +426,14 @@ class Qwen3DFlashAttention(nn.Module):
             cache_kwargs = {"sin": sin, "cos": cos, "cache_position": cache_position}
             k, v = past_key_values.update(k, v, self.layer_idx, cache_kwargs)
         dropout = 0.0 if not self.training else self.attention_dropout
-        if isinstance(attention_mask, TriAttentionSpec):
+        if borrowed_visual_kv is not None:
+            attn_output = borrowed_visual_kv.attend(self.layer_idx, q, k, v, self.scaling).transpose(1, 2).contiguous()
+            attn_weights = None
+            backend_info = {"requested_backend": "hf_shared_visual_kv",
+                            "effective_backend": ("gathered_sdpa" if borrowed_visual_kv.materialize_reference else
+                                                  "shared_visual_triton" if q.is_cuda else "shared_visual_cpu"),
+                            "chunks": 0, "activation_checkpointing": False, "fallback_reason": None}
+        elif isinstance(attention_mask, TriAttentionSpec):
             if past_key_values is not None or dropout:
                 raise ValueError("vela_attn training requires zero attention dropout and no KV cache")
             attn_output = tri_attention(q, k, v, attention_mask, scale=self.scaling)
@@ -1407,6 +1419,8 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
         draft_image_context_mode: str = "keep",
         draft_image_token_id: int | None = None,
         capture_decision_trace: bool = False,
+        verification_policy: Callable[[tuple[float, ...], int], int] | None = None,
+        capture_verification_margins: bool = False,
     ) -> torch.LongTensor | tuple[torch.LongTensor, _DFlashGenerationStats]:
         """Run block-parallel speculative decoding against a Transformers target.
 
@@ -1436,6 +1450,11 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
                 to image-token rows entering the draft prompt cache.
             draft_image_token_id: Image token id required when the diagnostic
                 mode is ``zero`` or ``shuffle``.
+            verification_policy: Greedy DFlash callback. It receives all draft
+                top-two margins and the remaining eligible suffix width. It
+                returns a width in [0, eligible], keeping that proposal prefix.
+            capture_verification_margins: Add the offered top-two margins to
+                each acceptance event for verifier calibration.
 
         Returns:
             Tensor of shape [1, prompt_tokens + generated_tokens]. When
@@ -1444,6 +1463,12 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
             statistics.
         """
         self.eval()
+        measure_margins = verification_policy is not None or capture_verification_margins
+        if measure_margins and (
+            type(self) is not Qwen3DFlashDraftModel or self.sample_from_anchor
+            or self.projector_type is not None or self.inference_in_block_causal or temperature >= 1e-5
+        ):
+            raise ValueError("Verification-width calibration requires plain, fixed-anchor greedy DFlash.")
         if strict_parallel_margin is not None:
             if sequential_target_verification:
                 raise ValueError(
@@ -1882,16 +1907,30 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
                     past_key_values_draft, target_hidden, noise_embedding, block_output_ids
                 ),
             )
-            block_output_ids[:, 1:] = self._sample_draft_tokens(
-                target,
-                draft_hidden,
-                # Contract: the sampler receives the draft's own block window
-                # (anchor + block_size - 1 mask slots). In sample_from_anchor
-                # mode the round window is one position wider; the extra slot is
-                # the verifier's bonus token, so the wide block must not be
-                # passed through (it would also trip the block_size check).
-                block_output_ids[:, :block_size],
-            )
+            margins = None
+            if measure_margins:
+                logits = target.lm_head(draft_hidden[:, -block_size + 1:])
+                top = logits.topk(2, dim=-1)
+                # Use Tensor.argmax to preserve the original tie-breaking rule.
+                block_output_ids[:, 1:] = logits.argmax(dim=-1)
+                margins = tuple((top.values[0, :, 0].float() - top.values[0, :, 1].float()).tolist())
+                if verification_policy is not None:
+                    offered = min(round_width - 1, max_length - start - 1)
+                    width = verification_policy(margins, offered)
+                    if type(width) is not int or not 0 <= width <= offered:
+                        raise ValueError(f"Verification policy must return a draft width in [0, {offered}].")
+                    block_output_ids = block_output_ids[:, :width + 1]
+            else:
+                block_output_ids[:, 1:] = self._sample_draft_tokens(
+                    target,
+                    draft_hidden,
+                    # Contract: the sampler receives the draft's own block window
+                    # (anchor + block_size - 1 mask slots). In sample_from_anchor
+                    # mode the round window is one position wider; the extra slot is
+                    # the verifier's bonus token, so the wide block must not be
+                    # passed through (it would also trip the block_size check).
+                    block_output_ids[:, :block_size],
+                )
             end_timing("draft", phase_start)
             past_key_values_draft.crop(start)
 
@@ -1940,13 +1979,14 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
             draft_tokens += round_draft_tokens
             accepted_tokens += round_accepted_tokens
             verify_steps += 1
-            acceptance_events.append(
-                {
-                    "generated_position": start - num_input_tokens + 1,
-                    "accepted_tokens": round_accepted_tokens,
-                    "draft_tokens": round_draft_tokens,
-                }
-            )
+            event: _DFlashAcceptanceEvent = {
+                "generated_position": start - num_input_tokens + 1,
+                "accepted_tokens": round_accepted_tokens,
+                "draft_tokens": round_draft_tokens,
+            }
+            if capture_verification_margins and margins is not None:
+                event["draft_margins"] = list(margins[:round_draft_tokens])
+            acceptance_events.append(event)
             output_ids[:, start : start + acceptance_length + 1] = block_output_ids[:, : acceptance_length + 1]
             output_ids[:, start + acceptance_length + 1] = posterior[:, acceptance_length]
             start += acceptance_length + 1

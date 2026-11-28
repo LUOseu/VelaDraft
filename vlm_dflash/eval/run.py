@@ -238,7 +238,7 @@ def run_checkpoints(
     algorithm.configure_verify_backend(verify_backend == "reference")
     all_results, equivalence_runs, per_sample_rows = {}, {}, []
     for checkpoint_name in checkpoint_names:
-        draft, _ = algorithm.load_decoder(run_dir / "train" / checkpoint_name)
+        draft, checkpoint_metadata = algorithm.load_decoder(run_dir / "train" / checkpoint_name)
         draft.to(device=device, dtype=draft_dtype)
         draft.eval()
         samples, equivalent_flags = [], []
@@ -320,8 +320,10 @@ def run_checkpoints(
             )
         summary = summarize_samples(samples, block_size)
         summary["role"] = (
-            "acceptance baseline (random-init drafter)" if "init" in checkpoint_name else "trained drafter"
+            "acceptance baseline (initial checkpoint)" if "init" in checkpoint_name else "trained drafter"
         )
+        if "step" in checkpoint_metadata:
+            summary["checkpoint_step"] = checkpoint_metadata["step"]
         # Serving-time in-block attention actually used by the draft forward
         # (JetSpec checkpoints serve the causal mask they were trained with).
         summary["draft_inference_in_block_causal"] = bool(
