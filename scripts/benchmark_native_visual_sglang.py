@@ -85,11 +85,14 @@ def engine_configuration(args):
         "mm_process_config": {"image": {"min_pixels": args.min_pixels, "max_pixels": args.max_pixels}},
     }
     if args.video_mme is not None:
+        profile = getattr(args, "video_frame_profile", None)
+        frames = ({"nframes": args.video_frames} if profile is None
+                  else {key: profile[key] for key in ("fps", "min_frames", "max_frames")})
         options.update(
             limit_mm_data_per_request={"image": 0, "video": 1, "audio": 0},
             tokenizer_worker_num=1,
             mm_process_config={"video": {
-                "nframes": args.video_frames, "resized_height": args.video_height, "resized_width": args.video_width,
+                **frames, "resized_height": args.video_height, "resized_width": args.video_width,
                 "do_resize": False,
             }},
         )
@@ -391,7 +394,8 @@ def run_sweep(args, report, sessions):
             ))
             if is_video:
                 grade_video_case(result, answers, engine.tokenizer_manager.tokenizer, observed,
-                                 report["expected_native_video"])
+                                 report.get("expected_native_video"),
+                                 geometry_by_session=report.get("expected_native_video_by_session"))
             return result
 
         if args.warmup:
@@ -423,12 +427,27 @@ def run(args):
         raise FileExistsError(args.output)
     options, environment = engine_configuration(args)
     is_video = args.video_mme is not None
+    expected_by_session = None
     if is_video:
-        expected = expected_video_geometry(args.target, args.video_frames, args.video_height, args.video_width)
-        if expected["video_tokens"] + args.new_tokens >= args.max_model_len:
-            raise ValueError("--max-model-len must hold the video tokens, text prompt and generation budget.")
         source = args.video_mme
         sessions = load_video_mme(source, args.videos_dir, args.video_id, limit=args.limit)
+        profile = getattr(args, "video_frame_profile", None)
+        if profile is None:
+            expected = expected_video_geometry(args.target, args.video_frames, args.video_height, args.video_width)
+            max_visual = expected["video_tokens"]
+        else:
+            per_video = profile["frames_by_video"]
+            missing = {s["video_id"] for s in sessions} - per_video.keys()
+            if missing:
+                raise ValueError(f"Video frame profile is missing {', '.join(sorted(missing))}.")
+            expected_by_session = {
+                s["id"]: expected_video_geometry(args.target, per_video[s["video_id"]],
+                                                 args.video_height, args.video_width)
+                for s in sessions
+            }
+            max_visual = max((r["video_tokens"] for r in expected_by_session.values()), default=0)
+        if max_visual + args.new_tokens >= args.max_model_len:
+            raise ValueError("--max-model-len must hold the video tokens, text prompt and generation budget.")
     else:
         source = args.source
         sessions = load_sessions(source, args.images_dir, args.limit)
@@ -459,7 +478,11 @@ def run(args):
         "cases": [],
     }
     if is_video:
-        report["expected_native_video"] = expected
+        if expected_by_session is None:
+            report["expected_native_video"] = expected
+        else:
+            report["video_frame_profile"] = args.video_frame_profile
+            report["expected_native_video_by_session"] = expected_by_session
         report["video_mme_questions"] = {
             session["id"]: {key: session[key] for key in ("video_id", "video_sha256", "duration", "task_type", "answer")}
             for session in sessions
@@ -506,6 +529,25 @@ def run(args):
     save(args.output, report)
 
 
+def read_video_frame_profile(path):
+    try:
+        profile = json.loads(Path(path).read_text())
+    except (OSError, ValueError) as error:
+        raise argparse.ArgumentTypeError(f"Cannot read video frame profile {path}: {error}") from error
+    if not isinstance(profile, dict) or set(profile) != {"fps", "min_frames", "max_frames", "frames_by_video"}:
+        raise argparse.ArgumentTypeError("Video frame profile requires fps, min_frames, max_frames and frames_by_video.")
+    fps = profile["fps"]
+    minimum, maximum = (profile[key] for key in ("min_frames", "max_frames"))
+    frames = profile["frames_by_video"]
+    if (type(fps) not in (float, int) or not math.isfinite(fps) or fps <= 0
+            or any(type(count) is not int or count < 2 or count % 2 for count in (minimum, maximum))
+            or minimum > maximum or not isinstance(frames, dict) or not frames
+            or any(not key or type(count) is not int or count % 2 or not minimum <= count <= maximum
+                   for key, count in frames.items())):
+        raise argparse.ArgumentTypeError("Video frame profile needs a positive fps and even frame counts within its limits.")
+    return profile
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     for flag in ("target", "output"):
@@ -516,7 +558,10 @@ def parse_args(argv=None):
     parser.add_argument("--images-dir", type=Path)
     parser.add_argument("--videos-dir", type=Path)
     parser.add_argument("--video-id", action="append", help="Official numbered video ID. May be repeated.")
-    parser.add_argument("--video-frames", type=int, default=128)
+    video_sampling = parser.add_mutually_exclusive_group()
+    video_sampling.add_argument("--video-frames", type=int, default=128)
+    video_sampling.add_argument("--video-frame-profile", type=read_video_frame_profile,
+                                help="Video FPS and limits with expected frame count by Video-MME clip.")
     parser.add_argument("--video-height", type=int, default=448)
     parser.add_argument("--video-width", type=int, default=672)
     parser.add_argument("--video-decoder", choices=("auto", "decord"), default="auto")
@@ -561,6 +606,8 @@ def parse_args(argv=None):
             parser.error("--source uses --images-dir.")
         if args.limit is None:
             args.limit = 16
+        if args.video_frame_profile is not None:
+            parser.error("--video-frame-profile requires --video-mme.")
     else:
         if args.videos_dir is None or args.images_dir is not None:
             parser.error("--video-mme uses --videos-dir.")

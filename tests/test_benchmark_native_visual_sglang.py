@@ -81,6 +81,49 @@ def test_native_video_config_preserves_geometry_and_one_media_input(tmp_path):
         bench.parse_args([*options, "--source", str(tmp_path / "images.jsonl")])
 
 
+def test_native_mixed_frame_profile_controls_sampling_and_rejects_fixed_frames(tmp_path):
+    target = tmp_path / "target"
+    target.mkdir()
+    profile = tmp_path / "profile.json"
+    profile.write_text(json.dumps({"fps": 0.25, "min_frames": 128, "max_frames": 256,
+                                   "frames_by_video": {"355": 128, "625": 256}}))
+    flags = ["--target", str(target), "--video-mme", str(tmp_path / "annotations.parquet"),
+             "--videos-dir", str(tmp_path / "videos"), "--output", str(tmp_path / "result.json"),
+             "--video-frame-profile", str(profile)]
+    args = bench.parse_args(flags)
+    config, _ = bench.engine_configuration(args)
+    assert config["mm_process_config"]["video"] == {
+        "fps": 0.25, "min_frames": 128, "max_frames": 256, "resized_height": 448,
+        "resized_width": 672, "do_resize": False,
+    }
+    with pytest.raises(SystemExit):
+        bench.parse_args([*flags, "--video-frames", "128"])
+    profile.write_text(json.dumps({"fps": 0.25, "min_frames": 128, "max_frames": 256,
+                                   "frames_by_video": {"355": 127}}))
+    with pytest.raises(SystemExit):
+        bench.parse_args(flags)
+
+
+def test_video_geometry_is_audited_per_session_in_a_mixed_case():
+    from vlm_dflash.eval.native_video import grade_video_case
+
+    short = {"video_tokens": 4, "video_grid_thw": [[1, 4, 4]]}
+    long = {"video_tokens": 8, "video_grid_thw": [[2, 4, 4]]}
+    expected = {"short": short, "long": long}
+    rows = [{"id": name, "session_id": name, "tokens": [1], "status": "completed",
+             "prompt_token_count": 15, "native_meta": {"video_tokens": geom["video_tokens"]}}
+            for name, geom in expected.items()]
+    spans = [[2, 5], [8, 11]]
+    observed = {
+        "short": {**short, "prompt_tokens": 15, "spans": spans[:1]},
+        "long": {**long, "prompt_tokens": 15, "spans": spans},
+    }
+    result = {"requests": rows, "summary": {}}
+    grade_video_case(result, {"short": "A", "long": "A"}, SimpleNamespace(decode=lambda *a, **k: "A"),
+                     observed, None, geometry_by_session=expected)
+    assert [row["video_geometry_matches"] for row in rows] == [True, True]
+
+
 def test_video_tokenized_request_records_native_offsets_and_grid():
     from vlm_dflash.eval.native_video import observe_tokenized_video
 

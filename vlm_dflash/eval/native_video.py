@@ -105,11 +105,12 @@ def audit_video_tokenization(manager):
         yield observed
 
 
-def grade_video_case(result, session_answers, tokenizer, observed, geometry):
+def grade_video_case(result, session_answers, tokenizer, observed, geometry, *, geometry_by_session=None):
     rows = result["requests"]
-    count = geometry["video_grid_thw"][0][0]
-    group_width = geometry["video_tokens"] // count
     for row in rows:
+        expected = geometry if geometry_by_session is None else geometry_by_session[row["session_id"]]
+        count = expected["video_grid_thw"][0][0]
+        group_width = expected["video_tokens"] // count
         native = observed.pop(row["id"], None)
         parts = row.pop("native_text_parts", [])
         text = "".join(parts) if parts else (
@@ -123,9 +124,9 @@ def grade_video_case(result, session_answers, tokenizer, observed, geometry):
             native_video=native, answer_text=text, answer_choice=choice, official_answer=answer,
             answer_text_source="native_stream" if parts else "tokenizer_decode",
             answer_correct=bool(choice) and choice == answer,
-            video_geometry_matches=bool(native) and all(native.get(key) == value for key, value in geometry.items())
+            video_geometry_matches=bool(native) and all(native.get(key) == value for key, value in expected.items())
             and native.get("prompt_tokens") == row["prompt_token_count"] and groups_match
-            and row["native_meta"].get("video_tokens") == geometry["video_tokens"],
+            and row["native_meta"].get("video_tokens") == expected["video_tokens"],
         )
     offered = len(rows)
     answered = sum(bool(row["answer_choice"]) for row in rows)
