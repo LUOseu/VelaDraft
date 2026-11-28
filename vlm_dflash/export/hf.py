@@ -457,3 +457,45 @@ def load_export(export_dir: str | Path):
     model.load_state_dict(load_file(export_dir / "model.safetensors"))
     model.eval()
     return model, export_config
+
+
+def load_mmflash_drafter(checkpoint_dir: str | Path):
+    """Load the released Qwen3-based MMFlash drafter from local HF files onto CPU.
+
+    This returns a DFlash module for a draft-block forward. The paired target
+    supplies the context features, input embeddings and output head.
+    """
+    from safetensors.torch import load_file
+
+    from ..algorithms.dflash import DFlashAlgorithm
+
+    checkpoint_dir = Path(checkpoint_dir)
+    config = read_json(checkpoint_dir / "config.json")
+    if config.get("architectures") != ["DFlashDraftModel"] or config.get("model_type") != "qwen3":
+        raise ValueError("Expected a published Qwen3-based MMFlash drafter (DFlashDraftModel).")
+
+    routing = config.get("dflash_config") or {}
+    taps = routing.get("target_layer_ids")
+    depth = config.get("num_target_layers")
+    if not isinstance(taps, list) or not taps or type(depth) is not int:
+        raise ValueError("MMFlash requires explicit target_layer_ids and num_target_layers.")
+    if any(type(tap) is not int or not 0 <= tap < depth for tap in taps) or len(set(taps)) != len(taps):
+        raise ValueError("target_layer_ids must be distinct zero-based target layer indices.")
+    mask = routing.get("mask_token_id")
+    if type(mask) is not int or not 0 <= mask < config["vocab_size"]:
+        raise ValueError("MMFlash requires a mask_token_id in the target vocabulary.")
+    if config.get("draft_vocab_size", config["vocab_size"]) != config["vocab_size"]:
+        raise ValueError("Expected a draft that uses the full target vocabulary.")
+    if type(config.get("block_size")) is not int or config["block_size"] < 2:
+        raise ValueError("MMFlash block_size must include the anchor and at least one proposal.")
+    if config.get("layer_types") != ["full_attention"] * config["num_hidden_layers"]:
+        raise ValueError("Only full-attention MMFlash drafts are supported.")
+
+    # Construct on meta in this thread. The checkpoint supplies every parameter
+    # but omits the non-persistent rotary buffers, which must be computed on CPU.
+    with torch.device("meta"):
+        model = DFlashAlgorithm().build_inference_module(config, "sdpa")
+    with torch.device("cpu"):
+        model.rotary_emb = type(model.rotary_emb)(model.config)
+    model.load_state_dict(load_file(checkpoint_dir / "model.safetensors"), strict=True, assign=True)
+    return model.eval()

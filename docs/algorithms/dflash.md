@@ -32,6 +32,38 @@ Written by `train` (see `vlm_dflash/dflash/train.py`), verified by `eval`:
   runtime head tie state;
 - `identity` — the target/processor fingerprint chain.
 
+## Load the published MMFlash 4B drafter
+
+To inspect the drafter or run a single PyTorch draft block, download the
+[published MMFlash checkpoint](https://huggingface.co/FSCCS/Qwen3.5-4B-MMFlash):
+
+```bash
+hf download FSCCS/Qwen3.5-4B-MMFlash config.json model.safetensors \
+  --revision 9998e9e6b796048adf7ace9c614f474ed3f69dbb --local-dir mmflash-4b
+```
+
+```python
+from vlm_dflash.export.hf import load_mmflash_drafter
+
+draft = load_mmflash_drafter("mmflash-4b")
+print(draft.block_size, draft.target_layer_ids)  # 16, [1, 8, 15, 22, 29]
+```
+
+The loader reads the single safetensors file on CPU and preserves its BF16
+parameters. For a draft block, concatenate the paired Qwen3.5-4B target's
+post-layer features in the printed order (HF `hidden_states[i + 1]` for each
+layer `i`). Supply the target's embeddings for one anchor and 15 mask tokens.
+The drafter uses its own 1-D positions. Apply the target's output head to the
+last 15 output positions to obtain proposal logits. This API covers only the
+draft forward pass. Full speculative decoding also requires target verification.
+
+The integration test checks the weight file's SHA-256 against the pinned
+release, then runs one CPU block with synthetic inputs:
+
+```bash
+VLM_DFLASH_TEST_MMFLASH=mmflash-4b python -m pytest tests/test_mmflash_loader.py -k published_mmflash_4b
+```
+
 ## Evidence
 
 Measured acceptance (sequential verification, greedy, token-exact):
