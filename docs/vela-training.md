@@ -1,4 +1,4 @@
-# Single-GPU multimodal block-drafter training
+# Multimodal block-drafter training
 
 These opt-in paths target fixed-anchor DFlash on Qwen3-VL. The capture and training commands use the existing `vlm-dflash` configuration and feature-store format. For shape-level measurements, use the actual batch anchor count. The native sampler already limits its width to the smaller of the configured cap and the largest valid count in the batch.
 
@@ -57,4 +57,51 @@ The prepared run supplies the regenerated reference answers and media. The Qwen3
 
 Use `--stop-after` inside the original horizon and then `--resume` with the same options to continue. Resume validation binds the input checkpoint, resolved config, regenerated answers, image bytes and schedule. `train/ckpt_final.pt` is a standard DFlash weights file. `train/opd_last.pt` stores the optimizer and schedule.
 
-The Qwen3.5 dense and MoE indexed replay API prepares native convolution and recurrent snapshots at selected anchors and batches suffixes sharing an anchor. The current `train-opd` command uses the dense Qwen3-VL teacher. The distributed visual attention reference exchanges queries and partial softmax states, with full backward across ranks. The two-rank Gloo test covers operator equivalence. NCCL and long-video training require separate device validation. [GDN scoring](../vlm_dflash/target/branch_scoring_gdn.py) · [Visual-sharded attention](../vlm_dflash/dflash/visual_sharded_attention.py)
+On Qwen3.5 dense or MoE, `train-opd --teacher-mode indexed` captures native convolution and recurrent snapshots at the sampled anchors and batches branches sharing an anchor. The historical default `tree` uses indexed replay on this family. Off-policy TV and EDR use one cache-free reference forward. A hybrid probe must select full-attention layers from the model's `text_config.layer_types`. [GDN scoring](../vlm_dflash/target/branch_scoring_gdn.py)
+
+For Qwen3-VL borrowed-KV adaptation, select one source layer per draft layer with `--borrowed-visual-layers` and set `--borrowed-visual-budget`. The TV objectives train against the first eligible image rows within that budget and reuse the teacher prefill. The draft forward gathers the frozen K/V for differentiable SDPA. The checkpoint records the ordered targets and budget in `on_policy_training.borrowed_visual_kv`, which the no-copy generation path can replay. [Borrowing and generation](serving-bridge.md)
+
+## Full-step performance options
+
+For the matched 16-sample update on the 4090 pilot, start with `train.micro_batch_size=8` and `train.grad_accumulation_steps=2`. To train with 64 samples per update, the pilot also measured 8 and 8. Keep the intended effective batch fixed when comparing physical micro-batch sizes. CUDA fused AdamW uses `train.optimizer_fused=true`. `train.master_copy_foreach=true` experiments with batched dtype copies to and from FP32 masters.
+
+For offline features, compare `train.offline_feature_mmap=true` and DataLoader workers with `train.pin_memory=true` and `train.non_blocking=true` on a CUDA device. Set `drafter.ce_chunk_size` independently to fit the available memory. The original visual probe behavior remains the default. `capture.visual_probe.entropy_chunk_size` lets the vocabulary projection use a larger chunk than `query_chunk_size`.
+
+`drafter.vela_grouped_forward=true` packs Q heads with a shared target K/V head into the forward tile when using `drafter.attention_backend=vela_attn`. Exact attention can also use `drafter.vela_backward=kv_owner`. Compare these with the kernel sweep and the complete optimizer window. [Training benchmark](../scripts/benchmark_v2_training.py) · [Attention benchmark](../scripts/benchmark_tri_attention.py)
+
+## Visual context parallel training
+
+Run the two-rank CPU smoke to train the DFlash decoder with AdamW on synthetic features. Use `--visual-rows` to change the visual context length. The script reports ownership counts and the loss used in each update. [Torchrun launcher](../scripts/train_visual_sharded.py)
+
+```bash
+torchrun --standalone --local-addr 127.0.0.1 --nproc-per-node=2 scripts/train_visual_sharded.py \
+  --visual-rows 32768 --anchors 3 --steps 2
+```
+
+For captured inputs the launcher accepts the matching `--features`, `--contract`, and `--checkpoint`. It memory maps feature shards at each rank, copies only owned visual rows and replicated text to the rank device, and preserves original row positions and MRoPE. Supply extra video placeholder IDs with `--visual-token-id` when they differ from the contract's image token. This launcher runs FP32 draft updates and writes warm-start weights plus a summary when given `--out`.
+
+```bash
+torchrun --standalone --nproc-per-node=8 scripts/train_visual_sharded.py --backend nccl \
+  --features "$FEATURES" --contract "$CONTRACT" --checkpoint "$INITIAL" \
+  --anchors 64 --steps 8 --out "$OUTPUT"
+```
+
+For a custom loader, choose one unpadded reference per step and replicate its token IDs, loss mask and text features. Include the `position3` coordinates for spatial RoPE. Assign each visual row and whole anchor block to one rank. Empty visual or anchor assignments are valid. Select and order features by `draft.target_layer_ids` and supply the matching frozen embedding and vocabulary head from `target_head.pt`. [Capture-layer selection](../vlm_dflash/dflash/features.py)
+
+After initializing the default process group, call the step on every rank with its shard. [Rank-local training API](../vlm_dflash/dflash/visual_sharded_training.py)
+
+```python
+from vlm_dflash.dflash.visual_sharded_training import VisualShardedBatch, visual_sharded_train_step
+
+batch = VisualShardedBatch(
+    input_ids=input_ids, loss_mask=loss_mask, anchors=local_anchors,
+    visual_positions=local_visual_positions, visual_hidden=local_visual_hidden,
+    text_positions=text_positions, text_hidden=text_hidden,
+    multimodal_position_ids=position3,
+)
+step = visual_sharded_train_step(draft, batch, optimizer, embed_tokens=embed_tokens, lm_head=lm_head)
+```
+
+Each rank projects its visual shard, shared text and private noise through the existing DFlash layers. Attention exchanges draft queries, partial softmax states and their gradients. The loss uses the group's total supervised weight as its denominator. The update sums replicated draft gradients after backward, so ranks must start from identical draft parameters, optimizer states and frozen target weights. The API covers plain bidirectional fixed-anchor DFlash with static RoPE frequencies and one reference in the default process group. Combining context parallelism with DDP or FSDP requires separate process groups and changes to the training loop. [Distributed attention](../vlm_dflash/dflash/visual_sharded_attention.py)
+
+Two CPU Gloo ranks match the dense trainer's hidden states, owned visual-feature gradients, replicated parameter gradients and AdamW updates. A single NCCL rank ran two updates on captured Qwen3-VL-8B features. Multi-GPU NCCL throughput and captured long-video behavior require device validation. [Model parity test](../tests/test_visual_sharded_training.py)

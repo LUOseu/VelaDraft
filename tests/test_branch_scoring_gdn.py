@@ -6,19 +6,19 @@ import torch
 from tests.test_branch_scoring import _literal, _two_image_trunk
 
 
-def _hybrid_model(moe=False):
+def _hybrid_model(moe=False, *, layer_types=None, partial_rotary_factor=1.0, vocab_size=64):
     from importlib import import_module
 
     import transformers as hf
 
     name = "Qwen3_5Moe" if moe else "Qwen3_5"
-    text = dict(vocab_size=64, hidden_size=32, num_hidden_layers=3,
-                layer_types=["linear_attention", "full_attention", "linear_attention"],
-                num_attention_heads=4, num_key_value_heads=2, head_dim=8,
+    layer_types = layer_types or ["linear_attention", "full_attention", "linear_attention"]
+    text = dict(vocab_size=vocab_size, hidden_size=32, num_hidden_layers=len(layer_types), layer_types=layer_types,
+                num_attention_heads=4, num_key_value_heads=2, head_dim=int(8 / partial_rotary_factor),
                 linear_conv_kernel_dim=4, linear_key_head_dim=4, linear_value_head_dim=4,
                 linear_num_key_heads=2, linear_num_value_heads=4,
-                rope_parameters=dict(rope_type="default", rope_theta=10000., partial_rotary_factor=1.,
-                                     mrope_section=[2, 1, 1]))
+                rope_parameters=dict(rope_type="default", rope_theta=10000., partial_rotary_factor=partial_rotary_factor,
+                                     mrope_section=[2, 1, 1], mrope_interleaved=True))
     if moe:
         text.update(moe_intermediate_size=16, shared_expert_intermediate_size=16, num_experts=4, num_experts_per_tok=2)
     else:

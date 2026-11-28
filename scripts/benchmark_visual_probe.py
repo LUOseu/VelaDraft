@@ -237,6 +237,8 @@ def main():
     parser.add_argument("--layers", default="20,28", help="Comma-separated zero-based full text attention layers")
     parser.add_argument("--top-k", type=int, default=32)
     parser.add_argument("--query-chunk-size", type=int, default=8)
+    parser.add_argument("--entropy-chunk-size", type=int,
+                        help="Rows per full-vocabulary entropy projection (defaults to --query-chunk-size)")
     parser.add_argument("--max-answer-tokens", type=int, default=64)
     parser.add_argument("--warmup", type=int, default=1, help="Untimed pairs per sample")
     parser.add_argument("--repeats", type=int, default=3, help="Timed pairs per sample")
@@ -244,6 +246,8 @@ def main():
     args = parser.parse_args()
     if args.repeats < 1 or args.warmup < 0 or args.max_answer_tokens < 1 or (args.limit is not None and args.limit < 1):
         parser.error("repeats, max-answer-tokens and limit must be positive; warmup must be nonnegative")
+    if args.entropy_chunk_size is not None and args.entropy_chunk_size < 1:
+        parser.error("--entropy-chunk-size must be a positive integer")
     with args.input.open(encoding="utf-8") as fh:
         rows = list(islice((json.loads(line) for line in fh if line.strip()), args.limit))
     if not rows:
@@ -253,6 +257,7 @@ def main():
                                          device=args.device, local_files_only=True)
     cfg.setdefault("capture", {})["visual_probe"] = {
         "layer_ids": [int(i) for i in args.layers.split(",")], "top_k": args.top_k, "query_chunk_size": args.query_chunk_size,
+        "entropy_chunk_size": args.entropy_chunk_size,
     }
     device = runtime.resolve_device(args.device, context="single-pass visual probe")
     defaults = {key: value for key, value in contract_defaults_from_config(cfg).items() if value is not None}

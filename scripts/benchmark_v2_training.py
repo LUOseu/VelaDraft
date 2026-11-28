@@ -9,6 +9,7 @@ import hashlib
 import json
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import torch
 
@@ -19,7 +20,7 @@ from vlm_dflash.algorithms.registry import algorithm_name
 from vlm_dflash.objectives import resolve_recipe
 from vlm_dflash.config import load_config, validate_runtime_config, apply_overrides
 from vlm_dflash.dflash.features import FeatureDataset, capture_layer_layout, offline_feature_digest
-from vlm_dflash.dflash.train import run_training_loop
+from vlm_dflash.dflash import train
 from vlm_dflash.provenance import assert_identity, assert_source_identity, identity_from_contract
 from vlm_dflash.utils import sha256_file
 
@@ -34,6 +35,8 @@ def main(argv=None):
     p.add_argument("--warmup", type=int, default=12)
     p.add_argument("--updates", type=int, default=50)
     p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--profile-optimizer", action="store_true",
+                   help="record CUDA stream time for each complete FP32-master optimizer phase")
     p.add_argument("--set", action="append", default=[])
     args = p.parse_args(argv)
     if args.updates < 1 or args.warmup < 0:
@@ -49,7 +52,7 @@ def main(argv=None):
     )
     validate_runtime_config(cfg, require_devices=True)
     contract = json.loads(args.contract.read_text())
-    ds = FeatureDataset(args.features)
+    ds = FeatureDataset(args.features, mmap=bool(cfg["train"].get("offline_feature_mmap", False)))
     identity = identity_from_contract(contract)
     assert_source_identity(identity, ds.store.manifest["identity"], "benchmark features")
     checkpoint = torch.load(args.checkpoint, mmap=True, weights_only=False, map_location="cpu")
@@ -70,18 +73,35 @@ def main(argv=None):
     gc.collect()
     args.out.mkdir(parents=True, exist_ok=False)
     device = torch.device(cfg["train"].get("device", "cuda:0"))
+    if args.profile_optimizer and device.type != "cuda":
+        p.error("--profile-optimizer requires a CUDA training device")
     runtime.seed_all(args.seed)
-    result = run_training_loop(
-        module,
-        ds,
-        cfg,
-        contract,
-        device=device,
-        total_steps=steps,
-        seed=args.seed,
-        shuffle=True,
-        log_path=args.out / "updates.jsonl",
-    )
+    optimizer_events = []
+    original_step = train._step_with_master_weights
+
+    def timed_step(*args, **kwargs):
+        start = torch.cuda.Event(enable_timing=True)
+        end = torch.cuda.Event(enable_timing=True)
+        stream = torch.cuda.current_stream(device)
+        start.record(stream)
+        norm = original_step(*args, **kwargs)
+        end.record(stream)
+        optimizer_events.append((start, end))
+        return norm
+
+    update = timed_step if args.profile_optimizer else original_step
+    with patch.object(train, "_step_with_master_weights", update):
+        result = train.run_training_loop(
+            module,
+            ds,
+            cfg,
+            contract,
+            device=device,
+            total_steps=steps,
+            seed=args.seed,
+            shuffle=True,
+            log_path=args.out / "updates.jsonl",
+        )
     window = result["summary"]["instrument"]["windows"][0]
     source = hashlib.sha256()
     for path in sorted((Path(__file__).resolve().parents[1] / "vlm_dflash").rglob("*.py")):
@@ -102,6 +122,11 @@ def main(argv=None):
         "attention": module.attention_runtime_report(),
         "allocator_peak_scope": "synchronized measured window, forward + backward + FP32 AdamW",
     }
+    if optimizer_events:
+        # The training loop synchronizes at the end of its measurement window.
+        report["optimizer_cuda_ms"] = [
+            start.elapsed_time(end) for start, end in optimizer_events[args.warmup:]
+        ]
     (args.out / "result.json").write_text(json.dumps(report, indent=2) + "\n")
 
 

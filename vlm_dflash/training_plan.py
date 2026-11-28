@@ -142,6 +142,8 @@ def training_plan_payload(
         payload["drafter"]["anchor_layout"] = drafter["anchor_layout"]
     if drafter.get("vela_backward", "atomic") != "atomic":
         payload["drafter"]["vela_backward"] = drafter["vela_backward"]
+    if drafter.get("vela_grouped_forward"):
+        payload["drafter"]["vela_grouped_forward"] = True
     if drafter.get("ce_backward") == "inplace":
         payload["drafter"]["ce_backward"] = "inplace"
         payload["drafter"]["ce_chunk_size"] = int(drafter["ce_chunk_size"])

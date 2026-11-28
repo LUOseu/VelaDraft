@@ -6,8 +6,7 @@ import triton.language as tl
 
 
 @triton.jit
-def _query_rows(N, L: tl.constexpr, BM: tl.constexpr, RK: tl.constexpr):
-    tile = tl.program_id(0)
+def _query_rows(tile, N, L: tl.constexpr, BM: tl.constexpr, RK: tl.constexpr):
     if RK >= 0:
         # Each routed visual list is local to an anchor. Visit exactly that
         # list, including when a draft block is shorter than the tensor-core tile.
@@ -88,15 +87,30 @@ def _segment_forward(q, K, V, Index, lo, hi, depth, scale,
 def _forward(Q, K, V, Index, Routes, Bounds, Out, LSE, scale,
              QB, QH, QT, QD: tl.constexpr, KB, KH, KT, KD: tl.constexpr, VB, VH, VT, VD: tl.constexpr,
              N, L: tl.constexpr, S, H: tl.constexpr, HK: tl.constexpr, D: tl.constexpr,
-             CAUSAL: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr, BD: tl.constexpr, RK: tl.constexpr):
+             CAUSAL: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr, BD: tl.constexpr, RK: tl.constexpr,
+             GROUPED_Q: tl.constexpr):
+    tile = tl.program_id(0)
     bh = tl.program_id(1).to(tl.int64)
-    b = bh // H
-    h = bh % H
-    kh = h // (H // HK)
-    rows = _query_rows(N, L, BM, RK)
+    group: tl.constexpr = H // HK
+    if GROUPED_Q:
+        b, kh = bh // HK, bh % HK
+        # Flatten (token, head within this KV head). Routed tiles pad the
+        # flattened span of each anchor independently, before decoding rows.
+        flat = _query_rows(tile.to(tl.int64), N.to(tl.int64), L * group, BM, RK)
+        rows = (flat // group).to(tl.int32)
+        h = kh * group + flat % group
+        q_head_offset = h[:, None] * QH
+        out_row = (b * H + h) * N * L + rows
+    else:
+        b, h = bh // H, bh % H
+        kh = h // group
+        rows = _query_rows(tile, N, L, BM, RK)
+        q_head_offset = h * QH
+        out_row = bh * N * L + rows
     depth = tl.arange(0, BD)
     valid = (rows[:, None] < N * L) & (depth[None, :] < D)
-    q = tl.load(Q + b * QB + h * QH + rows[:, None].to(tl.int64) * QT + depth[None, :] * QD, mask=valid, other=0.)
+    q = tl.load(Q + b * QB + q_head_offset + rows[:, None].to(tl.int64) * QT + depth[None, :] * QD,
+                mask=valid, other=0.)
     K += b * KB + kh * KH
     V += b * VB + kh * VH
     Index += b * S
@@ -118,7 +132,6 @@ def _forward(Q, K, V, Index, Routes, Bounds, Out, LSE, scale,
         mass = old + new
         merged = (merged * old[:, None] + part * new[:, None]) / tl.where(mass > 0., mass, 1.)[:, None]
         lse = safe_peak + tl.log(mass)
-    out_row = bh * N * L + rows
     tl.store(Out + out_row[:, None] * D + depth[None, :], merged, mask=valid)
     tl.store(LSE + out_row, lse, mask=rows < N * L)
 
@@ -133,7 +146,7 @@ def _backward(Q, K, V, Index, Routes, Bounds, Out, LSE, DO, DQ, DK, DV, scale,
     b = bh // H
     h = bh % H
     kh = h // (H // HK)
-    rows = _query_rows(N, L, BM, RK)
+    rows = _query_rows(tl.program_id(0), N, L, BM, RK)
     depth = tl.arange(0, BD)
     valid = (rows[:, None] < N * L) & (depth[None, :] < D)
     q = tl.load(Q + b * QB + h * QH + rows[:, None].to(tl.int64) * QT + depth[None, :] * QD, mask=valid, other=0.)
@@ -177,14 +190,18 @@ def _backward(Q, K, V, Index, Routes, Bounds, Out, LSE, DO, DQ, DK, DV, scale,
     tl.store(DQ + out_row[:, None] * D + depth[None, :], dq, mask=valid)
 
 
-def _launch_shape(q, k, bounds, block_size, causal, route_width):
+def _launch_shape(q, k, bounds, block_size, causal, route_width, *, grouped_forward=False):
     batch, heads, rows, dim = q.shape
-    # With the usual 8-token draft blocks, one program reuses K/V for four anchors.
+    kv_heads = k.size(1)
+    launch_heads = kv_heads if grouped_forward else heads
+    group = heads // launch_heads
+    # A scalar exact tile spans four of the usual 8-token draft blocks.
     bm = 16 if route_width >= 0 and block_size <= 16 else 32
     bn = 32
-    tiles = (bounds.shape[1] * triton.cdiv(block_size, bm) if route_width >= 0 else triton.cdiv(rows, bm))
-    grid = (tiles, batch * heads)
-    meta = dict(N=bounds.shape[1], L=block_size, S=k.size(2) - rows, H=heads, HK=k.size(1), D=dim,
+    tiles = (bounds.shape[1] * triton.cdiv(block_size * group, bm)
+             if route_width >= 0 else triton.cdiv(rows * group, bm))
+    grid = (tiles, batch * launch_heads)
+    meta = dict(N=bounds.shape[1], L=block_size, S=k.size(2) - rows, H=heads, HK=kv_heads, D=dim,
                 CAUSAL=causal, BM=bm, BN=bn, BD=max(16, triton.next_power_of_2(dim)), RK=route_width,
                 num_warps=4, num_stages=1)
     return grid, meta
@@ -193,13 +210,13 @@ def _launch_shape(q, k, bounds, block_size, causal, route_width):
 class _TriAttention(torch.autograd.Function):
     @staticmethod
     def forward(ctx, q, k, v, indices, routes, bounds, block_size, causal, scale, route_width,
-                prefix_bounds, context_docs, anchor_docs):
+                prefix_bounds, context_docs, anchor_docs, grouped_forward):
         out = torch.empty(q.shape, device=q.device, dtype=q.dtype)
         lse = torch.empty(q.shape[:-1], device=q.device, dtype=torch.float32)
-        grid, meta = _launch_shape(q, k, bounds, block_size, causal, route_width)
+        grid, meta = _launch_shape(q, k, bounds, block_size, causal, route_width, grouped_forward=grouped_forward)
         with torch.cuda.device(q.device):
             _forward[grid](q, k, v, indices, routes, bounds, out, lse, scale,
-                           *q.stride(), *k.stride(), *v.stride(), **meta)
+                           *q.stride(), *k.stride(), *v.stride(), GROUPED_Q=grouped_forward, **meta)
         ctx.save_for_backward(q, k, v, indices, routes, bounds, out, lse, prefix_bounds, context_docs, anchor_docs)
         ctx.block_size, ctx.causal, ctx.scale, ctx.route_width = block_size, causal, scale, route_width
         return out
@@ -212,7 +229,7 @@ class _TriAttention(torch.autograd.Function):
 
             grads = owner_backward(q, k, v, out, lse, dy, prefix, docs, anchor_docs,
                                    ctx.block_size, ctx.causal, ctx.scale)
-            return grads + (None,) * 10
+            return grads + (None,) * 11
         dq = torch.empty(q.shape, device=q.device, dtype=q.dtype)
         dk = torch.zeros(k.shape, device=q.device, dtype=torch.float32)
         dv = torch.zeros(v.shape, device=q.device, dtype=torch.float32)
@@ -220,13 +237,13 @@ class _TriAttention(torch.autograd.Function):
         with torch.cuda.device(q.device):
             _backward[grid](q, k, v, indices, routes, bounds, out, lse, dy, dq, dk, dv, ctx.scale,
                             *q.stride(), *k.stride(), *v.stride(), *dy.stride(), **meta)
-        return (dq, dk.to(k.dtype), dv.to(v.dtype)) + (None,) * 10
+        return (dq, dk.to(k.dtype), dv.to(v.dtype)) + (None,) * 11
 
 
-def cuda_tri_attention(q, k, v, spec, scale):
+def cuda_tri_attention(q, k, v, spec, scale, *, grouped_forward=False):
     routes = spec.routed_visual_indices
     # A valid tensor pointer is available even for an empty route table.
     table = spec.context_indices if routes is None or routes.numel() == 0 else routes
     return _TriAttention.apply(q, k, v, spec.context_indices, table, spec.segment_bounds, spec.block_size,
                                spec.causal, scale, -1 if routes is None else routes.size(-1), spec.prefix_bounds,
-                               spec.context_docs, spec.anchor_docs)
+                               spec.context_docs, spec.anchor_docs, grouped_forward and q.size(1) != k.size(1))

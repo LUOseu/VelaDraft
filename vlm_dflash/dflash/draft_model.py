@@ -55,8 +55,9 @@ from transformers.models.qwen3.modeling_qwen3 import (
 from ..rope_layout import mrope_section_error, partial_rotary_dim
 from .. import runtime
 from .chunked_attention import AttentionRuntimeStats, npu_fusion_chunked_attention, sdpa_chunked_attention
-from .mask import DFlashMaskSpec
+from .mask import DFlashMaskSpec, VisualShardSpec
 from .tri_attention import TriAttentionSpec, tri_attention, tri_attention_backend
+from .visual_sharded_attention import visual_sharded_attention
 
 
 # --- vlm-dflash local modification -------------------------------------
@@ -216,8 +217,8 @@ def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
     sin = sin.unsqueeze(unsqueeze_dim)
     rotary_dim = cos.shape[-1]
     q_rot, k_rot = q[..., :rotary_dim], k[..., :rotary_dim]
-    q_len = q.size(-2)
-    q_embed = (q_rot * cos[..., -q_len:, :]) + (rotate_half(q_rot) * sin[..., -q_len:, :])
+    q_start = cos.size(-2) - q.size(-2)
+    q_embed = (q_rot * cos[..., q_start:, :]) + (rotate_half(q_rot) * sin[..., q_start:, :])
     k_embed = (k_rot * cos) + (rotate_half(k_rot) * sin)
     if rotary_dim < q.shape[-1]:
         q_embed = torch.cat((q_embed, q[..., rotary_dim:]), dim=-1)
@@ -290,9 +291,9 @@ def _merge_multiaxis_rotary_embeddings(
     axes, batch_size, sequence_length = position_ids.shape
     flat_position_ids = position_ids.reshape(axes * batch_size, sequence_length)
     axis_cos, axis_sin = rotary_emb(hidden_states, flat_position_ids)
-    axis_cos = axis_cos.reshape(axes, batch_size, sequence_length, -1)
-    axis_sin = axis_sin.reshape(axes, batch_size, sequence_length, -1)
     head_dim = axis_cos.shape[-1]
+    axis_cos = axis_cos.reshape(axes, batch_size, sequence_length, head_dim)
+    axis_sin = axis_sin.reshape(axes, batch_size, sequence_length, head_dim)
     half = head_dim // 2
     error = mrope_section_error(sections, head_dim, interleaved)
     if error is not None:
@@ -341,6 +342,7 @@ class Qwen3DFlashAttention(nn.Module):
         self.num_key_value_groups = config.num_attention_heads // config.num_key_value_heads
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attention_dropout
+        self.vela_grouped_forward = bool((getattr(config, "dflash_config", None) or {}).get("vela_grouped_forward", False))
         self.is_causal = False
         self.q_proj = nn.Linear(
             config.hidden_size, config.num_attention_heads * self.head_dim, bias=config.attention_bias
@@ -396,10 +398,20 @@ class Qwen3DFlashAttention(nn.Module):
             hidden] and optional attention weights.
         """
         bsz, q_len = hidden_states.shape[:-1]
-        if borrowed_visual_kv is not None and (self.training or past_key_values is not None or attention_mask is not None):
-            raise ValueError("the one-round borrowed visual KV path requires eval, an uncached draft and an unmasked block")
-        ctx_len = target_hidden.shape[1]
-        q = self.q_proj(hidden_states).view(bsz, q_len, -1, self.head_dim)
+        dropout = self.attention_dropout if self.training else 0.0
+        if borrowed_visual_kv is not None:
+            if attention_mask is not None:
+                raise ValueError("borrowed visual KV requires an unmasked block")
+            if self.training and (
+                not borrowed_visual_kv.materialize_reference or past_key_values is not None
+                or kwargs.get("use_cache") or dropout
+            ):
+                raise ValueError("borrowed visual KV training requires gathered SDPA, no cache and zero attention dropout")
+        if isinstance(attention_mask, VisualShardSpec) and (
+            bsz != 1 or past_key_values is not None or kwargs.get("use_cache") or dropout
+        ):
+            raise ValueError("visual_sharded attention requires one request, no KV cache, and zero attention dropout")
+        q = self.q_proj(hidden_states).view(bsz, q_len, self.config.num_attention_heads, self.head_dim)
         q = self.q_norm(q).transpose(1, 2)
         k, v = self._context_noise_kv(hidden_states, target_hidden)
         k = self.k_norm(k).transpose(1, 2)
@@ -425,7 +437,6 @@ class Qwen3DFlashAttention(nn.Module):
         if past_key_values is not None:
             cache_kwargs = {"sin": sin, "cos": cos, "cache_position": cache_position}
             k, v = past_key_values.update(k, v, self.layer_idx, cache_kwargs)
-        dropout = 0.0 if not self.training else self.attention_dropout
         if borrowed_visual_kv is not None:
             attn_output = borrowed_visual_kv.attend(self.layer_idx, q, k, v, self.scaling).transpose(1, 2).contiguous()
             attn_weights = None
@@ -433,10 +444,27 @@ class Qwen3DFlashAttention(nn.Module):
                             "effective_backend": ("gathered_sdpa" if borrowed_visual_kv.materialize_reference else
                                                   "shared_visual_triton" if q.is_cuda else "shared_visual_cpu"),
                             "chunks": 0, "activation_checkpointing": False, "fallback_reason": None}
+        elif isinstance(attention_mask, VisualShardSpec):
+            visual_rows = attention_mask.visual_positions.numel()
+            attn_output = visual_sharded_attention(
+                q[0], attention_mask.cutoffs, k[0, :, :visual_rows], v[0, :, :visual_rows],
+                attention_mask.visual_positions, k[0, :, visual_rows:], v[0, :, visual_rows:],
+                attention_mask.local_visibility, chunk_rows=attention_mask.chunk_rows,
+            )
+            attn_output = attn_output.transpose(0, 1).unsqueeze(0).contiguous()
+            attn_weights = None
+            backend_info = {
+                "requested_backend": "visual_sharded",
+                "effective_backend": "visual_sharded",
+                "chunks": max(1, (visual_rows + attention_mask.chunk_rows - 1) // attention_mask.chunk_rows),
+                "activation_checkpointing": torch.is_grad_enabled(),
+                "fallback_reason": None,
+            }
         elif isinstance(attention_mask, TriAttentionSpec):
             if past_key_values is not None or dropout:
                 raise ValueError("vela_attn training requires zero attention dropout and no KV cache")
-            attn_output = tri_attention(q, k, v, attention_mask, scale=self.scaling)
+            attn_output = tri_attention(q, k, v, attention_mask, scale=self.scaling,
+                                        grouped_forward=self.vela_grouped_forward)
             attn_output = attn_output.transpose(1, 2).contiguous()
             attn_weights = None
             backend_info = {
@@ -508,7 +536,7 @@ class Qwen3DFlashAttention(nn.Module):
             }
         self.last_attention_backend_info = backend_info
         self.attention_runtime_stats.record(backend_info)
-        attn_output = attn_output.reshape(bsz, q_len, -1)
+        attn_output = attn_output.reshape(bsz, q_len, self.config.num_attention_heads * self.head_dim)
         return self.o_proj(attn_output), attn_weights
 
     def _context_noise_kv(
@@ -528,8 +556,9 @@ class Qwen3DFlashAttention(nn.Module):
         k_noise = self.k_proj(hidden_states)
         v_ctx = self.v_proj(target_hidden)
         v_noise = self.v_proj(hidden_states)
-        k = torch.cat([k_ctx, k_noise], dim=1).view(bsz, ctx_len + q_len, -1, self.head_dim)
-        v = torch.cat([v_ctx, v_noise], dim=1).view(bsz, ctx_len + q_len, -1, self.head_dim)
+        shape = (bsz, ctx_len + q_len, self.config.num_key_value_heads, self.head_dim)
+        k = torch.cat([k_ctx, k_noise], dim=1).view(shape)
+        v = torch.cat([v_ctx, v_noise], dim=1).view(shape)
         return k, v
 
 
@@ -1421,6 +1450,8 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
         capture_decision_trace: bool = False,
         verification_policy: Callable[[tuple[float, ...], int], int] | None = None,
         capture_verification_margins: bool = False,
+        borrowed_visual_layers: tuple[int, ...] | None = None,
+        borrowed_visual_positions: torch.Tensor | None = None,
     ) -> torch.LongTensor | tuple[torch.LongTensor, _DFlashGenerationStats]:
         """Run block-parallel speculative decoding against a Transformers target.
 
@@ -1455,6 +1486,11 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
                 returns a width in [0, eligible], keeping that proposal prefix.
             capture_verification_margins: Add the offered top-two margins to
                 each acceptance event for verifier calibration.
+            borrowed_visual_layers: Optional source layer per draft layer for
+                Qwen3-VL target image KV in inference mode. The draft cache
+                keeps only text.
+            borrowed_visual_positions: Optional fixed logical image positions in
+                the prompt. Borrowing defaults to all image positions.
 
         Returns:
             Tensor of shape [1, prompt_tokens + generated_tokens]. When
@@ -1463,6 +1499,24 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
             statistics.
         """
         self.eval()
+        borrow_visual = borrowed_visual_layers is not None
+        if borrowed_visual_positions is not None and not borrow_visual:
+            raise ValueError("borrowed_visual_positions requires borrowed_visual_layers")
+        if borrow_visual:
+            from ..serving.shared_visual_proposer import _BorrowedVisualRound, _native_pages, _visual_slots
+            from transformers.models.qwen3_vl.modeling_qwen3_vl import Qwen3VLForConditionalGeneration
+
+            if (type(self) is not Qwen3DFlashDraftModel or not isinstance(target, Qwen3VLForConditionalGeneration)
+                    or target.training or self.visual_conditioning_enabled or self.sample_from_anchor
+                    or self.inference_in_block_causal or self.projector_type is not None
+                    or draft_image_context_mode != "keep"):
+                raise ValueError("borrowed visual KV requires plain Qwen3-VL DFlash with a bidirectional block")
+            if torch.is_grad_enabled():
+                raise ValueError("borrowed visual KV generation requires torch.inference_mode() or torch.no_grad()")
+            image_rows = input_ids[0].eq(int(target.config.image_token_id))
+            prompt_text_rows = (~image_rows).nonzero(as_tuple=True)[0]
+            visual_row_count = input_ids.size(1) - prompt_text_rows.numel()
+            visual_slots = _visual_slots(image_rows, input_ids.size(1), borrowed_visual_positions)
         measure_margins = verification_policy is not None or capture_verification_margins
         if measure_margins and (
             type(self) is not Qwen3DFlashDraftModel or self.sample_from_anchor
@@ -1623,7 +1677,13 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
         end_timing("target_prefill", phase_start)
         output_ids[:, :num_input_tokens] = input_ids
         output_ids[:, num_input_tokens : num_input_tokens + 1] = sample(output.logits, temperature)
-        target_hidden = extract_context_feature(output.hidden_states, self.target_layer_ids)
+        prompt_features = output.hidden_states
+        if borrow_visual:
+            target_hidden = torch.cat(
+                [prompt_features[i + 1].index_select(1, prompt_text_rows) for i in self.target_layer_ids], dim=-1
+            )
+        else:
+            target_hidden = extract_context_feature(prompt_features, self.target_layer_ids)
         draft_multimodal_position_ids = None
         if self.spatial_rope_enabled:
             if not target_is_vlm:
@@ -1881,6 +1941,7 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
                 min_decision_margin = _min_decision_margin(output.logits, used)
             return posterior, acceptance_length, verified_target_hidden, min_decision_margin
 
+        draft_round_kwargs = {}
         while start < max_length:
             prep_start = start_timing()
             block_output_ids = output_ids[:, start : start + round_width].clone()
@@ -1891,21 +1952,46 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
             noise_embedding = target_embeddings(block_output_ids[:, :block_size])
             end_timing("round_prep", prep_start)
             phase_start = start_timing()
+            if borrow_visual:
+                pages = _native_pages(
+                    self, target, past_key_values_target, borrowed_visual_layers, seq=start, device=input_ids.device
+                )
+                draft_round_kwargs["borrowed_visual_kv"] = _BorrowedVisualRound(pages, visual_slots, False)
+                if start == num_input_tokens:
+                    columns = torch.cat((prompt_text_rows, block_position_ids[0]))
+                    draft_position_ids = position_ids.index_select(-1, columns)
+                    draft_mrope = (
+                        draft_multimodal_position_ids.index_select(-1, columns)
+                        if draft_multimodal_position_ids is not None else None
+                    )
+                else:
+                    columns = slice(start - target_hidden.size(1), start + block_size)
+                    draft_position_ids = position_ids[:, columns]
+                    draft_mrope = (
+                        draft_multimodal_position_ids[..., columns] if draft_multimodal_position_ids is not None else None
+                    )
+                draft_cache_length = start - visual_row_count
+            else:
+                # In the ordinary path the draft cache uses the original prompt
+                # geometry and its length is also the absolute prefix offset.
+                columns = slice(past_key_values_draft.get_seq_length(), start + block_size)
+                draft_position_ids = position_ids[:, columns]
+                draft_mrope = (
+                    draft_multimodal_position_ids[..., columns] if draft_multimodal_position_ids is not None else None
+                )
+                draft_cache_length = start
             draft_hidden = self(
                 target_hidden=target_hidden,
                 noise_embedding=noise_embedding,
-                position_ids=position_ids[:, past_key_values_draft.get_seq_length() : start + block_size],
-                multimodal_position_ids=(
-                    draft_multimodal_position_ids[:, :, past_key_values_draft.get_seq_length() : start + block_size]
-                    if draft_multimodal_position_ids is not None
-                    else None
-                ),
+                position_ids=draft_position_ids,
+                multimodal_position_ids=draft_mrope,
                 past_key_values=past_key_values_draft,
                 use_cache=True,
                 visual_context=visual_context,
-                attention_mask=self._inference_block_mask(
+                attention_mask=None if borrow_visual else self._inference_block_mask(
                     past_key_values_draft, target_hidden, noise_embedding, block_output_ids
                 ),
+                **draft_round_kwargs,
             )
             margins = None
             if measure_margins:
@@ -1932,7 +2018,7 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
                     block_output_ids[:, :block_size],
                 )
             end_timing("draft", phase_start)
-            past_key_values_draft.crop(start)
+            past_key_values_draft.crop(draft_cache_length)
 
             if sequential_target_verification:
                 posterior, acceptance_length, verified_target_hidden = _sequential_round(start, block_output_ids)

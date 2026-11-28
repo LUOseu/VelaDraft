@@ -1,4 +1,4 @@
-"""Sparse causal attention measurements from a single Qwen3-VL verifier forward."""
+"""Sparse causal attention measurements from a single Qwen multimodal forward."""
 
 from __future__ import annotations
 
@@ -12,11 +12,16 @@ from ..utils import sha256_json
 
 
 PROBE_TENSORS = ("probe_positions", "visual_mass", "target_entropy", "visual_topk_indices", "visual_topk_scores")
+_PROBE_FORMATS = {
+    "qwen3_vl": "vlm-dflash-qwen3vl-visual-probe-v1",
+    "qwen3_5": "vlm-dflash-qwen35-visual-probe-v1",
+    "qwen3_5_moe": "vlm-dflash-qwen35-visual-probe-v1",
+}
 
 
 @dataclass(frozen=True)
 class VisualProbeConfig:
-    """Zero-based full-attention layers; compute scratch is bounded by the query chunk."""
+    """Zero-based full-attention layers with separate attention and entropy chunks."""
 
     layer_ids: tuple[int, ...]
     top_k: int = 32
@@ -25,21 +30,27 @@ class VisualProbeConfig:
     processor_fingerprint: str | None = None
     target_dtype: str | None = None
     attn_implementation: str | None = None
+    entropy_chunk_size: int | None = None
+    model_type: str = "qwen3_vl"
 
     def __post_init__(self):
+        if self.model_type not in _PROBE_FORMATS:
+            raise ValueError("The single-pass visual probe requires Qwen3-VL or Qwen3.5 full text attention.")
         if not self.layer_ids or any(
             isinstance(i, bool) or not isinstance(i, Integral) or i < 0 for i in self.layer_ids
         ) or len(set(self.layer_ids)) != len(self.layer_ids):
             raise ValueError("visual_probe.layer_ids must contain unique nonnegative decoder layer indices.")
         object.__setattr__(self, "layer_ids", tuple(sorted(self.layer_ids)))
-        for name in ("top_k", "query_chunk_size"):
+        for name in ("top_k", "query_chunk_size", "entropy_chunk_size"):
             value = getattr(self, name)
+            if name == "entropy_chunk_size" and value is None:
+                continue
             if isinstance(value, bool) or not isinstance(value, Integral) or value < 1:
                 raise ValueError(f"visual_probe.{name} must be a positive integer.")
 
     def manifest(self) -> dict:
         description = {
-            "format": "vlm-dflash-qwen3vl-visual-probe-v1",
+            "format": _PROBE_FORMATS[self.model_type],
             "layer_ids": list(self.layer_ids),
             "top_k": self.top_k,
             "query_chunk_size": self.query_chunk_size,
@@ -53,6 +64,11 @@ class VisualProbeConfig:
             "visual_topk_scores": "absolute attention probabilities; 0 padding",
             "target_entropy": "full-vocabulary target Shannon entropy at p in nats",
         }
+        # Identical projection batch sizes share the legacy fingerprint.
+        if self.entropy_chunk_size is not None and self.entropy_chunk_size != self.query_chunk_size:
+            description["entropy_chunk_size"] = int(self.entropy_chunk_size)
+        if self.model_type != "qwen3_vl":
+            description["model_type"] = self.model_type
         return {**description, "fingerprint": sha256_json(description)}
 
 
@@ -64,20 +80,20 @@ def visual_probe_from_config(cfg: dict, contract: dict) -> VisualProbeConfig | N
         raise ValueError("capture.visual_probe requires a mapping with explicit layer_ids.")
     if raw.get("enabled") is False:
         return None
-    unknown = set(raw) - {"enabled", "layer_ids", "top_k", "query_chunk_size"}
+    unknown = set(raw) - {"enabled", "layer_ids", "top_k", "query_chunk_size", "entropy_chunk_size"}
     if unknown:
         raise ValueError(f"Unknown capture.visual_probe fields: {sorted(unknown)}.")
     if not isinstance(raw.get("layer_ids"), (tuple, list)):
         raise ValueError("capture.visual_probe.layer_ids must be an explicit list of decoder layers.")
     identity = contract["target"]
-    if identity["model_type"] != "qwen3_vl":
-        raise ValueError("The single-pass visual probe requires a Qwen3-VL text decoder.")
     target = cfg.get("target") or {}
     settings = VisualProbeConfig(
         layer_ids=tuple(raw["layer_ids"]), top_k=raw.get("top_k", 32),
         query_chunk_size=raw.get("query_chunk_size", 8), model_fingerprint=identity["model_fingerprint"],
         processor_fingerprint=identity["processor_fingerprint"], target_dtype=target.get("dtype", "bfloat16"),
         attn_implementation=target.get("attn_implementation", "sdpa"),
+        entropy_chunk_size=raw.get("entropy_chunk_size"),
+        model_type=identity["model_type"],
     )
     if max(settings.layer_ids) >= contract["text"]["num_target_layers"]:
         raise ValueError("visual_probe.layer_ids exceed the target decoder depth.")
@@ -145,7 +161,7 @@ def summarize_visual_attention(layers, positions, image_positions, key_mask, *, 
 
 @torch.inference_mode()
 def _target_entropy(head, hidden, positions, chunk_size):
-    """Apply the verifier's own output head to at most chunk_size rows at a time."""
+    """Project at most chunk_size rows over the full vocabulary and compute FP32 entropy."""
     entropy = torch.empty(len(positions), dtype=torch.float32, device=head.weight.device)
     for start in range(0, len(positions), chunk_size):
         rows = positions[start:start + chunk_size].to(hidden.device)
@@ -184,8 +200,10 @@ class SinglePassVisualProbe:
         from ..adapters import adapter_for_model
 
         adapter = adapter_for_model(model)
-        if adapter.info.name != "qwen3_vl":
-            raise ValueError("The single-pass visual probe requires a Qwen3-VL text decoder.")
+        if model.config.model_type != self.config.model_type:
+            raise ValueError(
+                f"Visual probe was configured for {self.config.model_type}, got {model.config.model_type}."
+            )
         try:
             with adapter.observe_text_attention(model, self.config.layer_ids, self._observe_layer):
                 yield
@@ -213,6 +231,7 @@ class SinglePassVisualProbe:
             if set(self.layers) != set(self.config.layer_ids):
                 raise RuntimeError("The verifier did not execute all selected visual-probe layers.")
             manifest = self.config.manifest()
+            entropy_chunk_size = self.config.entropy_chunk_size or self.config.query_chunk_size
             records = []
             for row, positions in enumerate(self.positions):
                 layers = [self.layers[i][row] for i in self.config.layer_ids]
@@ -223,7 +242,7 @@ class SinglePassVisualProbe:
                 record.update(
                     probe_positions=positions.int(),
                     target_entropy=_target_entropy(
-                        model.lm_head, final_hidden[row], positions - self.query_offset, self.config.query_chunk_size,
+                        model.lm_head, final_hidden[row], positions - self.query_offset, entropy_chunk_size,
                     ),
                     visual_probe=manifest,
                     visual_probe_fingerprint=manifest["fingerprint"],

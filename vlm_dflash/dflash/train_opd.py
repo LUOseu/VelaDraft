@@ -17,6 +17,14 @@ from ..contract import contract_defaults_from_config, resolve_contract
 from ..data.sharegpt import load_sharegpt, row_image_paths
 from ..objectives import resolve_recipe
 from ..provenance import assert_identity, identity_from_contract
+from ..target.branch_scoring import prefill_branch_teacher, score_teacher_branches
+from ..target.branch_scoring_gdn import (
+    GDN_MODEL_TYPES,
+    GDNBranchState,
+    gdn_teacher_provenance,
+    prefill_gdn_branch_teacher,
+    score_gdn_teacher_branches,
+)
 from ..target.load import load_target, require_single_device_target
 from ..target.sample_capture import extend_mm_token_type_ids, prepare_sample_record
 from ..target.visual_probe import SinglePassVisualProbe, visual_probe_from_config
@@ -93,31 +101,70 @@ def _reference_rows(state, ids, anchors, width):
     return state.hidden_states[-1][0, positions].clone(), ids[0, positions + 1]
 
 
-def _prefill(model, model_inputs, candidates, probe_config, priority):
-    from ..target.branch_scoring import prefill_branch_teacher
-
+def _prefill(model, model_inputs, candidates, probe_config, priority, *, replay_anchors):
+    prefill = (partial(prefill_gdn_branch_teacher, anchors=replay_anchors)
+               if model.config.model_type in GDN_MODEL_TYPES else prefill_branch_teacher)
     if not priority:
-        return prefill_branch_teacher(model, model_inputs), None
+        return prefill(model, model_inputs), None
     ids = model_inputs["input_ids"][0]
     # A proposal round already knows the token at its anchor. Probe attention
     # and entropy at that same prefix for sampling priority, both under no grad.
     images = (ids == model.config.image_token_id).nonzero().flatten()
     probe = SinglePassVisualProbe(probe_config, [candidates], [images], [torch.ones_like(ids, dtype=torch.bool)])
     with probe.observe(model):
-        state = prefill_branch_teacher(model, model_inputs)
+        state = prefill(model, model_inputs)
     record = probe.records(model, state.hidden_states[-1])[0]
     proxy = record["visual_mass"] * record["target_entropy"] / math.log(model.lm_head.weight.size(0))
     return state, 1 + priority * proxy.to(ids.device)
 
 
-def _objective(model, draft, state, ids, candidates, args, generator, priorities, backend, backward):
-    from ..target.branch_scoring import score_teacher_branches
+def _borrowed_anchor_states(draft, target, state, ids, anchors, *, horizon, options):
+    from ..serving.shared_visual_proposer import _BorrowedVisualRound, _draft_round, _native_pages, _visual_slots
 
+    if not state.text_mask[anchors].all():
+        raise ValueError("Borrowed visual KV requires known text anchors.")
+    seq = ids.size(1)
+    pages = _native_pages(draft, target, state.past_key_values, options["target_layer_ids"], seq=seq, device=ids.device)
+    # The first N images in physical order also determine the first N visible
+    # rows at every shorter prefix. Future positions remain invisible.
+    slots = _visual_slots(~state.text_mask, seq, None)[:, :options["visual_budget"]]
+    rows = []
+    for anchor in anchors.tolist():
+        text = state.text_mask[:anchor].nonzero().flatten()
+        visible = slots.masked_fill(slots >= anchor, -1)
+        borrowed = _BorrowedVisualRound(pages, visible, materialize_reference=True)
+        output = _draft_round(draft, target, state, ids, anchor, text, borrowed)
+        rows.append(output[:, 1:horizon + 1])
+    return torch.cat(rows)
+
+
+def _objective(model, draft, model_inputs, candidates, args, generator, probe_config, teacher_mode, backend, backward,
+               *, borrowed_visual=None):
+    ids = model_inputs["input_ids"]
     head = model.lm_head
     count = min(args.anchors, candidates.numel())
     mode, horizon = args.objective, args.horizon
+    replay_anchors = candidates[:0]
+    if mode != "edr":
+        permutation = torch.randperm(candidates.numel(), device=ids.device, generator=generator)
+        selected = candidates[permutation[:count]].sort().values
+        if mode == "on_policy_tv":
+            replay_anchors = selected
+    state, priorities = _prefill(
+        model, model_inputs, candidates, probe_config, args.edr_visual_priority, replay_anchors=replay_anchors,
+    )
+    hybrid = isinstance(state, GDNBranchState)
+    metrics = {}
+    if hybrid:
+        metrics["teacher_replay"] = {
+            key: state.provenance[key]
+            for key in ("vision_calls", "reference_segments", "snapshot_count", "snapshot_bytes", "full_kv_bytes",
+                        "conv_state_dtype", "recurrent_state_dtype")
+        }
 
     def states(anchors):
+        if borrowed_visual is not None:
+            return _borrowed_anchor_states(draft, model, state, ids, anchors, horizon=horizon, options=borrowed_visual)
         return draft_anchor_states(
             draft, model, state, ids, anchors, horizon=horizon, backend=backend, backward_mode=backward
         )
@@ -155,6 +202,7 @@ def _objective(model, draft, state, ids, candidates, args, generator, priorities
         # weighting when shorter and longer records contribute to one update.
         loss = plan.surrogate(accept, overlap) / candidates.numel()
         return loss, {
+            **metrics,
             "anchor_count": selected.numel(),
             "available_anchors": candidates.numel(),
             "conditional_rounds": float(plan.expected_rounds),
@@ -163,10 +211,9 @@ def _objective(model, draft, state, ids, candidates, args, generator, priorities
             "student_proposal_slots": selected.numel() * horizon,
         }
 
-    permutation = torch.randperm(candidates.numel(), device=ids.device, generator=generator)
-    selected = candidates[permutation[:count]].sort().values
     student = states(selected)
     if mode == "on_policy_tv":
+        score_branches = score_gdn_teacher_branches if hybrid else score_teacher_branches
         proposal = sample_proposals(
             head,
             student,
@@ -176,7 +223,7 @@ def _objective(model, draft, state, ids, candidates, args, generator, priorities
             generator=generator,
         )
         replicas = selected.repeat_interleave(args.branches)
-        target = score_teacher_branches(model, state, replicas, proposal.flatten(0, 1), mode=args.teacher_mode)
+        target = score_branches(model, state, replicas, proposal.flatten(0, 1), mode=teacher_mode)
         # The target result may use inference-only storage. The vocabulary
         # checkpoint receives ordinary, detached inputs even in that case.
         target = target.clone().reshape(count, args.branches, horizon, -1)
@@ -188,6 +235,7 @@ def _objective(model, draft, state, ids, candidates, args, generator, priorities
         head, student, target, temperature=args.temperature, chunk_rows=args.chunk_rows
     )
     return loss, {
+        **metrics,
         "anchor_count": count,
         "available_anchors": candidates.numel(),
         "surrogate_accepted_draft_tokens": float(accepted),
@@ -227,6 +275,20 @@ def _validate_args(args):
         raise ValueError("--edr-visual-priority is a finite nonnegative EDR-only option.")
 
 
+def _borrowed_visual_options(args):
+    layers = getattr(args, "borrowed_visual_layers", None)
+    budget = getattr(args, "borrowed_visual_budget", None)
+    if layers is None and budget is None:
+        return None
+    if not layers or budget is None:
+        raise ValueError("Set --borrowed-visual-layers and --borrowed-visual-budget together.")
+    if budget < 1 or min(layers) < 0:
+        raise ValueError("Borrowed visual KV requires a positive budget and zero-based target layer indices.")
+    if args.objective not in ("on_policy_tv", "off_policy_tv"):
+        raise ValueError("Borrowed visual KV training requires on_policy_tv or off_policy_tv.")
+    return {"target_layer_ids": list(layers), "visual_budget": budget, "selection": "first_prefix_image_rows"}
+
+
 @contextmanager
 def exclusive_run_directory(path):
     """Prevent another process from overwriting an active run's journal or checkpoint."""
@@ -257,6 +319,22 @@ def validate_opd_config(cfg):
     if drafter.get("visual_loss_lambda") or regroup.get("mode") not in (None, "", "null", "none", "off"):
         raise ValueError("The branch objective manages its own anchor weights and physical layout.")
     return backend
+
+
+def _resolve_teacher_mode(model_type, args, attention):
+    if model_type in GDN_MODEL_TYPES:
+        if args.objective != "on_policy_tv":
+            return None
+        # The historical CLI default is tree. Qwen3.5 batches independent
+        # recurrent states using indexed replay, with serial as an oracle.
+        return "indexed" if args.teacher_mode == "tree" else args.teacher_mode
+    if model_type != "qwen3_vl":
+        raise ValueError("train-opd requires a Qwen3-VL, Qwen3.5 or Qwen3.5-MoE target.")
+    if args.teacher_mode == "indexed":
+        raise ValueError("--teacher-mode indexed requires Qwen3.5 or Qwen3.5-MoE.")
+    if args.objective == "on_policy_tv" and args.teacher_mode == "tree" and attention not in {"sdpa", "eager"}:
+        raise ValueError("On-policy tree scoring requires target.attn_implementation=sdpa or eager.")
+    return args.teacher_mode
 
 
 def _shared_training_device(cfg):
@@ -327,33 +405,35 @@ def _update_measurements(records):
 
 def run(args):
     _validate_args(args)
+    borrowed_visual = _borrowed_visual_options(args)
     with exclusive_run_directory(args.run_dir):
-        return _run_locked(args)
+        return _run_locked(args, borrowed_visual=borrowed_visual)
 
 
-def _run_locked(args):
+def _run_locked(args, *, borrowed_visual=None):
     cfg = apply_overrides(load_config(args.config), args.set)
     backend = validate_opd_config(cfg)
+    training_backend = "gathered_sdpa" if borrowed_visual is not None else backend
     device = _shared_training_device(cfg)
     train = cfg.get("train") or {}
     drafter = cfg["drafter"]
     accumulation = int(train.get("grad_accumulation_steps", 1))
     if accumulation < 1:
         raise ValueError("Gradient accumulation must be positive.")
-    if (
-        args.objective == "on_policy_tv"
-        and args.teacher_mode == "tree"
-        and (cfg["target"].get("attn_implementation", "sdpa") not in {"sdpa", "eager"})
-    ):
-        raise ValueError("On-policy tree scoring requires target.attn_implementation=sdpa or eager.")
     seed = int(train.get("seed", 42))
     runtime.seed_all(seed, device)
     args.horizon = int(drafter["block_size"]) - 1 if args.horizon is None else args.horizon
     if not 1 <= args.horizon < int(drafter["block_size"]):
         raise ValueError("Proposal horizon must be in [1, block_size - 1].")
     contract = resolve_contract(cfg["target"]["model"], contract_defaults_from_config(cfg))
-    if contract["target"]["model_type"] != "qwen3_vl":
-        raise ValueError("This scorer requires Qwen3-VL full GQA attention.")
+    model_type = contract["target"]["model_type"]
+    if borrowed_visual is not None:
+        if model_type != "qwen3_vl":
+            raise ValueError("Borrowed visual KV training requires a Qwen3-VL target.")
+        if max(borrowed_visual["target_layer_ids"]) >= contract["text"]["num_target_layers"]:
+            raise ValueError("Borrowed visual KV layer index is outside the target decoder.")
+    teacher_mode = _resolve_teacher_mode(model_type, args, cfg["target"].get("attn_implementation", "sdpa"))
+    frozen_identity = identity_from_contract(contract)
     rows_file = args.dataset_run / "regen" / "target_data.jsonl"
     meta_file = args.dataset_run / "data" / "meta.json"
     rows, media = load_sharegpt(rows_file, meta_path=meta_file)
@@ -371,17 +451,21 @@ def _run_locked(args):
             "branches",
             "temperature",
             "objective",
-            "teacher_mode",
             "chunk_rows",
             "edr_visual_priority",
         )
     }
+    opts["teacher_mode"] = teacher_mode
+    if borrowed_visual is not None:
+        opts["borrowed_visual_kv"] = borrowed_visual
     identity = {
         "config_sha256": sha256_json(cfg),
         "dataset_sha256": _source_digest(rows_file, meta_file, rows, media),
         "draft_checkpoint_sha256": sha256_file(args.checkpoint),
         "options": opts,
     }
+    if model_type in GDN_MODEL_TYPES or borrowed_visual is not None:
+        identity["target_identity"] = frozen_identity
     digest = sha256_json(identity)
     directory = args.run_dir / "train"
     state_file = directory / "opd_last.pt"
@@ -398,12 +482,17 @@ def _run_locked(args):
         saved = None
 
     draft, original = load_checkpoint(args.checkpoint)
-    frozen_identity = identity_from_contract(contract)
     assert_identity(frozen_identity, original["identity"], "on-policy checkpoint")
     if original.get("algorithm", "dflash") != "dflash" or original.get("block_size") != int(drafter["block_size"]):
         raise ValueError("Continuation requires a DFlash checkpoint with the configured block size.")
     if getattr(draft.config, "attention_dropout", 0):
         raise ValueError("Branch checkpoint replay requires a deterministic drafter with zero attention dropout.")
+    if borrowed_visual is not None:
+        if len(borrowed_visual["target_layer_ids"]) != len(draft.layers):
+            raise ValueError("Specify one borrowed visual KV target layer per draft layer.")
+        if (draft.sample_from_anchor or draft.inference_in_block_causal or draft.visual_conditioning_enabled
+                or draft.projector_type is not None):
+            raise ValueError("Borrowed visual KV training requires plain fixed-anchor DFlash with a bidirectional block.")
     draft.config._attn_implementation = model_attention_implementation(backend)
     dtype = {"bfloat16": torch.bfloat16, "float16": torch.float16, "float32": torch.float32}.get(
         train.get("draft_dtype", "bfloat16")
@@ -412,6 +501,15 @@ def _run_locked(args):
         raise ValueError("train.draft_dtype must be bfloat16, float16 or float32.")
     model, processor = load_target(cfg, contract, device=str(device))
     model.eval().requires_grad_(False)
+    teacher = None
+    if model_type in GDN_MODEL_TYPES:
+        teacher = {
+            **gdn_teacher_provenance(model, replay_branches=teacher_mode is not None), "mode": teacher_mode,
+        }
+        if probe_config is not None:
+            teacher["visual_probe"] = probe_config.manifest()
+        if saved is not None and saved.get("teacher") != teacher:
+            raise ValueError("OPD resume requires the same native GDN decoder and kernels.")
     if model.get_input_embeddings().weight.dtype != dtype:
         raise ValueError("Use matching train.draft_dtype and target.dtype for the shared target head.")
     draft = draft.to(device=device, dtype=dtype).train()
@@ -437,9 +535,11 @@ def _run_locked(args):
         write_json(args.run_dir / "config.json", cfg)
         _atomic_save(original, directory / "ckpt_init.pt")
     export_metadata = _continuation_metadata(
-        original, identity, training_backend=backend, draft_device=next(draft.parameters()).device,
+        original, identity, training_backend=training_backend, draft_device=next(draft.parameters()).device,
         target_device=model.lm_head.weight.device, references_per_update=accumulation,
     )
+    if teacher is not None:
+        export_metadata["on_policy_training"]["teacher"] = teacher
     del original
 
     def save_progress():
@@ -453,6 +553,7 @@ def _run_locked(args):
                 "master": _clone_tree(masters),
                 "optimizer": _clone_tree(optimizer.state_dict()),
                 "scheduler": _clone_tree(scheduler.state_dict()),
+                **({"teacher": teacher} if teacher is not None else {}),
             },
             state_file,
         )
@@ -478,11 +579,10 @@ def _run_locked(args):
             )
             candidates = candidates.to(device)
             inputs = build_target_inputs(model, prepared, device)
-            state, priorities = _prefill(model, inputs, candidates, probe_config, args.edr_visual_priority)
             loss, counts = _objective(
-                model, draft, state, inputs["input_ids"], candidates, args, rng, priorities, backend, backward
+                model, draft, inputs, candidates, args, rng, probe_config, teacher_mode, backend, backward,
+                borrowed_visual=borrowed_visual,
             )
-            del state
             (loss / accumulation).backward()
             batch_log.append(
                 {
@@ -532,11 +632,12 @@ def _run_locked(args):
         directory / "train_summary.json",
         {
             "run": identity,
+            **({"teacher": teacher} if teacher is not None else {}),
             "stopped_at": step,
             **_update_measurements(records),
             "objective": args.objective,
             "references_per_update": accumulation,
-            "backend": backend,
+            "backend": training_backend,
             "target_device": export_metadata["target_device"],
             "draft_device": export_metadata["draft_device"],
             "end": records[-1] if records else None,

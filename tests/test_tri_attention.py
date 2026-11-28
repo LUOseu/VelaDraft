@@ -38,7 +38,8 @@ def visual_rows(layout, device, context_len):
     return torch.stack(((pos % 3 == 1) | (pos >= context_len - 2), (pos == 1) | (pos % 4 == 3)))
 
 
-def run_parity(device, dtype, layout, causal, packed, context_len=11, block_size=3, dim=7, backward_mode="atomic"):
+def run_parity(device, dtype, layout, causal, packed, context_len=11, block_size=3, dim=7, backward_mode="atomic",
+               grouped_forward=False):
     from vlm_dflash.dflash.tri_attention import build_tri_attention_spec, tri_attention
 
     anchors, keep, docs, anchor_docs = metadata(device, context_len)
@@ -56,7 +57,7 @@ def run_parity(device, dtype, layout, causal, packed, context_len=11, block_size
     q = inputs(6, anchors.size(1) * block_size)
     k, v = (inputs(2, context_len + q.size(2)) for _ in range(2))
     scale = 0.37
-    out = tri_attention(q, k, v, spec, scale=scale)
+    out = tri_attention(q, k, v, spec, scale=scale, grouped_forward=grouped_forward)
     weight = inputs(q.size(1), q.size(2)).detach()
     grads = torch.autograd.grad(out, (q, k, v), weight)
     acc = torch.float64 if dtype == torch.float64 else torch.float32
@@ -80,6 +81,10 @@ def test_segmented_output_and_all_gqa_gradients(layout, causal, packed):
 
 def test_noise_only_zero_context():
     run_parity(torch.device("cpu"), torch.float64, "empty", True, True, context_len=0)
+
+
+def test_grouped_forward_option_preserves_cpu_output_and_gradients():
+    run_parity(torch.device("cpu"), torch.float64, "multiple", True, True, grouped_forward=True)
 
 
 @pytest.mark.parametrize("packed", [True, False])
@@ -122,11 +127,13 @@ def test_future_image_and_other_blocks_do_not_affect_early_anchor():
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA and Triton")
+@pytest.mark.parametrize("grouped_forward", [False, True])
 @pytest.mark.parametrize("dtype,causal,packed", [(torch.float32, False, True), (torch.float16, True, True),
                                                   (torch.bfloat16, False, False)])
-def test_cuda_forward_backward_odd_tiles_and_gqa(dtype, causal, packed):
+def test_cuda_forward_backward_odd_tiles_and_gqa(dtype, causal, packed, grouped_forward):
     pytest.importorskip("triton")
-    run_parity(torch.device("cuda"), dtype, "multiple", causal, packed, context_len=89, block_size=11, dim=48)
+    run_parity(torch.device("cuda"), dtype, "multiple", causal, packed, context_len=89, block_size=11, dim=48,
+               grouped_forward=grouped_forward)
 
 
 def test_benchmark_cpu_paired_arms_record_actual_counts_and_unmeasured_gpu(tmp_path):
@@ -157,12 +164,15 @@ def test_benchmark_cpu_paired_arms_record_actual_counts_and_unmeasured_gpu(tmp_p
 
 
 @pytest.mark.parametrize("width", [0, 5])
+@pytest.mark.parametrize("grouped_forward", [False, True])
 @pytest.mark.parametrize("device_name", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
     not torch.cuda.is_available(), reason="requires CUDA and Triton"))])
-def test_routed_visual_matches_sparse_dense_oracle_and_all_gradients(width, device_name):
+def test_routed_visual_matches_sparse_dense_oracle_and_all_gradients(width, device_name, grouped_forward):
     from vlm_dflash.dflash.tri_attention import build_tri_attention_spec, tri_attention
 
     device = torch.device(device_name)
+    if device.type == "cuda":
+        pytest.importorskip("triton")
     dtype = torch.float64 if device.type == "cpu" else torch.float32
     anchors = torch.tensor([[6, 10, 2]], device=device)
     keep = torch.tensor([[True, True, False]], device=device)
@@ -177,14 +187,16 @@ def test_routed_visual_matches_sparse_dense_oracle_and_all_gradients(width, devi
     gen = torch.Generator(device=device).manual_seed(47)
     def t(n, h):
         return torch.randn(1, n, h, 32, generator=gen, device=device, dtype=dtype).transpose(1, 2).requires_grad_()
-    q, k, v = t(rows, 4), t(10 + rows, 2), t(10 + rows, 2)
+    group = 3
+    q, k, v = t(rows, 2 * group), t(10 + rows, 2), t(10 + rows, 2)
     mask = create_dflash_sdpa_mask(anchors, keep, 10, size, device, dtype, True, docs, anchor_docs)
     for a in range(anchors.size(1)):
         excluded = image[0] & ~(route[0, a, :, None] == torch.arange(10, device=device)).any(0)
         mask[0, 0, a * size:(a + 1) * size, :10].masked_fill_(excluded, -torch.inf)
-    ref = ((q @ k.repeat_interleave(2, 1).transpose(-1, -2)) / 32 ** 0.5 + mask).softmax(-1) @ v.repeat_interleave(2, 1)
-    dy = t(rows, 4).detach()
-    actual = tri_attention(q, k, v, spec)
+    logits = q @ k.repeat_interleave(group, 1).transpose(-1, -2)
+    ref = (logits / 32 ** 0.5 + mask).softmax(-1) @ v.repeat_interleave(group, 1)
+    dy = t(rows, q.size(1)).detach()
+    actual = tri_attention(q, k, v, spec, grouped_forward=grouped_forward)
     grads = torch.autograd.grad(actual, (q, k, v), dy)
     expected = torch.autograd.grad(ref, (q, k, v), dy)
     for a, b in zip((actual, *grads), (ref, *expected), strict=True):
@@ -257,15 +269,16 @@ def test_owner_prefix_metadata_and_routed_guard():
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA and Triton")
+@pytest.mark.parametrize("grouped_forward", [False, True])
 @pytest.mark.parametrize("dtype,causal,packed", [(torch.float32, True, True), (torch.float16, False, False),
                                                   (torch.bfloat16, False, True)])
-def test_cuda_kv_owner_all_gradients(dtype, causal, packed):
+def test_cuda_kv_owner_all_gradients(dtype, causal, packed, grouped_forward):
     pytest.importorskip("triton")
     run_parity(torch.device("cuda"), dtype, "multiple", causal, packed, context_len=89, block_size=11, dim=48,
-               backward_mode="kv_owner")
+               backward_mode="kv_owner", grouped_forward=grouped_forward)
 
 
-@pytest.mark.parametrize("arms", [("tri",), ("tri", "tri_owner")])
+@pytest.mark.parametrize("arms", [("tri",), ("tri", "tri_owner"), ("tri", "tri_grouped")])
 def test_m1_timing_without_independent_reference(tmp_path, arms):
     import hashlib
     import json
@@ -290,6 +303,9 @@ def test_m1_timing_without_independent_reference(tmp_path, arms):
         assert pair["reference"] == "tri" and pair["status"] == "shared_implementation"
         assert not pair["independent_comparison"] and not pair["independent_parity_verified"]
         assert pair["independent_components"] == {"mask": False, "forward": False, "backward": False}
+    if "tri_grouped" in arms:
+        assert report["arms"]["tri_grouped"]["status"] == "unavailable"
+        assert "CUDA" in report["arms"]["tri_grouped"]["reason"]
     for filename in ("scripts/benchmark_tri_attention.py", "vlm_dflash/dflash/mask.py", "vlm_dflash/dflash/tri_attention.py",
                      "vlm_dflash/dflash/_tri_attention_triton.py", "vlm_dflash/dflash/_tri_attention_owner.py"):
         assert report["source_sha256"][filename] == hashlib.sha256((root / filename).read_bytes()).hexdigest()
@@ -300,6 +316,12 @@ def test_m1_gpu_backward_comparison_identifies_shared_forward_without_gpu():
 
     assert parity_components("tri", "tri_owner", cuda=True) == {"mask": False, "forward": False, "backward": True}
     assert parity_components("flex", "speculators", cuda=True) == {"mask": True, "forward": False, "backward": False}
+
+
+def test_m1_gpu_grouped_comparison_identifies_shared_mask_and_backward_without_gpu():
+    from scripts.benchmark_tri_attention import parity_components
+
+    assert parity_components("tri", "tri_grouped", cuda=True) == {"mask": False, "forward": True, "backward": False}
 
 
 def test_ragged_kernel_parameters_are_runtime_on_cpu_ci():
@@ -318,8 +340,8 @@ def test_ragged_kernel_parameters_are_runtime_on_cpu_ci():
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA and Triton")
-@pytest.mark.parametrize("mode", ["atomic", "kv_owner"])
-def test_cuda_ragged_lengths_reuse_kernel_specialization(mode):
+@pytest.mark.parametrize("mode,grouped_forward", [("atomic", False), ("kv_owner", False), ("atomic", True)])
+def test_cuda_ragged_lengths_reuse_kernel_specialization(mode, grouped_forward):
     """Vary S, anchor count, batch, and outer tensor strides with a fixed attention model."""
     pytest.importorskip("triton")
     from vlm_dflash.dflash._tri_attention_triton import _backward, _forward
@@ -352,7 +374,7 @@ def test_cuda_ragged_lengths_reuse_kernel_specialization(mode):
         k = torch.randn(batch, seq + rows, kv_heads, dim, device=device, generator=gen).transpose(1, 2).requires_grad_()
         v = torch.randn(batch, kv_heads, seq + rows, dim, device=device, generator=gen).requires_grad_()
         dy = torch.randn(batch, heads, rows, dim, device=device, generator=gen)
-        out = tri_attention(q, k, v, spec)
+        out = tri_attention(q, k, v, spec, grouped_forward=grouped_forward)
         grads = torch.autograd.grad(out, (q, k, v), dy)
         rf = dense_reference(q, k, v, a, keep, image, block, causal=False, docs=docs, anchor_docs=anchor_docs,
                              scale=dim ** -0.5)

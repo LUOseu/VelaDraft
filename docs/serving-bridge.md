@@ -143,3 +143,37 @@ and the residual AL gap (-17%) is the registered blocker
 `python -m vlm_dflash.serving.shared_visual_proposer` exercises one HF Qwen3-VL DFlash proposal round using chosen target attention layers. Its reference gathers the same target K/V and uses SDPA. The experimental representation uses verifier K/V for visual tokens, while the published DFlash checkpoint normally derives visual K/V from captured hidden states. Cache aliasing and agreement with the gathered reference establish correctness for the borrowed representation.
 
 The greedy HF verifier accepts an optional width callback. Per-round margins and earlier accepted-prefix outcomes can calibrate a verifier cost policy. The allocator uses calibrated conditional success probabilities and per-width measurements of the current target. The benchmark times the complete request independently of the profile used for allocation. [Paged attention benchmark](../scripts/benchmark_shared_visual_kv.py) · [Adaptive verification benchmark](../scripts/benchmark_adaptive_verification.py)
+
+### Native cache bindings for out-of-tree proposers
+
+Bind each proposal round from the active target worker. Supply visual positions on the original token axis, the committed target prefix length, and the proposal anchor in current request order. The adapters cap each selection at the earliest of those two boundaries and the engine's device sequence length. A shared prefix page remains visible to every request whose scheduler mapping authorizes it. If two selected positions in one request resolve to the same physical slot, attention uses its first occurrence. [Native bindings](../vlm_dflash/serving/native_visual_kv.py)
+
+- **vLLM V1 0.22.1 FlashAttention.** Pass each target `Attention.kv_cache` from `runner.compilation_config.static_forward_context[layer_name]` in draft layer order. Use the active target layer's `FlashAttentionMetadata` and `runner.input_batch.block_table[target_kv_group_id]` for its cache group. The adapter checks that the metadata table aliases the worker table. FlashAttention exposes `[2, pages, page_size, heads, dim]` even when the physical storage uses HND strides. All kernel pages of allocator block zero are reserved. In the padded DFlash path, derive the committed prefix by subtracting `num_rejected_tokens_gpu` from the pre-expansion device sequence lengths, as the proposer does. Select the target group explicitly since the metadata passed to the stock drafter can describe its own group. [V1 cache binding](https://github.com/vllm-project/vllm/blob/v0.22.1/vllm/v1/worker/utils.py) · [FlashAttention layout](https://github.com/vllm-project/vllm/blob/v0.22.1/vllm/v1/attention/backends/flash_attn.py) · [V1 block tables](https://github.com/vllm-project/vllm/blob/v0.22.1/vllm/v1/worker/block_table.py) · [V1 DFlash proposer](https://github.com/vllm-project/vllm/blob/v0.22.1/vllm/v1/spec_decode/dflash.py)
+- **SGLang 0.5.23 dense MHA.** Pass `target_worker.model_runner`, the active batch carrying `req_pool_indices` and device `seq_lens`, and target layer IDs in draft layer order. In `DFlashWorkerV2`, use the decode batch before verification extends it, where `prefix_lens = batch.seq_lens`. The adapter uses the target runner's request pool and `token_to_kv_pool.get_kv_buffer(layer_id)`. Direct NHD slot buffers and HND page buffers become views over the same storage. The dummy request row and the first physical page are reserved. The runner's translator must report that no read-ID translation is needed. [SGLang DFlash worker](https://github.com/sgl-project/sglang/blob/v0.5.23/python/sglang/srt/speculative/dflash_worker_v2.py) · [Dense MHA and request pools](https://github.com/sgl-project/sglang/blob/v0.5.23/python/sglang/srt/mem_cache/memory_pool.py) · [KV index translator](https://github.com/sgl-project/sglang/blob/v0.5.23/python/sglang/srt/mem_cache/kv_index_translator.py)
+
+```python
+from vlm_dflash.serving.native_visual_kv import borrow_sglang_visual_round, borrow_vllm_v1_visual_round
+
+# At the vLLM worker handoff
+borrowed = borrow_vllm_v1_visual_round(
+    target_layer_caches, target_flash_metadata, target_block_table, visual_positions,
+    committed_lens=committed_lens, anchor_positions=anchor_positions,
+    local_visibility=local_visibility,
+)
+
+# At the SGLang worker handoff
+borrowed = borrow_sglang_visual_round(
+    target_model_runner, active_batch, target_layer_ids, visual_positions,
+    committed_lens=committed_lens, anchor_positions=anchor_positions,
+    local_visibility=local_visibility,
+)
+
+# The repository DFlash model already accepts the bound round
+hidden = draft(
+    position_ids=local_positions, multimodal_position_ids=local_mrope,
+    target_hidden=local_text_features, noise_embedding=noise_embedding,
+    borrowed_visual_kv=borrowed,
+)
+```
+
+Use a single full-attention target cache group on vLLM and direct, unquantized pools on SGLang. The proposer supplies its local text and noise and aligns its queries with the target cache's positional coordinates. For a padded local batch, bind Boolean `local_visibility` with shape `[batch, query_rows, local_kv_rows]`. Set it for real local context and the permitted positions of each noise block. Keep the scheduler's pages resident through the last read and bind again after the row order or mapping changes. Tests cover ragged DFlash forwards, pointer identity, shared prefixes, and CUDA Graph replay with updated metadata on representative layouts. Stock-engine registration, accepted-prefix handoff, and page lifetime under preemption or concurrent requests still require native-engine validation. [Binding tests](../tests/test_native_visual_kv.py)

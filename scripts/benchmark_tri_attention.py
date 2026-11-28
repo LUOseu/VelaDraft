@@ -6,6 +6,7 @@ gradients. NVTX ranges ``tri.forward`` / ``tri.backward`` (likewise for flex/den
 identify measured launches. Optionally attach Nsight Compute raw CSV for an arm
 with --ncu-csv ARM=FILE, using ncu --csv --page raw --print-units base. Collect
 ``dram__bytes_read.sum,dram__bytes_write.sum,lts__t_sectors_op_read.sum``.
+Compare the scalar and grouped CUDA GQA forward paths with --arms tri tri_grouped.
 """
 from __future__ import annotations
 
@@ -35,6 +36,8 @@ from vlm_dflash.dflash.tri_attention import build_tri_attention_spec, tri_attent
 
 COUNTERS = ("dram__bytes_read.sum", "dram__bytes_write.sum", "lts__t_sectors_op_read.sum",
             "lts__t_sectors_op_write.sum", "lts__t_sector_hit_rate.pct")
+TRI_ARMS = ("tri", "tri_owner", "tri_grouped")
+ARMS = ("dense", "flex", "speculators", *TRI_ARMS)
 LOCAL_SOURCES = ("scripts/benchmark_tri_attention.py", "vlm_dflash/dflash/mask.py", "vlm_dflash/dflash/tri_attention.py",
                  "vlm_dflash/dflash/_tri_attention_triton.py", "vlm_dflash/dflash/_tri_attention_owner.py")
 SPECULATORS_COMMIT = "a6578f87a5dd5587a2c620d61863aa54063fd47f"
@@ -170,12 +173,12 @@ def make_prepare(arm, args, data, qkv, upstream=None):
     a, keep, image = data["anchors"], data["keep"], data["image"]
     kw = dict(causal=args.causal, ctx_doc_id=data["docs"], anchor_doc_id=data["anchor_docs"])
     gqa = q.size(1) != k.size(1)
-    if arm in ("tri", "tri_owner"):
+    if arm in TRI_ARMS:
         def prepare():
             mode = "kv_owner" if arm == "tri_owner" else "atomic"
             spec = build_tri_attention_spec(a, keep, image, args.block_size, routed_visual_indices=data["routes"],
                                             backward_mode=mode, **kw)
-            return lambda: tri_attention(q, k, v, spec)
+            return lambda: tri_attention(q, k, v, spec, grouped_forward=arm == "tri_grouped")
     elif arm == "speculators":
         from torch.nn.attention.flex_attention import create_block_mask, create_mask
         cuda = q.device.type == "cuda"
@@ -284,12 +287,14 @@ def parity_components(reference, arm, *, cuda, routed=False):
     """Identify which actual mask builders and operator implementations differ."""
     upstream_engine = "flex" if cuda else "sdpa"
     tri_forward = "tri_triton" if cuda else "tri_torch"
+    tri_atomic = "tri_atomic" if cuda else "tri_autograd"
     components = {
         "dense": ("route_membership" if routed else "dense_mask", "sdpa", "sdpa"),
         "flex": ("route_membership" if routed else "flex_mask", "flex", "flex"),
         "speculators": ("speculators_mask", upstream_engine, upstream_engine),
-        "tri": ("tri_spec", tri_forward, "tri_atomic" if cuda else "tri_autograd"),
+        "tri": ("tri_spec", tri_forward, tri_atomic),
         "tri_owner": ("tri_spec", tri_forward, "tri_owner" if cuda else "tri_autograd"),
+        "tri_grouped": ("tri_spec", "tri_triton_grouped" if cuda else tri_forward, tri_atomic),
     }
     return {part: left != right for part, left, right in
             zip(("mask", "forward", "backward"), components[reference], components[arm], strict=True)}
@@ -311,7 +316,7 @@ def main():
     p.add_argument("--image-spans", type=int, default=1)
     p.add_argument("--causal", action="store_true")
     p.add_argument("--routed-k", type=int, help="benchmark fixed per-anchor restricted visual lists, including K=0")
-    p.add_argument("--arms", nargs="+", choices=["dense", "flex", "speculators", "tri", "tri_owner"])
+    p.add_argument("--arms", nargs="+", choices=ARMS)
     p.add_argument("--speculators-root", type=Path, help="Speculators v0.8.1 checkout for its packed-mask baseline")
     p.add_argument("--warmup", type=int, default=2)
     p.add_argument("--repeats", type=int, default=5)
@@ -361,7 +366,7 @@ def main():
         tmp.replace(args.out)
     reference = ref_name = None
     # Dense is the independent reference whenever selected; otherwise prefer Flex.
-    for arm in (n for n in ("dense", "flex", "speculators", "tri", "tri_owner") if n in args.arms):
+    for arm in (n for n in ARMS if n in args.arms):
         if arm == "flex" and device.type != "cuda":
             report["arms"][arm] = {"status": "unavailable", "reason": "benchmark requires compiled CUDA FlexAttention"}
             continue
@@ -371,6 +376,9 @@ def main():
             continue
         if arm == "tri_owner" and (args.routed_k is not None or args.block_size > 64):
             report["arms"][arm] = {"status": "unavailable", "reason": "KV owner supports exact layouts and L <= 64"}
+            continue
+        if arm == "tri_grouped" and (gpu is None or args.heads == args.kv_heads):
+            report["arms"][arm] = {"status": "unavailable", "reason": "grouped forward requires CUDA with Hq > Hkv"}
             continue
         gc.collect()
         if gpu:
@@ -383,8 +391,9 @@ def main():
                 upstream, result["upstream"] = load_speculators(args.speculators_root, gpu is not None)
                 implementation = "upstream_mask_and_compiled_flex_wrapper" if gpu else "upstream_mask_cpu_sdpa_oracle"
             else:
-                implementation = tri_attention_backend(qkv[0]) if arm in ("tri", "tri_owner") else arm
-            if arm in ("tri", "tri_owner"):
+                implementation = tri_attention_backend(qkv[0]) if arm in TRI_ARMS else arm
+            if arm in TRI_ARMS:
+                result["forward_mode"] = ("grouped" if arm == "tri_grouped" else "scalar") if gpu else "torch"
                 result["backward_mode"] = ("kv_owner" if arm == "tri_owner" else "atomic") if gpu else "torch_autograd"
             prepare = make_prepare(arm, args, data, qkv, upstream)
             cold, observed = observation(arm, prepare, qkv, dy, return_tensors=True, measured=False)

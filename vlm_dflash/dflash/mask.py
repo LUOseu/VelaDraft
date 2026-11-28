@@ -273,6 +273,21 @@ def create_dflash_block_mask(
 
 
 @dataclass(frozen=True)
+class VisualShardSpec:
+    """Rank-local mask for keys laid out as [owned visual | text | owned noise].
+
+    Visual positions and query cutoffs use the original unsharded sequence
+    coordinates. Local visibility has one row per query and one column per
+    text/noise key. All ranks in the default process group share one request.
+    """
+
+    visual_positions: torch.Tensor
+    cutoffs: torch.Tensor
+    local_visibility: torch.Tensor
+    chunk_rows: int = 256
+
+
+@dataclass(frozen=True)
 class DFlashMaskSpec:
     """Lazily materialisable DFlash block mask for query-chunked attention.
 

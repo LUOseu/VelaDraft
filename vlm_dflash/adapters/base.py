@@ -10,7 +10,12 @@ pipeline requires from it.
 from __future__ import annotations
 
 import inspect
+from contextlib import contextmanager
+from contextvars import ContextVar
+from copy import copy
 from dataclasses import dataclass
+from functools import partial
+from threading import Lock
 
 import torch
 
@@ -18,6 +23,69 @@ from ..contract import ContractError, contract_chat_template_kwargs
 from ..target.prompts import CHAT_TEMPLATE_KWARGS_ATTR
 from ..contract import ContractError
 from ..rope_layout import mrope_section_error, partial_rotary_dim
+
+
+_active_attention_probes = ContextVar("native_text_attention_probes", default={})
+_attention_registry_lock = Lock()
+_observed_attention_registries = {}
+
+
+def _probe_attention_interface(hf, registry, attn_implementation, default):
+    backend = registry.get_interface(attn_implementation, default)
+    active = _active_attention_probes.get().get(hf)
+    if active is None:
+        return backend
+    modules, observer = active
+
+    def observed(module, query, key, *args, **kwargs):
+        if module in modules:
+            observer(module.layer_idx, query, key, kwargs["scaling"])
+        return backend(module, query, key, *args, **kwargs)
+
+    return observed
+
+
+@contextmanager
+def observe_hf_text_attention(hf, model, layer_ids, attention_class, observer):
+    """Read native post-RoPE Q/K from the chosen full-attention layers."""
+    layers = model.model.language_model.layers
+    selected = set()
+    for layer_id in layer_ids:
+        if not 0 <= layer_id < len(layers):
+            raise ValueError(f"Visual probe layer {layer_id} is outside the {len(layers)} text layers.")
+        layer = layers[layer_id]
+        if getattr(layer, "layer_type", None) == "linear_attention":
+            raise ValueError(f"Visual probe layer {layer_id} uses Gated DeltaNet. Choose a full-attention layer.")
+        attn = getattr(layer, "self_attn", None)
+        if (not isinstance(attn, attention_class) or not attn.is_causal
+                or getattr(attn, "layer_type", None) not in (None, "full_attention")):
+            raise ValueError(f"Visual probe requires full causal text attention at layer {layer_id}.")
+        selected.add(attn)
+
+    # Each HF modeling module binds its own registry name. Preserve the
+    # underlying registry and route overlapping forwards by execution context.
+    with _attention_registry_lock:
+        if hf in _observed_attention_registries:
+            original, users = _observed_attention_registries[hf]
+        else:
+            original, users = hf.ALL_ATTENTION_FUNCTIONS, 0
+            local_registry = copy(original)
+            local_registry.get_interface = partial(_probe_attention_interface, hf, original)
+            hf.ALL_ATTENTION_FUNCTIONS = local_registry
+        _observed_attention_registries[hf] = original, users + 1
+    token = _active_attention_probes.set({**_active_attention_probes.get(), hf: (selected, observer)})
+    try:
+        yield
+    finally:
+        _active_attention_probes.reset(token)
+        with _attention_registry_lock:
+            original, users = _observed_attention_registries[hf]
+            if users == 1:
+                hf.ALL_ATTENTION_FUNCTIONS = original
+                del _observed_attention_registries[hf]
+            else:
+                _observed_attention_registries[hf] = original, users - 1
+
 
 def _mapping_value(source, key):
     """Read ``key`` from a dict-like or attribute-like source (SizeDict etc.)."""

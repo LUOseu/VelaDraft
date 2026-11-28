@@ -13,7 +13,7 @@ import operator
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from fractions import Fraction
+from heapq import heapify, heappop, heappush
 
 
 def _count(value, name):
@@ -95,16 +95,20 @@ class VerifyAllocation:
 
 
 def allocate_verifier_budget(conditional_success: Sequence[Sequence[float]], capacity: int,
-                             cost_by_total: Mapping[int, float]) -> VerifyAllocation:
+                             cost_by_total: Mapping[int, float], *,
+                             minimum_widths: Sequence[int] | None = None) -> VerifyAllocation:
     """Maximize expected batch progress / measured verifier time over feasible profiled totals.
 
     Request order determines the width tuple. On equal rate choose fewer drafted
     slots, then favor larger widths for earlier requests. Each per-request vector
     can come from a separate, externally calibrated stratum. The allocator reads
     only those probabilities. Missing cost entries are never interpolated.
+    Optional minimum widths consume the same capacity and contribute their
+    expected accepted tokens before any additional slots are selected.
 
-    The DP stores maximum expected accepted tokens per exact total. Its running
-    time is O(requests × attainable profiled capacity × maximum request width).
+    Prefix survival probabilities are nonincreasing within each request. A heap
+    merges the per-request marginals, finding the optimum at each profiled
+    total in O(attainable profiled capacity × log(requests)) heap operations.
     """
     capacity = _count(capacity, "capacity")
     rows = []
@@ -120,52 +124,63 @@ def allocate_verifier_budget(conditional_success: Sequence[Sequence[float]], cap
         if seconds <= 0:
             raise ValueError("profile time must be positive")
         times[total] = seconds
+    minimums = [0] * len(rows) if minimum_widths is None else [
+        _count(width, "minimum width") for width in minimum_widths
+    ]
+    if len(minimums) != len(rows) or any(width > len(row) for width, row in zip(minimums, rows, strict=True)):
+        raise ValueError("minimum widths must fit the available prefix of every request")
+    floor = sum(minimums)
+    if floor > capacity:
+        raise ValueError("minimum widths exceed the total slot capacity")
     limit = min(capacity, sum(map(len, rows)))
-    feasible = sorted(total for total in times if total <= limit)
+    feasible = sorted(total for total in times if floor <= total <= limit)
     if not feasible:
-        raise ValueError("no measured verifier time for an attainable slot total within capacity")
-    limit = feasible[-1]
-
-    # Float inputs are binary rationals. A common power-of-two denominator makes
-    # the inner DP integer-only and preserves ties regardless of summation order.
-    gains = []
-    scale = 1
+        raise ValueError("no measured verifier time for a slot total between the minimum and capacity")
+    # The input floats have power-of-two denominators. Represent their prefix
+    # products on one binary scale to compare gains and rates without rounding.
+    prefixes = []
+    shift = 0
     for row in rows:
-        prefix = Fraction(1)
-        values = [Fraction(0)]
-        for p in row[:limit]:
-            prefix *= Fraction(p)
-            values.append(values[-1] + prefix)
-            scale = max(scale, values[-1].denominator)
-        gains.append(values)
+        numerator, exponent = 1, 0
+        values = []
+        for probability in row[:feasible[-1]]:
+            top, bottom = probability.as_integer_ratio()
+            numerator *= top
+            exponent += bottom.bit_length() - 1
+            values.append((numerator, exponent))
+        prefixes.append(values)
+        shift = max(shift, exponent)
+    scale = 1 << shift
+    gains = [[numerator << (shift - exponent) for numerator, exponent in row] for row in prefixes]
 
-    best = [0]
-    choices = []
-    for values in reversed(gains):
-        units = [v.numerator * (scale // v.denominator) for v in values]
-        max_width, suffix_capacity = len(units) - 1, len(best) - 1
-        scores, widths = [], []
-        for total in range(min(limit, max_width + suffix_capacity) + 1):
-            width = min(total, max_width)
-            score = units[width] + best[total - width]
-            for w in range(width - 1, max(0, total - suffix_capacity) - 1, -1):
-                candidate = units[w] + best[total - w]
-                if candidate > score:
-                    score, width = candidate, w
-            scores.append(score)
-            widths.append(width)
-        best = scores
-        choices.append(widths)
+    # Equal gains favor earlier requests. Advancing a slot only reveals its
+    # successor, so all chosen candidates are prefixes.
+    offers = [(-row[width], i, width) for i, (row, width) in enumerate(zip(gains, minimums, strict=True))
+              if width < len(row)]
+    heapify(offers)
+    widths = list(minimums)
+    by_request = [sum(row[:width]) for row, width in zip(gains, minimums, strict=True)]
+    accepted = sum(by_request)
+    mandatory = len(rows) * scale
+    best_total, best_num, best_den, best_accepted = 0, -1, 1, 0
+    taken = []
+    for profiled_total in feasible:
+        while floor + len(taken) < profiled_total:
+            score, request, slot = heappop(offers)
+            accepted -= score
+            taken.append((request, -score))
+            if slot + 1 < len(gains[request]):
+                heappush(offers, (-gains[request][slot + 1], request, slot + 1))
+        time_num, time_den = times[profiled_total].as_integer_ratio()
+        rate_num = (mandatory + accepted) * time_den
+        if rate_num * best_den > best_num * time_num:
+            best_total, best_num, best_den, best_accepted = profiled_total, rate_num, time_num, accepted
 
-    baseline = len(rows) * scale
-    slots = max(feasible, key=lambda total: Fraction(baseline + best[total], scale) / Fraction(times[total]))
-    remaining = slots
-    result = []
-    for choices_at_request in reversed(choices):
-        width = choices_at_request[remaining]
-        result.append(width)
-        remaining -= width
-    expected = best[slots] / scale
-    progress = (baseline + best[slots]) / scale
-    return VerifyAllocation(tuple(result), slots, len(rows), tuple(float(v[w]) for v, w in zip(gains, result)),
-                            expected, progress, times[slots], progress / times[slots])
+    for request, gain in taken[:best_total - floor]:
+        widths[request] += 1
+        by_request[request] += gain
+    progress = (mandatory + best_accepted) / scale
+    return VerifyAllocation(
+        tuple(widths), best_total, len(rows), tuple(gain / scale for gain in by_request), best_accepted / scale,
+        progress, times[best_total], progress / times[best_total],
+    )

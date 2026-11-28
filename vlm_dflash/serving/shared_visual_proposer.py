@@ -1,4 +1,4 @@
-"""Experimental single-round HF DFlash proposer borrowing native Qwen3-VL image K/V."""
+"""HF DFlash proposals over native Qwen3-VL image K/V."""
 from __future__ import annotations
 
 import math
@@ -39,8 +39,7 @@ class _BorrowedVisualRound:
         return F.scaled_dot_product_attention(q, k, v, scale=scale, enable_gqa=q.size(1) != common_heads)
 
 
-def _visual_slots(state, anchor, selected):
-    image = ~state.text_mask
+def _visual_slots(image, anchor, selected):
     if selected is None:
         return image[:anchor].nonzero().reshape(1, -1)
     slots = torch.as_tensor(selected, device=image.device)
@@ -58,10 +57,8 @@ def _visual_slots(state, anchor, selected):
     return slots
 
 
-def _native_pages(draft, target, state, source_layers):
-    cache = state.past_key_values
+def _native_pages(draft, target, cache, source_layers, *, seq, device):
     language = target.model.language_model
-    seq = state.position_ids.shape[-1]
     if not isinstance(cache, DynamicCache) or len(cache.layers) != len(language.layers):
         raise ValueError("expected the original full-attention target DynamicCache")
     if len(source_layers) != len(draft.layers):
@@ -82,7 +79,7 @@ def _native_pages(draft, target, state, source_layers):
         weight = local.q_proj.weight
         if (k.shape != expected or v.shape != expected or local.head_dim != attn.head_dim
                 or local.config.num_attention_heads % nheads or k.dtype != weight.dtype or v.dtype != weight.dtype
-                or k.device != weight.device or v.device != weight.device or k.device != state.position_ids.device):
+                or k.device != weight.device or v.device != weight.device or k.device != device):
             raise ValueError("verifier KV shape, head dimension, GQA grouping, dtype or device is incompatible with draft")
         # The native cache updated after target K normalization and MRoPE.
         # The request owns one page; transposition changes strides only.
@@ -121,17 +118,23 @@ def draft_with_borrowed_visual_kv(draft, target, state, input_ids, anchor, targe
     anchor = operator.index(anchor)
     if not 0 <= anchor < seq or not state.text_mask[anchor]:
         raise ValueError("the anchor must be a known text token inside this verifier request")
-    slots = _visual_slots(state, anchor, visual_slots)
+    slots = _visual_slots(~state.text_mask, anchor, visual_slots)
     sources = tuple(operator.index(i) for i in target_layer_ids)
-    pages = _native_pages(draft, target, state, sources)
+    pages = _native_pages(draft, target, state.past_key_values, sources, seq=seq, device=device)
     text_rows = state.text_mask[:anchor].nonzero().flatten()
+    return _draft_round(
+        draft, target, state, ids, anchor, text_rows, _BorrowedVisualRound(pages, slots, materialize_reference)
+    )
+
+
+def _draft_round(draft, target, state, ids, anchor, context_rows, borrowed=None):
     selected = draft.target_layer_ids
     if (len(state.hidden_states) != len(state.past_key_values.layers) + 1 or
             any(i < 0 or i + 1 >= len(state.hidden_states) for i in selected)):
         raise ValueError("the checkpoint's selected target hidden layers are absent from this request")
-    # Select physical text BEFORE FC and all decoder K/V projections. Discarded
-    # image tokens and future text are never projected into a private draft KV.
-    features = torch.cat([state.hidden_states[i + 1].index_select(1, text_rows) for i in selected], -1)
+    # Select context before FC and the layer projections. In borrowed mode
+    # context_rows contains only the preceding text.
+    features = torch.cat([state.hidden_states[i + 1].index_select(1, context_rows) for i in selected], -1)
     block = draft.block_size
     token = ids[0, anchor]
     if token < 0 or token >= target.get_input_embeddings().num_embeddings:
@@ -141,14 +144,44 @@ def draft_with_borrowed_visual_kv(draft, target, state, input_ids, anchor, targe
     embedding = target.get_input_embeddings()(noise)
     if not torch.equal(embedding[:, 0], state.hidden_states[0][:, anchor]):
         raise ValueError("the anchor token embedding differs from this verifier request")
-    offsets = torch.arange(block, device=device)
-    positions = torch.cat((text_rows, anchor + offsets)).unsqueeze(0)
+    offsets = torch.arange(block, device=ids.device)
+    positions = torch.cat((context_rows, anchor + offsets)).unsqueeze(0)
     multimodal = None
     if draft.spatial_rope_enabled:
-        multimodal = torch.cat((state.position_ids.index_select(-1, text_rows),
+        multimodal = torch.cat((state.position_ids.index_select(-1, context_rows),
                                 state.position_ids[..., anchor:anchor + 1] + offsets), -1)
     return draft(position_ids=positions, multimodal_position_ids=multimodal, target_hidden=features,
-                 noise_embedding=embedding, borrowed_visual_kv=_BorrowedVisualRound(pages, slots, materialize_reference))
+                 noise_embedding=embedding, borrowed_visual_kv=borrowed)
+
+
+@torch.inference_mode()
+def _representation_readout(draft, target, state, ids, anchor, mapping, slots):
+    """Compare argmax prefix agreement when native KV replaces projected features."""
+    borrowed = draft_with_borrowed_visual_kv(draft, target, state, ids, anchor, mapping, visual_slots=slots)
+    ids = ids.to(state.position_ids.device)
+    selected = _visual_slots(~state.text_mask, anchor, slots)
+    rows = torch.arange(anchor, device=ids.device)
+    text = rows[state.text_mask[:anchor]]
+    matched_rows = torch.cat((text, selected[selected >= 0].long())).sort().values
+    full = _draft_round(draft, target, state, ids, anchor, rows)
+    matched = full if matched_rows.numel() == rows.numel() else _draft_round(
+        draft, target, state, ids, anchor, matched_rows
+    )
+    teacher_rows = state.hidden_states[-1][:, anchor:anchor + draft.block_size - 1]
+    if teacher_rows.size(1) != draft.block_size - 1:
+        raise ValueError("representation comparison needs a full reference proposal horizon")
+    teacher = target.lm_head(teacher_rows).argmax(-1)[0]
+    arms = {}
+    for name, output in (("published_full", full), ("published_matched", matched), ("borrowed_matched", borrowed)):
+        pred = target.lm_head(output[:, 1:]).argmax(-1)[0]
+        hits = pred.eq(teacher)
+        arms[name] = dict(
+            matched_prefix=int(hits.long().cumprod(0).sum()), slot0_hit=bool(hits[0]), draft_ids=pred.tolist()
+        )
+    return dict(
+        teacher_ids=teacher.tolist(), visible_visual_rows=anchor - text.numel(),
+        selected_visual_rows=matched_rows.numel() - text.numel(), arms=arms,
+    )
 
 
 @torch.inference_mode()
@@ -199,7 +232,7 @@ def _measure_round(draft, target, state, ids, anchor, mapping, slots, *, warmup,
                   equal_greedy_slots=matches, compared_proposal_slots=a[2].numel(),
                   borrowed_ids=a[2].tolist(), reference_ids=b[2].tolist(),
                   passed=preserved and matches == a[2].numel() and all(m["passed"] for m in measures.values()))
-    return dict(anchor=anchor, selected_visual_rows=int((_visual_slots(state, anchor, slots) >= 0).sum()),
+    return dict(anchor=anchor, selected_visual_rows=int((_visual_slots(~state.text_mask, anchor, slots) >= 0).sum()),
                 projected_text_rows=int(state.text_mask[:anchor].sum()), target_cache_pointers_preserved=preserved,
                 pairs=pairs, median_ms={m: median(p[m]["wall_ms"] for p in pairs) for m in modes}, parity=parity)
 
@@ -234,6 +267,8 @@ def _main():
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--target-layer-ids", type=int, nargs="+", help="ordered cache-layer mapping for draft layers")
     p.add_argument("--visual-limit", type=int, help="use the first N eligible physical image rows")
+    p.add_argument("--compare-representation", action="store_true",
+                   help="also compare reference-conditioned prefix matches against projected DFlash features")
     p.add_argument("--set", action="append", default=[])
     args = p.parse_args()
     if min(args.limit, args.repeats) < 1 or args.warmup < 0 or args.visual_limit is not None and args.visual_limit < 0:
@@ -265,6 +300,11 @@ def _main():
                   source_sha256={s: hashlib.sha256((root / s).read_bytes()).hexdigest() for s in sources},
                   arguments={k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()}, samples=[], skipped=[],
                   complete=False)
+    if args.compare_representation:
+        report["representation_scope"] = (
+            "One fixed reference anchor per image, shared checkpoint; compare against greedy teacher "
+            "on the retained reference prefix, with the same visible rows in the matched arms."
+        )
     for i in range(len(rows)):
         row = rows[next_training_row(i, len(rows), args.seed)]
         prepared = prepare_sample_record(processor, row, media, seq_length=cfg["capture"]["seq_length"])
@@ -286,6 +326,10 @@ def _main():
         slots = None if args.visual_limit is None else (~state.text_mask[:anchor]).nonzero().flatten()[:args.visual_limit]
         record = _measure_round(draft, target, state, inputs["input_ids"], anchor, mapping, slots,
                                 warmup=args.warmup, repeats=args.repeats)
+        if args.compare_representation:
+            record["representation"] = _representation_readout(
+                draft, target, state, inputs["input_ids"], anchor, mapping, slots
+            )
         report["samples"].append(dict(id=row.get("id"), prefill_ms=prefill_ms, **record))
         write_json(args.output, report)
         del state, inputs

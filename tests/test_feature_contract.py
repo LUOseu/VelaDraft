@@ -153,3 +153,24 @@ def test_source_identity_gate_splits_consumer_routing():
     incomplete = {key: value for key, value in identity.items() if key != "processor_fingerprint"}
     with pytest.raises(IdentityMismatchError):
         assert_source_identity(identity, incomplete, "test")
+
+
+def test_feature_store_mmap_accepts_zip_and_legacy_shards(tmp_path):
+    import json
+
+    import torch
+
+    from vlm_dflash.dflash.features import FeatureStore
+
+    rows = []
+    for index, zip_storage in enumerate((True, False)):
+        name = f"shard_{index}.pt"
+        torch.save({"samples": [{"target": torch.arange(4) + index}]}, tmp_path / name,
+                   _use_new_zipfile_serialization=zip_storage)
+        rows.append(json.dumps({"shard": name, "shard_index": 0}) + "\n")
+    (tmp_path / "index.jsonl").write_text("".join(rows))
+    (tmp_path / "manifest.json").write_text("{}")
+    normal = FeatureStore(tmp_path)
+    mapped = FeatureStore(tmp_path, mmap=True)
+    for index in (0, 1, 0):
+        torch.testing.assert_close(normal.get(index)["target"], mapped.get(index)["target"])

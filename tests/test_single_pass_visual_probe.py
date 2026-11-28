@@ -10,7 +10,7 @@ import torch
 from vlm_dflash.dflash.features import FeatureDataset, collate_features
 from vlm_dflash.target import sample_capture, visual_probe
 from vlm_dflash.target.online import OnlineFeatureDataset
-from vlm_dflash.utils import write_json, write_jsonl
+from vlm_dflash.utils import read_json, write_json, write_jsonl
 
 
 def test_selected_rows_match_dense_gqa_with_padding_future_images_and_ties():
@@ -92,12 +92,17 @@ def _finalize(model, samples, probe=None):
 
 
 @torch.inference_mode()
-def test_qwen3vl_probe_matches_eager_multimodal_oracle_and_uses_one_target_forward():
+@pytest.mark.parametrize(("entropy_chunk_size", "expected_head_rows"), [(None, [2, 2, 2]), (3, [3, 1, 2])])
+def test_qwen3vl_probe_matches_eager_multimodal_oracle_and_uses_one_target_forward(
+    entropy_chunk_size, expected_head_rows,
+):
     model = _tiny_model()
     reference = copy.deepcopy(model)
     reference.set_attn_implementation("eager")
-    probe = visual_probe.VisualProbeConfig(layer_ids=(0, 2), top_k=6, query_chunk_size=2)
-    rows = [_prepared([61, 60, 60, 60, 60, 62, 5], [9, 10, 11]),
+    probe = visual_probe.VisualProbeConfig(
+        layer_ids=(0, 2), top_k=6, query_chunk_size=2, entropy_chunk_size=entropy_chunk_size,
+    )
+    rows = [_prepared([61, 60, 60, 60, 60, 62, 5], [9, 10, 11, 12]),
             _prepared([4, 61, 60, 60, 60, 60, 62, 3, 5], [13, 14])]
     baseline = _finalize(model, rows)
     assert not any("visual_mass" in row for row in baseline)
@@ -111,7 +116,7 @@ def test_qwen3vl_probe_matches_eager_multimodal_oracle_and_uses_one_target_forwa
         model_handle.remove()
         head_handle.remove()
     assert len(seen) == 1 and seen[0]["logits_to_keep"] == 1 and not seen[0].get("output_attentions")
-    assert max(shape[-2] for shape in head_calls) <= probe.query_chunk_size
+    assert [shape[-2] for shape in head_calls if len(shape) == 2] == expected_head_rows
     oracle_args = {**seen[0], "logits_to_keep": 0, "output_attentions": True}
     reference_output = reference(**oracle_args)
     assert len(reference_output.attentions) == 3
@@ -146,6 +151,19 @@ def test_manifest_fingerprint_and_staged_online_collation(tmp_path):
     config = visual_probe.visual_probe_from_config(cfg, contract)
     manifest = config.manifest()
     assert manifest["layer_ids"] == [0, 2] and manifest["top_k"] == 5
+    assert manifest["fingerprint"] == "35a71353941b17ca2c5488f922037e3dc4ec6cdcf02a887a75cebb3a187d22d7"
+    assert "entropy_chunk_size" not in manifest
+    raw = cfg["capture"]["visual_probe"]
+    same = {"capture": {"visual_probe": {**raw, "entropy_chunk_size": 8}}}
+    assert visual_probe.visual_probe_from_config(same, contract).manifest() == manifest
+    larger = {"capture": {"visual_probe": {**raw, "entropy_chunk_size": 32}}}
+    larger_manifest = visual_probe.visual_probe_from_config(larger, contract).manifest()
+    assert larger_manifest["entropy_chunk_size"] == 32
+    assert larger_manifest["fingerprint"] != manifest["fingerprint"]
+    for invalid in (0, -1, True, 1.5, "32"):
+        modified = {"capture": {"visual_probe": {**raw, "entropy_chunk_size": invalid}}}
+        with pytest.raises(ValueError, match=r"visual_probe\.entropy_chunk_size must be a positive integer"):
+            visual_probe.visual_probe_from_config(modified, contract)
     assert visual_probe.visual_probe_from_config({}, contract) is None
     for update in ({"layer_ids": [1, 2]}, {"top_k": 1}):
         modified = {"capture": {"visual_probe": {**cfg["capture"]["visual_probe"], **update}}}
@@ -296,7 +314,7 @@ def test_failed_record_finalization_releases_observed_kv():
     assert probe.layers == {} and probe.query_offset is None
 
 
-def test_benchmark_paired_forward_counts_answer_alignment_and_dense_kl(tmp_path):
+def test_benchmark_cli_paired_forward_counts_answer_alignment_and_dense_kl(tmp_path, monkeypatch):
     from PIL import Image
     from scripts import benchmark_visual_probe as bench
 
@@ -319,16 +337,31 @@ def test_benchmark_paired_forward_counts_answer_alignment_and_dense_kl(tmp_path)
     Image.new("RGB", (16, 16)).save(path)
     row = {"id": "one", "image": path.name, "question": "<image> Which shape?",
            "answer_ids": [21, 12, 19], "stratum": "shapes"}
-    cfg = visual_probe.VisualProbeConfig((0, 2), top_k=2, query_chunk_size=1)
+    input_path = tmp_path / "rows.jsonl"
+    config_path = tmp_path / "config.yaml"
+    output_path = tmp_path / "report.json"
+    write_jsonl(input_path, [row])
+    config_path.write_text("{}")
+    contract = {"target": {"model_type": "qwen3_vl", "model_fingerprint": "weights",
+                           "processor_fingerprint": "processor"}, "text": {"num_target_layers": 3}}
+    monkeypatch.setattr(bench, "resolve_contract", lambda *args, **kwargs: contract)
+    monkeypatch.setattr(bench, "load_target", lambda *args: (model, processor))
+    monkeypatch.setattr("sys.argv", [
+        "benchmark_visual_probe.py", "--model-dir", str(tmp_path), "--input", str(input_path),
+        "--output", str(output_path), "--config", str(config_path), "--device", "cpu",
+        "--layers", "0,2", "--top-k", "2", "--query-chunk-size", "1", "--entropy-chunk-size", "2",
+        "--max-answer-tokens", "2", "--warmup", "1", "--repeats", "2",
+    ])
     seen = []
     handle = model.register_forward_pre_hook(lambda m, args, kwargs: seen.append(kwargs["input_ids"]), with_kwargs=True)
     try:
-        result = bench.benchmark_sample(
-            model, processor, row, tmp_path, cfg, device=torch.device("cpu"), sample_index=0,
-            warmup=1, repeats=2, max_answer_tokens=2,
-        )
+        bench.main()
     finally:
         handle.remove()
+    report = read_json(output_path)
+    result = report["samples"][0]
+    assert report["visual_probe"]["query_chunk_size"] == 1
+    assert report["visual_probe"]["entropy_chunk_size"] == 2
     assert len(seen) == 7
     assert all(ids[0, -2:].tolist() == [21, 12] for ids in seen)
     assert [pair["order"] for pair in result["timings"]] == [["off", "on"], ["on", "off"]]
@@ -344,7 +377,7 @@ def test_benchmark_paired_forward_counts_answer_alignment_and_dense_kl(tmp_path)
     torch.testing.assert_close(torch.tensor([t["kl_image_to_text"] for t in result["tokens"]]), kl)
     assert all(t["proxy"] == pytest.approx(t["visual_mass"] * t["target_entropy"] / __import__("math").log(64))
                for t in result["tokens"])
-    summary = bench.summarize_benchmark([result])
+    summary = report["summary"]
     assert summary["token_count"] == 2 and summary["by_stratum"]["shapes"]["sample_count"] == 1
     measured = sum(pair["on_seconds"] for pair in result["timings"]) / sum(pair["off_seconds"] for pair in result["timings"])
     assert summary["probe_overhead_percent"] == pytest.approx(100 * (measured - 1))

@@ -10,6 +10,9 @@ import transformers
 from transformers.cache_utils import DynamicCache, DynamicLayer, LinearAttentionLayer
 
 
+GDN_MODEL_TYPES = frozenset(("qwen3_5", "qwen3_5_moe"))
+
+
 @dataclass(frozen=True, eq=False)
 class GDNBranchState:
     """One request's immutable-by-convention trunk and per-anchor linear states."""
@@ -83,18 +86,10 @@ def _kernel_name(fn):
     return f"{getattr(fn, '__module__', type(fn).__module__)}.{getattr(fn, '__qualname__', type(fn).__qualname__)}"
 
 
-@torch.no_grad()
-def prefill_gdn_branch_teacher(model, trunk_inputs: dict, anchors: torch.Tensor) -> GDNBranchState:
-    """Encode all images once and advance the native hybrid decoder through sorted text anchors.
-
-    Each reference token enters the decoder once. At each requested inclusive
-    anchor, copy the mutable convolution and recurrent state. Full-attention
-    K/V remains a single trunk, which replay slices by its physical token index.
-    """
-    if model.config.model_type not in ("qwen3_5", "qwen3_5_moe") or model.training:
+def _replay_layout(model):
+    if model.config.model_type not in GDN_MODEL_TYPES or model.training:
         raise ValueError("GDN replay requires an eval-mode Qwen3.5 or Qwen3.5-MoE multimodal target.")
-    core = model.model
-    decoder = core.language_model
+    decoder = model.model.language_model
     cache = DynamicCache(config=decoder.config)
     linear_ids = [i for i, layer in enumerate(cache.layers) if type(layer) is LinearAttentionLayer]
     full_ids = [i for i, layer in enumerate(cache.layers) if type(layer) is DynamicLayer]
@@ -103,6 +98,41 @@ def prefill_gdn_branch_teacher(model, trunk_inputs: dict, anchors: torch.Tensor)
         raise ValueError("Expected alternating native full-attention and Gated DeltaNet cache layers.")
     if "dynamic" in decoder.rotary_emb.rope_type or decoder.rotary_emb.rope_type == "longrope":
         raise ValueError("Length-dependent RoPE cannot reuse states from different prefix lengths.")
+    return decoder, cache, linear_ids, full_ids
+
+
+def _native_provenance(model, decoder, linear_ids, full_ids, *, replay_branches):
+    gdn = decoder.layers[linear_ids[0]].linear_attn
+    return {
+        "method": "indexed_native_gdn_state_replay" if replay_branches else "native_gdn_reference_prefill",
+        "transformers": transformers.__version__, "torch": str(torch.__version__),
+        "model_type": model.config.model_type, "model_name_or_path": model.config.name_or_path,
+        "model_revision": getattr(model.config, "_commit_hash", None),
+        "text_attention": decoder.config._attn_implementation,
+        "linear_layer_ids": linear_ids, "full_attention_layer_ids": full_ids,
+        "gdn_chunk": _kernel_name(gdn.chunk_gated_delta_rule),
+        "gdn_single_token": _kernel_name(gdn.recurrent_gated_delta_rule),
+        "conv_prefill": _kernel_name(gdn.causal_conv1d_fn), "conv_decode": _kernel_name(gdn.causal_conv1d_update),
+    }
+
+
+def gdn_teacher_provenance(model, *, replay_branches: bool) -> dict:
+    """Identify the native decoder and kernels before any training forward."""
+    decoder, _, linear_ids, full_ids = _replay_layout(model)
+    return _native_provenance(model, decoder, linear_ids, full_ids, replay_branches=replay_branches)
+
+
+@torch.no_grad()
+def prefill_gdn_branch_teacher(model, trunk_inputs: dict, anchors: torch.Tensor) -> GDNBranchState:
+    """Encode all images once and advance the native hybrid decoder through sorted text anchors.
+
+    Each reference token enters the decoder once. At each requested inclusive
+    anchor, copy the mutable convolution and recurrent state. Full-attention
+    K/V remains a single trunk, which replay slices by its physical token index.
+    Pass no anchors for objectives using only reference states, with no cache.
+    """
+    decoder, cache, linear_ids, full_ids = _replay_layout(model)
+    core = model.model
     args, image_mask, pos4 = _trunk_tensors(model, trunk_inputs)
     ids = args["input_ids"]
     if anchors.ndim != 1 or anchors.dtype != torch.long:
@@ -124,34 +154,34 @@ def prefill_gdn_branch_teacher(model, trunk_inputs: dict, anchors: torch.Tensor)
     snapshots = {}
     all_hidden = None
     start = 0
+    use_cache = bool(saved)
     for end in ends:
         out = decoder(inputs_embeds=embeddings[:, start:end], position_ids=pos4[:, :, start:end],
-                      past_key_values=cache, use_cache=True, output_hidden_states=True, return_dict=True)
-        if all_hidden is None:
-            all_hidden = tuple(h.new_empty((1, ids.shape[1], h.shape[-1])) for h in out.hidden_states)
-        for dest, h in zip(all_hidden, out.hidden_states, strict=True):
-            dest[:, start:end].copy_(h)
-        del out, h
+                      past_key_values=cache if use_cache else None, use_cache=use_cache,
+                      output_hidden_states=True, return_dict=True)
+        if len(ends) == 1:
+            all_hidden = out.hidden_states
+        else:
+            if all_hidden is None:
+                all_hidden = tuple(h.new_empty((1, ids.shape[1], h.shape[-1])) for h in out.hidden_states)
+            for dest, h in zip(all_hidden, out.hidden_states, strict=True):
+                dest[:, start:end].copy_(h)
+            del h
+        del out
         if end - 1 in saved:
             snapshots[end - 1] = {i: (cache.layers[i].conv_states.clone(), cache.layers[i].recurrent_states.clone())
                                   for i in linear_ids}
         start = end
-    full_kv = {i: (cache.layers[i].keys, cache.layers[i].values) for i in full_ids}
-    gdn = decoder.layers[linear_ids[0]].linear_attn
-    linear = cache.layers[linear_ids[0]]
+    full_kv = {i: (cache.layers[i].keys, cache.layers[i].values) for i in full_ids} if use_cache else {}
+    linear = cache.layers[linear_ids[0]] if use_cache else None
     provenance = {
-        "method": "indexed_native_gdn_state_replay", "transformers": transformers.__version__,
-        "torch": str(torch.__version__), "model_type": model.config.model_type,
-        "model_name_or_path": model.config.name_or_path, "model_revision": getattr(model.config, "_commit_hash", None),
-        "text_attention": decoder.config._attn_implementation,
-        "linear_layer_ids": linear_ids, "full_attention_layer_ids": full_ids,
+        **_native_provenance(model, decoder, linear_ids, full_ids, replay_branches=use_cache),
         "reference_segments": len(ends), "vision_calls": int("pixel_values" in args),
-        "conv_state_dtype": str(linear.conv_states.dtype), "recurrent_state_dtype": str(linear.recurrent_states.dtype),
+        "snapshot_count": len(snapshots),
+        "conv_state_dtype": str(linear.conv_states.dtype) if linear is not None else None,
+        "recurrent_state_dtype": str(linear.recurrent_states.dtype) if linear is not None else None,
         "snapshot_bytes": sum(t.nbytes for by_layer in snapshots.values() for pair in by_layer.values() for t in pair),
         "full_kv_bytes": sum(t.nbytes for pair in full_kv.values() for t in pair),
-        "gdn_chunk": _kernel_name(gdn.chunk_gated_delta_rule),
-        "gdn_single_token": _kernel_name(gdn.recurrent_gated_delta_rule),
-        "conv_prefill": _kernel_name(gdn.causal_conv1d_fn), "conv_decode": _kernel_name(gdn.causal_conv1d_update),
     }
     return GDNBranchState(all_hidden, pos4[1:], saved, snapshots, full_kv, provenance, model)
 

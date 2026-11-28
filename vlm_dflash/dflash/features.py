@@ -104,10 +104,11 @@ def select_capture_layers(
 class FeatureStore:
     """Random access over ``features/shard_*.pt`` described by ``index.jsonl``."""
 
-    def __init__(self, features_dir: str | Path):
+    def __init__(self, features_dir: str | Path, *, mmap: bool = False):
         self.dir = Path(features_dir)
         self.rows = read_jsonl(self.dir / "index.jsonl")
         self.manifest = read_json(self.dir / "manifest.json")
+        self.mmap = mmap
         self._shard_name = None
         self._shard = None
 
@@ -116,7 +117,14 @@ class FeatureStore:
 
     def _load_shard(self, name: str):
         if name != self._shard_name:
-            self._shard = torch.load(self.dir / name, map_location="cpu", weights_only=False)
+            path = self.dir / name
+            mmap = False
+            if self.mmap:
+                # torch.load can map its ZIP storage format. Older pickle
+                # shards are still readable with ordinary CPU loading.
+                with path.open("rb") as file:
+                    mmap = file.read(4) == b"PK\x03\x04"
+            self._shard = torch.load(path, map_location="cpu", weights_only=False, mmap=mmap)
             self._shard_name = name
         return self._shard
 
@@ -127,8 +135,8 @@ class FeatureStore:
 
 
 class FeatureDataset(Dataset):
-    def __init__(self, features_dir: str | Path):
-        self.store = FeatureStore(features_dir)
+    def __init__(self, features_dir: str | Path, *, mmap: bool = False):
+        self.store = FeatureStore(features_dir, mmap=mmap)
         self.image_token_id = None
 
     def __len__(self) -> int:

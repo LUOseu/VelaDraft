@@ -77,6 +77,8 @@ def build_draft_config(contract: dict, cfg: dict):
         "spatial_rope_interleaved": bool(contract["rope"].get("interleaved", False)),
         "visual_num_query_tokens": 0,
     }
+    if drafter.get("vela_grouped_forward"):
+        draft["dflash_config"]["vela_grouped_forward"] = True
     rope = draft.get("rope_scaling") or draft.get("rope_parameters")
     if isinstance(rope, dict) and "mrope_section" in rope:
         rope_theta = float(rope.get("rope_theta", 1000000.0))

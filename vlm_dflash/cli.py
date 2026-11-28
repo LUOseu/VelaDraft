@@ -886,7 +886,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     train.set_defaults(func=cmd_train)
 
-    opd = sub.add_parser("train-opd", help="Continue Qwen3-VL DFlash using shared-trunk branch distillation")
+    opd = sub.add_parser("train-opd", help="Continue multimodal DFlash using shared-trunk branch distillation")
     opd.add_argument("--config", required=True)
     opd.add_argument(
         "--dataset-run", required=True, type=Path, help="Prepared VelaDraft run with regen/target_data.jsonl"
@@ -902,7 +902,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--save-every", default=0, type=int, help="Periodic resume-state interval in optimizer updates"
     )
     opd.add_argument("--objective", choices=("on_policy_tv", "off_policy_tv", "edr"), default="on_policy_tv")
-    opd.add_argument("--teacher-mode", choices=("tree", "serial"), default="tree")
+    opd.add_argument(
+        "--teacher-mode", choices=("tree", "indexed", "serial"), default="tree",
+        help="Packed tree on Qwen3-VL, indexed GDN on Qwen3.5, or cached serial scoring",
+    )
     opd.add_argument("--anchors", type=int, default=4, help="Maximum differentiable anchors per row")
     opd.add_argument("--branches", type=int, default=2, help="Fresh sampled branches per anchor")
     opd.add_argument("--horizon", type=int, help="Proposal width, defaults to block_size - 1")
@@ -914,6 +917,9 @@ def build_parser() -> argparse.ArgumentParser:
         default=0.0,
         help="Increase PPS sampling probability using the causal visual probe without changing the EDR weights",
     )
+    opd.add_argument("--borrowed-visual-layers", type=int, nargs="+",
+                     help="Qwen3-VL target KV layer indices in draft-layer order for borrowed-KV TV adaptation")
+    opd.add_argument("--borrowed-visual-budget", type=int, help="maximum prefix image rows per borrowed-KV draft round")
     opd.add_argument("--set", action="append", default=[])
     opd.set_defaults(func=cmd_train_opd)
 

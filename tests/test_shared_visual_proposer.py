@@ -125,3 +125,50 @@ def test_text_only_round_matches_standard_draft_without_borrowed_image_slots():
     layer.keys = layer.keys[..., :-1]
     with pytest.raises(ValueError, match="head dimension"):
         propose(draft, target, state, ids, anchor, (2, 0))
+
+
+def test_representation_probe_compares_published_and_borrowed_at_fixed_budget():
+    from vlm_dflash.serving.shared_visual_proposer import _representation_readout
+
+    target, draft, req = _tiny_model(), tiny_draft(), _two_image_trunk()
+    state = prefill_branch_teacher(target, req)
+    record = _representation_readout(draft, target, state, req["input_ids"], 8, (2, 0), torch.tensor([4, 2]))
+    assert len(record["teacher_ids"]) == draft.block_size - 1
+    assert record["visible_visual_rows"] == 4
+    assert record["selected_visual_rows"] == 2
+    for arm in ("published_full", "published_matched", "borrowed_matched"):
+        result = record["arms"][arm]
+        hit = [x == y for x, y in zip(result["draft_ids"], record["teacher_ids"], strict=True)]
+        prefix = next((i for i, equal in enumerate(hit) if not equal), len(hit))
+        assert result["matched_prefix"] == prefix
+        assert result["slot0_hit"] == hit[0]
+
+
+def test_multiround_borrowing_keeps_greedy_output_and_draft_cache_text_only(monkeypatch):
+    from vlm_dflash.serving import shared_visual_proposer as impl
+
+    target, draft, req = _tiny_model(), tiny_draft(), _two_image_trunk()
+    prompt = req.pop("input_ids")
+    visual_count = int(prompt.eq(target.config.image_token_id).sum())
+    params = dict(
+        target=target, input_ids=prompt, target_kwargs=req, max_new_tokens=8, stop_token_ids=None,
+        temperature=0., sequential_target_verification=True, return_stats=True,
+    )
+    with torch.inference_mode():
+        expected, _ = draft.spec_generate(**params)
+    observed = []
+    reference = impl.shared_visual_kv_attention
+
+    def track(q, key, value, slots, local_k, local_v, **kwargs):
+        observed.append((key.size(1), local_k.size(2), slots.tolist()))
+        return reference(q, key, value, slots, local_k, local_v, **kwargs)
+
+    monkeypatch.setattr(impl, "shared_visual_kv_attention", track)
+    with torch.inference_mode():
+        actual, stats = draft.spec_generate(**params, borrowed_visual_layers=(2, 0))
+    assert torch.equal(expected, actual)
+    assert stats["verify_steps"] > 1
+    assert len(observed) == len(draft.layers) * stats["verify_steps"]
+    for native_length, text_and_noise_length, slots in observed:
+        assert text_and_noise_length == native_length - visual_count + draft.block_size
+        assert len(slots[0]) == visual_count

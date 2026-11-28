@@ -204,9 +204,14 @@ def _reference(q, k, v, spec, scale):
 
 
 def tri_attention(
-    query: torch.Tensor, key: torch.Tensor, value: torch.Tensor, spec: TriAttentionSpec, *, scale: float | None = None
+    query: torch.Tensor, key: torch.Tensor, value: torch.Tensor, spec: TriAttentionSpec, *, scale: float | None = None,
+    grouped_forward: bool = False,
 ) -> torch.Tensor:
-    """Post-RoPE Q [B,Hq,Q,D], K/V [B,Hkv,S+Q,D] -> attention [B,Hq,Q,D]."""
+    """Post-RoPE Q [B,Hq,Q,D], K/V [B,Hkv,S+Q,D] -> attention [B,Hq,Q,D].
+
+    On NVIDIA CUDA, ``grouped_forward`` packs query heads with a shared K/V
+    head in the forward tile.
+    """
     if query.ndim != 4 or key.ndim != 4 or value.shape != key.shape:
         raise ValueError("expected Q and matching K/V with four axes [B,H,T,D]")
     batch, heads, rows, dim = query.shape
@@ -225,4 +230,4 @@ def tri_attention(
         return _reference(query, key, value, spec, scale)
     from ._tri_attention_triton import cuda_tri_attention
 
-    return cuda_tri_attention(query, key, value, spec, scale)
+    return cuda_tri_attention(query, key, value, spec, scale, grouped_forward=grouped_forward)

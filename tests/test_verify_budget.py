@@ -101,3 +101,20 @@ def test_invalid_calibration_observations(observation):
 
     with pytest.raises(ValueError):
         estimate_prefix_survival([observation])
+
+
+def test_minimum_widths_constrain_profiles_and_include_forced_prefix_progress():
+    from vlm_dflash.serving.verify_budget import allocate_verifier_budget
+
+    # The infeasible cheap profile cannot compete with the constrained width.
+    plan = allocate_verifier_budget(((0.8, 0.5), (1.0, 1.0)), 3, {1: .001, 2: .5, 3: .625},
+                                    minimum_widths=(2, 0))
+    assert plan.widths == (2, 1)
+    assert plan.expected_progress == pytest.approx(4.2)
+    # The third slot cannot replace required width on the first request.
+    tied = allocate_verifier_budget(((0.0, 0.0), (1.0, 1.0)), 3, {3: .5}, minimum_widths=(2, 0))
+    assert tied.widths == (2, 1)
+    with pytest.raises(ValueError, match="minimum"):
+        allocate_verifier_budget(((1.0,),), 0, {0: 1.0}, minimum_widths=(1,))
+    with pytest.raises(ValueError, match="minimum"):
+        allocate_verifier_budget(((1.0,),), 1, {1: 1.0}, minimum_widths=(2,))

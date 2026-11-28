@@ -1,0 +1,262 @@
+from copy import deepcopy
+from dataclasses import replace
+from datetime import timedelta
+
+import pytest
+import torch
+from torch import distributed as dist
+from torch import multiprocessing as mp
+from transformers import Qwen3Config
+
+from vlm_dflash.dflash.draft_model import Qwen3DFlashDraftModel
+from vlm_dflash.dflash.trainer_core import DFlashTrainerModule
+
+
+def _two_rank_training(rank, rendezvous):
+    from vlm_dflash.dflash.visual_sharded_training import (
+        VisualShardedBatch,
+        visual_sharded_train_step,
+    )
+
+    torch.set_num_threads(1)
+    dist.init_process_group(
+        "gloo",
+        init_method=rendezvous,
+        rank=rank,
+        world_size=2,
+        timeout=timedelta(seconds=30),
+    )
+    try:
+        torch.manual_seed(27)
+        config = Qwen3Config(
+            vocab_size=29,
+            hidden_size=32,
+            intermediate_size=48,
+            num_hidden_layers=2,
+            num_attention_heads=4,
+            num_key_value_heads=2,
+            head_dim=8,
+            num_target_layers=4,
+            block_size=4,
+            attention_bias=True,
+            dflash_config={
+                "mask_token_id": 28,
+                "target_layer_ids": [1, 3],
+                "spatial_rope_enabled": True,
+                "spatial_rope_mode": "gated",
+                "spatial_rope_sections": [2, 1, 1],
+                "spatial_rope_interleaved": True,
+                "layer_routing_enabled": True,
+            },
+        )
+        config._attn_implementation = "sdpa"
+        draft = Qwen3DFlashDraftModel(config).train()
+        # Exercise both position tables before any training update.
+        draft.spatial_rope_gates.detach().copy_(torch.tensor([0.16, -0.24]))
+        draft.layer_route_gates.detach().copy_(torch.tensor([0.20, -0.12]))
+        reference = deepcopy(draft)
+        embed = torch.nn.Embedding(
+            config.vocab_size, config.hidden_size
+        ).requires_grad_(False)
+        head = torch.nn.Linear(
+            config.hidden_size, config.vocab_size, bias=False
+        ).requires_grad_(False)
+        gamma = 2.5
+        trainer = DFlashTrainerModule(
+            reference,
+            head,
+            embed,
+            draft.mask_token_id,
+            block_size=draft.block_size,
+            attention_backend="sdpa",
+            loss_decay_gamma=gamma,
+        )
+        optimizer = torch.optim.AdamW(draft.parameters(), lr=0.001, eps=1e-5)
+        reference_optimizer = torch.optim.AdamW(
+            reference.parameters(), lr=0.001, eps=1e-5
+        )
+
+        actual_hidden, reference_hidden, projected_rows = [], [], []
+        draft.register_forward_hook(
+            lambda _layer, _args, value: actual_hidden.append(value.detach())
+        )
+        reference.register_forward_hook(
+            lambda _layer, _args, value: reference_hidden.append(value.detach())
+        )
+        for layer in draft.layers:
+            layer.self_attn.k_proj.register_forward_pre_hook(
+                lambda _layer, args: projected_rows.append(args[0].size(1))
+            )
+
+        seq = 17
+        input_ids = torch.randint(config.vocab_size - 1, (seq,))
+        loss_mask = torch.ones(seq)
+        loss_mask[[1, 2, 7, 14]] = 0
+        loss_mask[8] = 0.25
+        positions = torch.arange(seq)
+        mrope = torch.stack((positions // 3, positions % 5, positions // 2))
+        anchors = torch.tensor([1, 6, 11])
+        visual_positions = torch.tensor([1, 3, 4, 6, 10, 12, 15])
+        text_positions = positions[~torch.isin(positions, visual_positions)]
+        # Ragged work, a visual-only rank, and a rank with no visual/text/query rows.
+        for case in range(3):
+            if case == 2:
+                visual = positions if rank == 0 else positions[:0]
+                text = positions[:0]
+            else:
+                visual, text = visual_positions[rank::2], text_positions
+            anchor_indices = (
+                torch.tensor([0, 2] if rank == 0 else [1])
+                if case == 0
+                else torch.arange(3)
+                if rank == 0
+                else positions[:0]
+            )
+            features = torch.randn(seq, draft.fc.in_features).requires_grad_()
+            visual_features = features.detach()[visual].requires_grad_()
+            shard = VisualShardedBatch(
+                input_ids=input_ids,
+                loss_mask=loss_mask,
+                anchors=anchors[anchor_indices],
+                visual_positions=visual,
+                visual_hidden=visual_features,
+                text_positions=text,
+                text_hidden=features.detach()[text],
+                multimodal_position_ids=mrope,
+            )
+            reference_optimizer.zero_grad(set_to_none=True)
+            expected = trainer(
+                input_ids=input_ids.unsqueeze(0),
+                loss_mask=loss_mask.unsqueeze(0),
+                hidden_states=features.unsqueeze(0),
+                anchor_table=(anchors[None], torch.ones_like(anchors[None]).bool()),
+                multimodal_position_ids=mrope.unsqueeze(1),
+            )
+            expected.loss.backward()
+            reference_optimizer.step()
+
+            projected_rows.clear()
+            actual = visual_sharded_train_step(
+                draft,
+                shard,
+                optimizer,
+                embed_tokens=embed,
+                lm_head=head,
+                loss_decay_gamma=gamma,
+                visual_chunk_rows=2,
+                ce_chunk_rows=2,
+            )
+            assert (
+                projected_rows
+                == [
+                    visual.numel() + text.numel(),
+                    anchor_indices.numel() * draft.block_size,
+                ]
+                * 2
+            )
+            assert all(
+                layer.self_attn.last_attention_backend_info["effective_backend"]
+                == "visual_sharded"
+                for layer in draft.layers
+            )
+            torch.testing.assert_close(actual.loss, expected.loss, rtol=2e-6, atol=2e-6)
+            torch.testing.assert_close(actual.loss_weight, expected.loss_weight)
+            local_hidden = reference_hidden[-1].view(
+                3, draft.block_size, config.hidden_size
+            )[anchor_indices]
+            torch.testing.assert_close(
+                actual_hidden[-1],
+                local_hidden.reshape(1, -1, config.hidden_size),
+                rtol=2e-5,
+                atol=3e-6,
+            )
+            torch.testing.assert_close(
+                visual_features.grad, features.grad[visual], rtol=1e-4, atol=2e-6
+            )
+            for (name, param), ref_param in zip(
+                draft.named_parameters(), reference.parameters(), strict=True
+            ):
+                torch.testing.assert_close(
+                    param.grad, ref_param.grad, rtol=1e-4, atol=3e-6, msg=f"{name} grad"
+                )
+                torch.testing.assert_close(
+                    param, ref_param, rtol=1e-4, atol=3e-6, msg=f"{name} update"
+                )
+
+        with pytest.raises(ValueError, match="supervised draft slot"):
+            visual_sharded_train_step(
+                draft,
+                replace(shard, loss_mask=loss_mask * 0),
+                optimizer,
+                embed_tokens=embed,
+                lm_head=head,
+            )
+        assert all(optimizer.state[param]["step"] == 3 for param in draft.parameters())
+    finally:
+        dist.destroy_process_group()
+
+
+@pytest.mark.skipif(
+    not dist.is_available() or not dist.is_gloo_available(), reason="Requires Gloo"
+)
+def test_visual_sharded_model_gradients_and_adamw_updates_match_dense_training(
+    tmp_path,
+):
+    mp.spawn(
+        _two_rank_training,
+        args=((tmp_path / "rendezvous").as_uri(),),
+        nprocs=2,
+        join=True,
+    )
+
+
+def test_offline_visual_shard_selects_owned_rows_before_layer_reorder():
+    from scripts.train_visual_sharded import _capture_record_shard
+
+    ids = torch.tensor([3, 9, 9, 4, 11, 11, 5, 6, 7])
+    offsets = torch.arange(len(ids))
+    hidden = torch.stack((offsets, offsets + 10, offsets + 20, offsets + 30), dim=-1).float()
+    record = dict(input_ids=ids, loss_mask=torch.tensor([0, 0, 0, 0, 0, 0, 1, 1, 1.]),
+                  hidden=hidden, position3=offsets.expand(3, -1))
+    plans = [
+        _capture_record_shard(record, visual_token_ids=(9, 11), capture_layers=[1, 4], draft_layers=[4],
+                              anchor_count=2, block_size=3, seed=2, rank=rank, world=2, device="cpu")
+        for rank in (0, 1)
+    ]
+    assert all(plan is not None for plan in plans)
+    visual = torch.cat([plan.visual_positions for plan in plans])
+    assert visual.tolist() == [1, 2, 4, 5]
+    torch.testing.assert_close(
+        torch.cat([plan.visual_hidden for plan in plans]), hidden[visual, 2:]
+    )
+    assert torch.cat([plan.anchors for plan in plans]).tolist() == [6]
+    for plan in plans:
+        assert plan.text_positions.tolist() == [0, 3, 6, 7, 8]
+        torch.testing.assert_close(plan.text_hidden, hidden[plan.text_positions, 2:])
+
+
+def test_visual_sharded_weights_record_new_objective_and_keep_parent_lineage():
+    from scripts.train_visual_sharded import _visual_sharded_checkpoint
+
+    parent = {
+        "format": "vlm-dflash-ckpt-v1", "algorithm": "dflash", "draft_config": {"fixture": True},
+        "identity": {"model_fingerprint": "target"}, "mask_token_id": 7, "block_size": 8,
+        "target_layer_ids": [1, 4], "capture_layer_ids": [1, 4], "attention_backend": "sdpa",
+        "feature_mode": "online", "objective_profile": "on_policy_tv", "step": 22,
+        "on_policy_training": {"borrowed_visual_kv": {"visual_budget": 128}},
+        "train_recipe": {"name": "opd_tv"}, "feature_store_digest": "parent digest",
+    }
+    weights = {"x": torch.ones(1)}
+    got = _visual_sharded_checkpoint(
+        parent, weights, steps=5, anchors=4, loss_decay_gamma=7., capture_layers=[1, 4, 7],
+        head_mode="target_lm_head", feature_digest="new digest", checkpoint_sha256="previous sha",
+        context_parallel_size=2,
+    )
+    assert got["model"] is weights and got["step"] == 5
+    assert got["feature_mode"] == "offline" and got["feature_store_digest"] == "new digest"
+    assert got["objective_profile"] == "controlled_ce" and got["training_attention_backend"] == "visual_sharded"
+    assert got["capture_layer_ids"] == [1, 4, 7]
+    assert "on_policy_training" not in got and "train_recipe" not in got
+    assert got["source_checkpoint"]["step"] == 22
+    assert got["source_checkpoint"]["sha256"] == "previous sha"
+    assert got["source_checkpoint"]["on_policy_training"] == parent["on_policy_training"]

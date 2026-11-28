@@ -1121,15 +1121,16 @@ class DFlashTrainerModule(nn.Module):
                 device=block_mask.device, dtype=block_mask.dtype
             ).view(-1, 1, 1)
         blocks_per_sample = block_keep_mask.sum(dim=1)
+        kept_blocks = int(blocks_per_sample.sum())
         self.last_workload = {
             "microbatches": 1,
             "samples": bsz,
             "allocated_blocks": bsz * n,
-            "kept_blocks": int(blocks_per_sample.sum()),
+            "kept_blocks": kept_blocks,
             "max_sample_blocks": int(blocks_per_sample.max()),
             "allocated_rows": bsz * n * bs,
             "backbone_rows": bsz * n * bs,
-            "kept_rows": int(blocks_per_sample.sum()) * bs,
+            "kept_rows": kept_blocks * bs,
             "effective_positions": int((block_mask[:, :, self.first_supervised_slot :] > 0).sum()),
         }
 

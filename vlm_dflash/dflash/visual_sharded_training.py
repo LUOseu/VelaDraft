@@ -1,0 +1,264 @@
+"""Fixed-anchor DFlash training with one visual shard per context rank."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+import torch
+from torch import distributed as dist
+from torch import nn
+from torch.distributed.tensor import DTensor
+
+from .chunked_ce import chunked_block_ce
+from .decay_loss import DFlashDecayLoss
+from .draft_model import Qwen3DFlashDraftModel
+from .mask import VisualShardSpec
+
+
+@dataclass(frozen=True)
+class VisualShardedBatch:
+    """One rank's inputs for one unpadded, unpacked reference sequence.
+
+    All ranks share the original [S] token IDs and loss mask, [T] text
+    positions and [T, F] text features, and optional [3, S] multimodal
+    positions. Visual positions [V] and features [V, F] are disjoint pieces
+    of the original visual rows, with each row owned by exactly one rank.
+    Both kinds of features concatenate the draft's selected target layers
+    in model order. Positions index the original sequence even when RoPE
+    uses different coordinates. Anchors [A] own whole blocks and partition
+    the reference's fixed anchor table across ranks. V and A may be zero.
+    """
+
+    input_ids: torch.Tensor
+    loss_mask: torch.Tensor
+    anchors: torch.Tensor
+    visual_positions: torch.Tensor
+    visual_hidden: torch.Tensor
+    text_positions: torch.Tensor
+    text_hidden: torch.Tensor
+    multimodal_position_ids: torch.Tensor | None = None
+
+
+@dataclass(frozen=True)
+class VisualShardedStep:
+    loss: torch.Tensor
+    loss_weight: torch.Tensor
+
+
+def _validate_batch(draft: Qwen3DFlashDraftModel, batch: VisualShardedBatch) -> None:
+    seq_len = batch.input_ids.numel()
+    if batch.input_ids.ndim != 1 or batch.input_ids.dtype != torch.long or not seq_len:
+        raise ValueError("A nonempty int64 input_ids vector is required.")
+    if (
+        batch.loss_mask.shape != (seq_len,)
+        or batch.loss_mask.requires_grad
+        or not torch.isfinite(batch.loss_mask).all()
+        or (batch.loss_mask < 0).any()
+    ):
+        raise ValueError(
+            "loss_mask must contain fixed nonnegative weights for each input token."
+        )
+    features = (batch.visual_hidden, batch.text_hidden)
+    context_positions = (batch.visual_positions, batch.text_positions)
+    for positions in (*context_positions, batch.anchors):
+        if (
+            positions.ndim != 1
+            or positions.dtype != torch.long
+            or ((positions < 0) | (positions >= seq_len)).any()
+        ):
+            raise ValueError(
+                "Text rows, visual rows, and anchors must index the original sequence."
+            )
+    for hidden, positions in zip(features, context_positions, strict=True):
+        if (
+            hidden.shape != (positions.numel(), draft.fc.in_features)
+            or not hidden.is_floating_point()
+        ):
+            raise ValueError(
+                "Each feature tensor must contain one concatenated target feature per position."
+            )
+    tensors = (
+        batch.input_ids,
+        batch.loss_mask,
+        batch.anchors,
+        *features,
+        *context_positions,
+    )
+    mrope = batch.multimodal_position_ids
+    if mrope is not None:
+        if mrope.shape != (3, seq_len) or mrope.dtype != torch.long:
+            raise ValueError(
+                "multimodal_position_ids must have int64 shape [3, sequence]."
+            )
+        tensors += (mrope,)
+    elif draft.spatial_rope_enabled:
+        raise ValueError("Spatial RoPE requires multimodal_position_ids on each rank.")
+    if any(t.device != draft.fc.weight.device for t in tensors):
+        raise ValueError(
+            "The rank-local batch and draft must reside on the same device."
+        )
+
+
+def _sharded_forward(draft, batch, embed_tokens, positions, visual_chunk_rows):
+    context_positions = torch.cat((batch.visual_positions, batch.text_positions))
+    context = torch.cat((batch.visual_hidden, batch.text_hidden)).unsqueeze(0)
+    noise_ids = torch.full_like(positions, draft.mask_token_id)
+    noise_ids[:, 0] = batch.input_ids[batch.anchors]
+    with torch.no_grad():
+        noise = embed_tokens(noise_ids.reshape(1, -1))
+
+    cutoffs = batch.anchors.repeat_interleave(draft.block_size)
+    owners = torch.arange(
+        batch.anchors.numel(), device=positions.device
+    ).repeat_interleave(draft.block_size)
+    text_visible = batch.text_positions[None, :] < cutoffs[:, None]
+    noise_visible = owners[None, :] == owners[:, None]
+    spec = VisualShardSpec(
+        batch.visual_positions,
+        cutoffs,
+        torch.cat((text_visible, noise_visible), dim=-1),
+        visual_chunk_rows,
+    )
+
+    mrope = None
+    if draft.spatial_rope_enabled:
+        source = batch.multimodal_position_ids
+        assert source is not None
+        offsets = positions - batch.anchors[:, None]
+        context_mrope = source[:, context_positions]
+        noise_mrope = source[:, batch.anchors, None] + offsets
+        mrope = torch.cat((context_mrope, noise_mrope.flatten(1)), dim=-1).unsqueeze(1)
+    return draft(
+        position_ids=torch.cat((context_positions, positions.flatten())).unsqueeze(0),
+        multimodal_position_ids=mrope,
+        attention_mask=spec,
+        noise_embedding=noise,
+        target_hidden=context,
+    )
+
+
+def visual_sharded_train_step(
+    draft: Qwen3DFlashDraftModel,
+    batch: VisualShardedBatch,
+    optimizer: torch.optim.Optimizer,
+    *,
+    embed_tokens: nn.Module,
+    lm_head: nn.Module,
+    loss_decay_gamma: float | None = 7.0,
+    visual_chunk_rows: int = 256,
+    ce_chunk_rows: int = 128,
+) -> VisualShardedStep:
+    """Run one globally normalized DFlash CE update across the default process group.
+
+    A group processes the same reference on every rank in lockstep. Callers
+    supply identical plain draft replicas, frozen target heads and optimizer
+    states. Local objectives use the global decay-weight denominator. The
+    attention backward sends visual contributions to their owners. After it
+    finishes, summing the replicated parameter gradients once produces the
+    gradient for the full reference. DDP, FSDP, and gradient accumulation
+    are outside this step's contract. Every rank participates even when it
+    owns no supervised tokens or no query blocks.
+    """
+    if not dist.is_available() or not dist.is_initialized():
+        raise RuntimeError(
+            "Initialize torch.distributed before visual-sharded training."
+        )
+    if (
+        type(draft) is not Qwen3DFlashDraftModel
+        or not draft.training
+        or not torch.is_grad_enabled()
+        or draft.block_size < 2
+        or draft.mask_token_id is None
+        or draft.sample_from_anchor
+        or draft.inference_in_block_causal
+        or draft.projector_type is not None
+        or draft.visual_conditioning_enabled
+        or draft.config.attention_dropout
+        or draft.is_gradient_checkpointing
+    ):
+        raise ValueError(
+            "Use a plain fixed-anchor DFlash draft in train mode with grad enabled, zero attention "
+            "dropout, and no decoder checkpointing."
+        )
+    if (
+        "dynamic" in draft.rotary_emb.rope_type
+        or draft.rotary_emb.rope_type == "longrope"
+    ):
+        raise ValueError(
+            "Visual-sharded training requires sequence-length-independent RoPE frequencies."
+        )
+    if visual_chunk_rows < 1 or ce_chunk_rows < 1:
+        raise ValueError("Visual and CE chunk sizes must be positive.")
+    if loss_decay_gamma is not None and (
+        not math.isfinite(loss_decay_gamma) or loss_decay_gamma <= 0
+    ):
+        raise ValueError("Loss decay gamma must be positive and finite or None.")
+    if any(
+        p.requires_grad or isinstance(p, DTensor)
+        for module in (embed_tokens, lm_head)
+        for p in module.parameters()
+    ):
+        raise ValueError(
+            "The target embedding and vocabulary head must be frozen and unsharded."
+        )
+    trainable = tuple(p for p in draft.parameters() if p.requires_grad)
+    optimizer_params = {
+        id(p)
+        for group in optimizer.param_groups
+        for p in group["params"]
+        if p.requires_grad
+    }
+    if not trainable or optimizer_params != {id(p) for p in trainable}:
+        raise ValueError(
+            "The optimizer must cover exactly the draft's trainable parameters."
+        )
+    _validate_batch(draft, batch)
+
+    positions = batch.anchors[:, None] + torch.arange(
+        draft.block_size, device=batch.input_ids.device
+    )
+    label_positions = positions[:, 1:]
+    safe_positions = label_positions.clamp(max=batch.input_ids.numel() - 1)
+    targets = batch.input_ids[safe_positions].reshape(1, -1)
+    mask = (
+        batch.loss_mask[safe_positions].float()
+        * (label_positions < batch.input_ids.numel())
+    ).reshape(1, -1)
+    loss_fn = DFlashDecayLoss(
+        loss_gamma=loss_decay_gamma, normalize="tokens", weight_dtype="fp32"
+    )
+    weights = loss_fn._decay_weights(
+        mask.size(1), draft.block_size, mask.device, mask.dtype
+    )
+    loss_weight = (mask * weights).sum()
+    dist.all_reduce(loss_weight, op=dist.ReduceOp.SUM)
+    if not loss_weight.item():
+        raise ValueError(
+            "A supervised draft slot is required somewhere in the context group."
+        )
+    denominator = loss_weight + 1e-6
+
+    optimizer.zero_grad(set_to_none=True)
+    hidden = _sharded_forward(draft, batch, embed_tokens, positions, visual_chunk_rows)
+    hidden = hidden.view(
+        batch.anchors.numel(), draft.block_size, draft.config.hidden_size
+    )[:, 1:]
+    hidden = hidden.reshape(1, -1, draft.config.hidden_size)
+    local, _ = chunked_block_ce(
+        hidden,
+        lm_head,
+        targets,
+        mask,
+        loss_fn=loss_fn,
+        block_size=draft.block_size,
+        chunk_size=ce_chunk_rows,
+        counter=lambda **_: None,
+    )
+    (local.total_loss / denominator).backward()
+    for parameter in trainable:
+        dist.all_reduce(parameter.grad, op=dist.ReduceOp.SUM)
+    numerator = local.total_loss.detach().clone()
+    dist.all_reduce(numerator, op=dist.ReduceOp.SUM)
+    optimizer.step()
+    return VisualShardedStep(loss=numerator / denominator, loss_weight=loss_weight)

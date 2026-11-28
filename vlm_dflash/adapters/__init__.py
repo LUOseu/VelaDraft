@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from .base import AdapterInfo, VLMAdapter, require_cache_crop_rollback
 from .qwen25_vl import Qwen25VLAdapter
-from .qwen3_5_moe import Qwen35MoeAdapter
+from .qwen3_5_moe import Qwen35Adapter, Qwen35MoeAdapter
 from .qwen3_vl import Qwen3VLAdapter
 from .smolvlm import SmolVLMAdapter
 
-_ADAPTERS: tuple[VLMAdapter, ...] = (Qwen25VLAdapter(), Qwen3VLAdapter(), Qwen35MoeAdapter(), SmolVLMAdapter())
+_ADAPTERS: tuple[VLMAdapter, ...] = (
+    Qwen25VLAdapter(), Qwen3VLAdapter(), Qwen35Adapter(), Qwen35MoeAdapter(), SmolVLMAdapter(),
+)
 
 
 class UnknownTargetError(RuntimeError):
@@ -59,6 +61,7 @@ __all__ = [
     "AdapterInfo",
     "VLMAdapter",
     "Qwen25VLAdapter",
+    "Qwen35Adapter",
     "Qwen35MoeAdapter",
     "Qwen3VLAdapter",
     "SmolVLMAdapter",

@@ -94,6 +94,8 @@ def validate_runtime_config(cfg: dict, *, require_devices: bool = False) -> None
         raise ValueError("vela_backward=kv_owner requires exact vela_attn")
     if top_k and drafter.get("attention_backend") != "vela_attn":
         raise ValueError("visual_top_k requires drafter.attention_backend=vela_attn")
+    if drafter.get("vela_grouped_forward") and drafter.get("attention_backend") != "vela_attn":
+        raise ValueError("vela_grouped_forward requires drafter.attention_backend=vela_attn")
     from .dflash.visual_objective import validate_visual_objective
 
     strength = drafter.get("visual_loss_lambda", 0.)

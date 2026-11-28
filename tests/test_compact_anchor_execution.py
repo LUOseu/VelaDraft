@@ -133,3 +133,15 @@ def test_direct_constructor_fails_closed_for_recipe_specific_losses():
 def test_compaction_avoids_embedding_invalid_blocks():
     _, _, counts = run("compact", "sdpa")
     assert counts["observed_embed_rows"] == counts["backbone_rows"] == counts["kept_rows"]
+
+
+def test_grouped_forward_option_binds_training_geometry():
+    from vlm_dflash.config import validate_runtime_config
+    from vlm_dflash.training_plan import training_plan_digest
+
+    base = {"drafter": {"attention_backend": "vela_attn"}}
+    grouped = {"drafter": {**base["drafter"], "vela_grouped_forward": True}}
+    validate_runtime_config(grouped)
+    assert training_plan_digest(base, "dflash") != training_plan_digest(grouped, "dflash")
+    with pytest.raises(ValueError, match="vela_grouped_forward"):
+        validate_runtime_config({"drafter": {"attention_backend": "sdpa", "vela_grouped_forward": True}})

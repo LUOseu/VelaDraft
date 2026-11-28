@@ -17,6 +17,7 @@ import json
 import math
 import os
 import time
+from functools import partial
 from pathlib import Path
 
 import torch
@@ -71,6 +72,38 @@ def _make_optimizer_and_scheduler(parameters, train_cfg: dict, total_steps: int,
         return min_lr_ratio + (1.0 - min_lr_ratio) * 0.5 * (1.0 + math.cos(math.pi * min(1.0, progress)))
 
     return optimizer, torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
+
+
+@torch.no_grad()
+def _step_with_master_weights(pairs, optimizer, scheduler, max_grad_norm, *, copy_foreach):
+    """Apply the update to FP32 masters and copy them back to the compute weights."""
+    sources, destinations = [], []
+    for parameter, master in pairs:
+        grad = None if parameter.grad is None else parameter.grad.detach()
+        if copy_foreach and grad is not None and grad.dtype != master.dtype:
+            master.grad = torch.empty_like(grad, dtype=master.dtype)
+            sources.append(grad)
+            destinations.append(master.grad)
+        else:
+            master.grad = None if grad is None else grad.float()
+        parameter.grad = None
+    if sources:
+        torch._foreach_copy_(destinations, sources)
+        # Gradients in the draft dtype are no longer needed for the update.
+        sources.clear()
+        destinations.clear()
+        del grad
+    norm = torch.nn.utils.clip_grad_norm_([master for _, master in pairs], max_grad_norm)
+    optimizer.step()
+    scheduler.step()
+    optimizer.zero_grad(set_to_none=True)
+    if copy_foreach:
+        draft_weights, master_weights = zip(*pairs, strict=True)
+        torch._foreach_copy_(draft_weights, master_weights)
+    else:
+        for parameter, master in pairs:
+            parameter.copy_(master)
+    return norm
 
 
 def compute_total_steps(dataset_len: int, train_cfg: dict, steps: int | None = None) -> int:
@@ -446,6 +479,9 @@ def run_training_loop(
     accumulation = max(1, int(train_cfg.get("grad_accumulation_steps", 1)))
     log_every = int(train_cfg.get("log_every_steps", 10))
     max_grad_norm = float(train_cfg.get("max_grad_norm", 1.0))
+    master_copy_foreach = bool(train_cfg.get("master_copy_foreach", False))
+    if master_copy_foreach and not hasattr(torch, "_foreach_copy_"):
+        raise ValueError("train.master_copy_foreach requires a PyTorch build with foreach copy.")
     regroup_cfg = train_cfg.get("regroup") or {}
     regroup_mode = regroup_cfg.get("mode") if isinstance(regroup_cfg, dict) else None
     regroup = None
@@ -552,7 +588,7 @@ def run_training_loop(
             batch_size=micro_batch,
             shuffle=shuffle,
             generator=generator,
-            collate_fn=lambda batch: collate_features(batch, image_token_id),
+            collate_fn=partial(collate_features, image_token_id=image_token_id),
             drop_last=False,
             num_workers=num_workers,
             pin_memory=pin_memory,
@@ -598,6 +634,9 @@ def run_training_loop(
         name: parameter.detach().float().clone().requires_grad_(True)
         for name, parameter in module.draft_model.named_parameters()
     }
+    parameter_pairs = tuple(
+        (parameter, master_parameters[name]) for name, parameter in module.draft_model.named_parameters()
+    )
     optimizer, scheduler = _make_optimizer_and_scheduler(
         list(master_parameters.values()), train_cfg, total_steps, device=device
     )
@@ -837,18 +876,9 @@ def run_training_loop(
                                 f"grad_norm={group['grad_norm']:.4g}"
                             )
                 optim_started = time.perf_counter()
-                with torch.no_grad():
-                    for name, parameter in module.draft_model.named_parameters():
-                        master = master_parameters[name]
-                        master.grad = None if parameter.grad is None else parameter.grad.detach().float()
-                        parameter.grad = None
-                grad_norm = torch.nn.utils.clip_grad_norm_(list(master_parameters.values()), max_grad_norm)
-                optimizer.step()
-                scheduler.step()
-                optimizer.zero_grad(set_to_none=True)
-                with torch.no_grad():
-                    for name, parameter in module.draft_model.named_parameters():
-                        parameter.copy_(master_parameters[name])
+                grad_norm = _step_with_master_weights(
+                    parameter_pairs, optimizer, scheduler, max_grad_norm, copy_foreach=master_copy_foreach
+                )
                 instrument.optim_s += time.perf_counter() - optim_started
                 step += 1
                 row = {
@@ -1369,17 +1399,17 @@ def train_dflash(
                     online_source.set_phase("train")
         else:
             features_dir = Path(features_dir) if features_dir is not None else run_dir / "features"
-            dataset = FeatureDataset(features_dir)
+            dataset_factory = partial(FeatureDataset, features_dir, mmap=bool(train_cfg.get("offline_feature_mmap", False)))
+            dataset = dataset_factory()
+            manifest = dataset.store.manifest
             if limit is not None:
                 dataset = Subset(dataset, list(range(min(limit, len(dataset)))))
-            manifest = FeatureDataset(features_dir).store.manifest
             assert_source_identity(identity_from_contract(contract), manifest["identity"], "train vs features")
             # Resume/provenance digest: content-only over the manifest, index and
             # shard/head bytes (absolute model paths are audit info; moving the
             # same store to another directory must not invalidate a resume), and
             # versioned so a changed digest scheme refuses instead of mis-matching.
             feature_source_digest = offline_feature_digest(features_dir)
-            dataset_factory = lambda: FeatureDataset(features_dir)
             log(
                 f"train: features from {features_dir.resolve()} "
                 f"({manifest.get('num_samples')} samples, seq {manifest.get('seq_length')}, "
@@ -1655,7 +1685,7 @@ def train_dflash(
             # train.stop_at_step: a bounded segment (init state, timing window,
             # pilot). The resumable state is written; no final checkpoint or
             # post-training diagnostics, and the train stage is not recorded.
-            partial = {
+            partial_summary = {
                 **output["summary"],
                 "partial": True,
                 "overfit_sanity": overfit,
@@ -1665,8 +1695,8 @@ def train_dflash(
                 "draft_device": str(device),
                 "feature_source": online_source.summary() if online_source is not None else None,
             }
-            write_json(train_dir / "train_summary.json", partial)
-            return partial
+            write_json(train_dir / "train_summary.json", partial_summary)
+            return partial_summary
         torch.save({**checkpoint_common, "step": output["summary"]["steps"], "model": module.draft_model.state_dict()},
                    train_dir / "ckpt_final.pt")
 
