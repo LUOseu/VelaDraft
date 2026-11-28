@@ -117,14 +117,33 @@ def correction_batch(batch, table, cheap, group, block_size):
     return subset, table, cheap[:, :width]
 
 
-class AdamReplay:
-    """Keep exactly one arm's FP32 masters/moments on the accelerator during a timed update."""
+class ControlAdamW:
+    """Apply each accumulated FP32 gradient to one set of FP32 master weights."""
+
     def __init__(self, module, train, device):
         self.device = device
         self.draft = [p for p in module.draft_model.parameters() if p.requires_grad]
         self.masters = [p.detach().float().clone().requires_grad_(True) for p in self.draft]
         self.sizes = [p.numel() for p in self.masters]
-        self.optimizer, _ = _make_optimizer_and_scheduler(self.masters, {**train, "lr": 0.}, 1, device)
+        self.optimizer, _ = _make_optimizer_and_scheduler(self.masters, {**train, "warmup_ratio": 0.}, 1, device)
+
+    @torch.no_grad()
+    def step(self, gradient, active, clip):
+        for p, g, connected in zip(self.masters, gradient.split(self.sizes), active):
+            p.grad = g.view_as(p) if connected else None
+        norm = torch.nn.utils.clip_grad_norm_(self.masters, clip)
+        self.optimizer.step()
+        self.optimizer.zero_grad(set_to_none=True)
+        for draft, master in zip(self.draft, self.masters):
+            draft.copy_(master)
+        return norm
+
+
+class AdamReplay(ControlAdamW):
+    """Keep exactly one arm's moments on the accelerator during a fixed-weight update."""
+
+    def __init__(self, module, train, device):
+        super().__init__(module, {**train, "lr": 0.}, device)
         self.host = {}
 
     def load(self, arm):
@@ -140,17 +159,6 @@ class AdamReplay:
             self.optimizer.state[p] = dict(step=torch.tensor(step, device=step_device),
                                            exp_avg=m.view_as(p), exp_avg_sq=v.view_as(p))
 
-    @torch.no_grad()
-    def step(self, gradient, active, clip):
-        for p, g, connected in zip(self.masters, gradient.split(self.sizes), active):
-            p.grad = g.view_as(p) if connected else None
-        norm = torch.nn.utils.clip_grad_norm_(self.masters, clip)
-        self.optimizer.step()
-        self.optimizer.zero_grad(set_to_none=True)
-        for draft, master in zip(self.draft, self.masters):
-            draft.copy_(master)
-        return norm
-
     def save(self, arm):
         steps = [float(self.optimizer.state[p]["step"]) for p in self.masters]
         self.optimizer.state.clear()
@@ -165,7 +173,8 @@ class AdamReplay:
         return v
 
 
-def run_arm(module, batch, table, arm, clip, draw=None, *, rng=None, fractions=(.5, .5), adam=None):
+def run_arm(module, batch, table, arm, clip, draw=None, *, rng=None, fractions=(.5, .5), adam=None,
+            return_gradient=True):
     """Run fresh forwards/backwards for one arm, including the cheap base inside every HT timing."""
     device = batch["input_ids"].device
     params = [p for p in module.draft_model.parameters() if p.requires_grad]
@@ -260,7 +269,7 @@ def run_arm(module, batch, table, arm, clip, draw=None, *, rng=None, fractions=(
         record["cheap_context_tokens"] = (cheap >= 0).sum(1).tolist()
     if draw is not None:
         record["draw"] = draw
-    return gradient.cpu(), record
+    return gradient.cpu() if return_gradient else None, record
 
 
 def compare_gradients(full, other, full_scale, other_scale, v_full, v_other, step):
@@ -295,7 +304,7 @@ def compare_gradients(full, other, full_scale, other_scale, v_full, v_other, ste
                 adam_denominator_mean=totals["d_mean"] / length)
 
 
-def load_sources(args, cfg):
+def load_sources(args, cfg, *, include_parent_step=False):
     contract = json.loads(args.contract.read_text())
     dataset = FeatureDataset(args.features)
     identity = identity_from_contract(contract)
@@ -320,7 +329,50 @@ def load_sources(args, cfg):
             or not module.draft_model.spatial_rope_enabled or module.draft_model.visual_conditioning_enabled
             or getattr(config, "attention_dropout", 0.)):
         raise ValueError("control requires deterministic, unrouted fixed-anchor spatial DFlash with controlled CE")
+    if include_parent_step:
+        return contract, dataset, module, ckpt.get("step")
     return contract, dataset, module
+
+
+def load_control_config(args):
+    cfg = apply_overrides(load_config(args.config), args.set)
+    train = cfg["train"]
+    alg = cfg.get("algorithm", "dflash")
+    if (alg.get("name") if isinstance(alg, dict) else alg) != "dflash":
+        raise ValueError("select DFlash for this control")
+    if int(train.get("grad_accumulation_steps", 1)) != 1:
+        raise ValueError("the control measures one logical batch per update; set train.grad_accumulation_steps=1")
+    if (train.get("regroup") or {}).get("mode") not in (None, "", "none", "null", "off"):
+        raise ValueError("this benchmark controls physical groups; disable train.regroup")
+    train.update(feature_mode="offline", seed=args.seed)
+    return cfg
+
+
+def place_module(module, train, device):
+    compute_dtype = {"float32": torch.float32, "bfloat16": torch.bfloat16}[train.get("draft_dtype", "bfloat16")]
+    if any(x.weight.dtype != compute_dtype for x in (module.embed_tokens, module.lm_head)):
+        raise ValueError("frozen target embedding/head dtype differs from train.draft_dtype")
+    module.to(device).train()
+    module.draft_model.to(compute_dtype)
+    module.embed_tokens.to(device)
+    module.lm_head.to(device)
+
+
+def load_batch(dataset, indices, image_token_id, device):
+    items = [dataset[i] for i in indices]
+    cpu = collate_features(items, image_token_id)
+    batch = {k: cpu[k].to(device) for k in ("input_ids", "loss_mask", "hidden", "image_mask", "position3")}
+    batch["lengths"] = cpu["lengths"]
+    return batch, [item["sample_id"] for item in items]
+
+
+def worktree_source_digest(*additional_scripts):
+    source = hashlib.sha256()
+    files = [Path(__file__).resolve(), *additional_scripts, *sorted((ROOT / "vlm_dflash").rglob("*.py"))]
+    for file in files:
+        source.update(file.relative_to(ROOT).as_posix().encode())
+        source.update(file.read_bytes())
+    return source.hexdigest()
 
 
 def main(argv=None):
@@ -341,29 +393,22 @@ def main(argv=None):
             or not 0 < args.image_fraction <= 1 or not 0 < args.anchor_fraction <= 1):
         p.error("use positive updates/threads, nonnegative warmup, unique draw seeds, and fractions in (0, 1]")
     torch.set_num_threads(args.host_threads)
-    cfg = apply_overrides(load_config(args.config), args.set)
+    try:
+        cfg = load_control_config(args)
+    except ValueError as err:
+        p.error(str(err))
     train = cfg["train"]
-    alg = cfg.get("algorithm", "dflash")
-    if (alg.get("name") if isinstance(alg, dict) else alg) != "dflash":
-        p.error("select DFlash for this control")
-    if int(train.get("grad_accumulation_steps", 1)) != 1:
-        p.error("the control measures one logical batch per update; set train.grad_accumulation_steps=1")
-    if (train.get("regroup") or {}).get("mode") not in (None, "", "none", "null", "off"):
-        p.error("this benchmark controls physical groups; disable train.regroup")
-    train.update(feature_mode="offline", lr=0., seed=args.seed)
+    train["lr"] = 0.
     train["betas"] = [float(train.get("betas", [.9, BETA2])[0]), BETA2]
     validate_runtime_config(cfg, require_devices=True)
     device = torch.device(train.get("device", "cuda:0"))
     runtime.seed_all(args.seed, device)
     contract, dataset, module = load_sources(args, cfg)
     gc.collect()
-    compute_dtype = {"float32": torch.float32, "bfloat16": torch.bfloat16}[train.get("draft_dtype", "bfloat16")]
-    if any(x.weight.dtype != compute_dtype for x in (module.embed_tokens, module.lm_head)):
-        p.error("frozen target embedding/head dtype differs from train.draft_dtype")
-    module.to(device).train()
-    module.draft_model.to(compute_dtype)
-    module.embed_tokens.to(device)
-    module.lm_head.to(device)
+    try:
+        place_module(module, train, device)
+    except ValueError as err:
+        p.error(str(err))
     adam = AdamReplay(module, train, device)
     args.out.mkdir(parents=True, exist_ok=False)
     batch_size = int(train.get("micro_batch_size", 8))
@@ -372,18 +417,14 @@ def main(argv=None):
         p.error("max_grad_norm must be finite and positive")
     rngs = {f"ht_{seed}": random.Random(seed) for seed in args.draw_seeds}
     order = torch.randperm(len(dataset), generator=torch.Generator().manual_seed(args.seed)).tolist()
+    image_token_id = int(contract["tokens"]["image_token_id"])
     runtime.seed_all(args.seed, device)
     series, skipped = defaultdict(list), []
     step = 0
     with (args.out / "updates.jsonl").open("x", buffering=1) as log:
         for off in range(0, len(order), batch_size):
             indices = order[off:off + batch_size]
-            items = [dataset[i] for i in indices]
-            ids = [item["sample_id"] for item in items]
-            cpu = collate_features(items, int(contract["tokens"]["image_token_id"]))
-            batch = {k: cpu[k].to(device) for k in ("input_ids", "loss_mask", "hidden", "image_mask", "position3")}
-            batch["lengths"] = cpu["lengths"]
-            del cpu, items
+            batch, ids = load_batch(dataset, indices, image_token_id, device)
             try:
                 table = module._sample_anchor_positions(batch["input_ids"].size(1), batch["loss_mask"], device)
             except NoValidAnchorsError:
@@ -437,10 +478,6 @@ def main(argv=None):
         peaks = [r["peak_allocated_bytes"] for r in rows if r["peak_allocated_bytes"] is not None]
         summary[name].update(clip_frequency=statistics.mean(int(r["clipped"]) for r in rows),
                              peak_allocated_bytes=max(peaks, default=None), measured_batches=len(rows))
-    source = hashlib.sha256()
-    for file in [Path(__file__).resolve(), *sorted((ROOT / "vlm_dflash").rglob("*.py"))]:
-        source.update(file.relative_to(ROOT).as_posix().encode())
-        source.update(file.read_bytes())
     result = dict(summary=summary, seed=args.seed, draw_seeds=args.draw_seeds, host_threads=args.host_threads,
                   image_fraction=args.image_fraction,
                   anchor_fraction=args.anchor_fraction, warmup=args.warmup, updates=args.updates, skipped=skipped,
@@ -455,7 +492,7 @@ def main(argv=None):
                   moment_scope="Zero-initialized AdamW states per arm include warmup. vhat=v/(1-.95**t); "
                                "effective denominator=sqrt(vhat)+1e-8; relative L2 uses the full-view denominator.",
                   feature_digest=offline_feature_digest(args.features), checkpoint_sha256=sha256_file(args.checkpoint),
-                  contract_sha256=sha256_file(args.contract), worktree_source_sha256=source.hexdigest(),
+                  contract_sha256=sha256_file(args.contract), worktree_source_sha256=worktree_source_digest(),
                   torch=str(torch.__version__), device=str(device), device_name=runtime.device_name(device),
                   config=cfg, execution=module.execution_switches(), attention=module.attention_runtime_report())
     (args.out / "result.json").write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")

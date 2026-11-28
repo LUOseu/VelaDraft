@@ -152,7 +152,7 @@ def disk_control(tmp_path):
     paths.config.write_text(json.dumps(cfg))
     paths.contract.write_text(json.dumps(contract))
     _write_tiny_feature_store(paths.features, contract, records, module.embed_tokens.weight.detach())
-    torch.save(dict(algorithm='dflash', identity=identity_from_contract(contract),
+    torch.save(dict(algorithm='dflash', step=75000, identity=identity_from_contract(contract),
                     model=module.draft_model.state_dict()), paths.checkpoint)
     return paths, cfg
 
@@ -194,3 +194,68 @@ def test_disk_cli_records_paired_draws_and_actual_optimizer_states(disk_control)
     summary = json.loads((paths.out / 'result.json').read_text())
     assert summary['summary']['full']['clip_frequency'] == 1.
     assert summary['summary']['ht_11']['measured_batches'] == 2
+
+
+def test_learning_arms_share_anchors_and_export_independently_updated_drafts(disk_control):
+    from scripts.train_multifidelity_control import main
+    from vlm_dflash.dflash.factory import load_checkpoint
+    from vlm_dflash.utils import sha256_file
+
+    paths, _ = disk_control
+    original = torch.load(paths.checkpoint, weights_only=False)['model']
+    common = list(itertools.chain.from_iterable(
+        ('--' + key, str(path)) for key, path in vars(paths).items() if key != 'out'
+    ))
+    checkpoints = {}
+    anchors = {}
+    for arm in ('full', 'cheap', 'ht'):
+        out = paths.out / arm
+        main(common + ['--out', str(out), '--arm', arm, '--updates', '3', '--lr', '.001',
+                       '--draw-seed', '11', '--host-threads', '2', '--set', 'train.betas=[0.8,0.9]'])
+        rows = [json.loads(line) for line in (out / 'updates.jsonl').read_text().splitlines()]
+        assert [row['epoch'] for row in rows] == [1, 1, 2]
+        anchors[arm] = [(row['sample_ids'], row['logical_anchors']) for row in rows]
+        assert sum(row['update_wall_s'] for row in rows) == pytest.approx(rows[-1]['active_wall_s'])
+
+        _, checkpoint = load_checkpoint(out / 'ckpt_final.pt')
+        checkpoints[arm] = checkpoint['model']
+        assert checkpoint['step'] == len(rows)
+        assert checkpoint['training_control']['parent_step'] == 75000
+        assert checkpoint['training_control']['parent_checkpoint_sha256'] == sha256_file(paths.checkpoint)
+        assert any(not torch.equal(original[key], value) for key, value in checkpoint['model'].items())
+
+        numel = sum(param.numel() for param in checkpoint['model'].values())
+        moment = 0.
+        for row in rows:
+            assert row['lr'] == .001
+            moment = .9 * moment + .1 * (row['clip_scale'] * row['preclip_norm'])**2 / numel
+            assert row['vhat_mean'] == pytest.approx(moment / (1 - .9**row['update']), rel=2e-5)
+            assert row['mhat_rms'] > 0. and row['adam_denominator_mean'] > 1e-8
+            assert row['update_wall_s'] >= row['wall_s'] > 0.
+            if arm == 'ht':
+                selected, = row['draw']['selected']
+                assert selected['p_joint'] == pytest.approx(.25)
+                assert [stage['coefficient'] for stage in row['stages']] == [1., 4., -4.]
+
+        result = json.loads((out / 'result.json').read_text())
+        assert result['summary']['clip_frequency'] == 1.
+        assert result['summary']['updates_completed'] == 3
+        assert result['summary']['stop_reason'] == 'updates'
+        assert result['checkpoint_sha256'] == sha256_file(out / 'ckpt_final.pt')
+
+    assert anchors['full'] == anchors['cheap'] == anchors['ht']
+    assert all(any(not torch.equal(checkpoints[a][key], checkpoints[b][key]) for key in original)
+               for a, b in itertools.combinations(checkpoints, 2))
+
+
+def test_learning_budget_stops_after_completed_update(disk_control):
+    from scripts.train_multifidelity_control import main
+
+    paths, _ = disk_control
+    argv = list(itertools.chain.from_iterable(('--' + key, str(path)) for key, path in vars(paths).items()))
+    main(argv + ['--arm', 'full', '--updates', '3', '--lr', '.001', '--active-seconds', '1e-9'])
+    result = json.loads((paths.out / 'result.json').read_text())
+    checkpoint = torch.load(paths.out / 'ckpt_final.pt', weights_only=False)
+    assert result['summary']['stop_reason'] == 'active_seconds'
+    assert result['summary']['updates_completed'] == checkpoint['step'] == 1
+    assert result['summary']['active_wall_s'] >= 1e-9
