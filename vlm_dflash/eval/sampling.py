@@ -8,6 +8,7 @@ import unicodedata
 from collections import defaultdict
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from statistics import mean
 
@@ -24,9 +25,16 @@ from ..target.prompts import encode_conversation, messages_from_row
 from ..utils import sha256_json
 from .accept import summarize_samples
 
+EXACT_MATCH = "exact-match"
+OCRBENCH_V1 = "ocrbench-v1"
+OCRBENCH_V1_SCORER = (
+    "https://github.com/Yuliang-Liu/MultimodalOCR/blob/f5cbec66817b643f732f11cdc7b3a550963b70dc/"
+    "OCRBench/scripts/GPT4V.py#L98-L122"
+)
+
 
 def prepare_request(processor, row: dict, media_dir: Path) -> dict:
-    """Render the held-out prompt with its image and any previous chat turns."""
+    """Render the prompt with its images and any previous chat turns."""
     last_user = max(index for index, turn in enumerate(row["conversations"])
                     if str(turn.get("from", "")).lower() in {"human", "user"})
     messages, image_indices = messages_from_row(row, upto=last_user + 1)
@@ -168,41 +176,92 @@ def summarize_pairs(records: list[dict], block_size: int) -> dict:
 class Reference:
     task: str
     answers: tuple[str, ...]
+    dataset_name: str | None = None
 
 
 def _normalize_answer(answer: str) -> str:
     return " ".join(unicodedata.normalize("NFKC", answer).casefold().split())
 
 
-def score_pair(pair: dict, reference: Reference) -> None:
-    """Whole-answer normalized exact match against explicit reference answers."""
-    normalized = {_normalize_answer(answer) for answer in reference.answers}
+def _normalize_ocrbench_answer(answer: str, *, dataset_name: str) -> str:
+    # OCRBench v1's author scorer preserves case for handwritten math.
+    if dataset_name == "HME100k":
+        return answer.strip().replace("\n", "").replace(" ", "")
+    return answer.lower().strip().replace("\n", " ")
+
+
+def score_pair(pair: dict, reference: Reference, *, metric: str = EXACT_MATCH) -> None:
+    """Score both arms with the same metric and reference answers."""
+    if metric == EXACT_MATCH:
+        normalize = _normalize_answer
+    elif metric == OCRBENCH_V1:
+        if not reference.dataset_name:
+            raise ValueError("OCRBench v1 scoring requires the upstream dataset_name.")
+        normalize = partial(_normalize_ocrbench_answer, dataset_name=reference.dataset_name)
+    else:
+        raise ValueError(f"Unknown reference metric {metric!r}.")
+
+    normalized = tuple(normalize(answer) for answer in reference.answers)
     pair["task"] = reference.task
     for arm in ("target_only", "drafter"):
         item = pair[arm]
-        item["reference_score"] = int(_normalize_answer(item["text"]) in normalized)
+        text = normalize(item["text"])
+        matched = any(answer in text for answer in normalized) if metric == OCRBENCH_V1 else text in normalized
+        item["reference_score"] = int(matched)
 
 
-def summarize_references(records: list[dict], *, bootstrap_resamples: int, bootstrap_seed: int) -> dict:
-    """Average seeds within a request and resample intact request-level pairs."""
+def request_image_groups(panel: list[tuple[dict, list[dict]]]) -> dict[str, str]:
+    """Give requests connected by shared image bytes a common bootstrap group."""
+    parent: dict[str, str] = {}
+    image_owner: dict[str, str] = {}
+
+    def root(request_id: str) -> str:
+        while parent[request_id] != request_id:
+            parent[request_id] = parent[parent[request_id]]
+            request_id = parent[request_id]
+        return request_id
+
+    for row, images in panel:
+        request_id = str(row["id"])
+        parent[request_id] = request_id
+        for image in images:
+            previous = image_owner.setdefault(image["sha256"], request_id)
+            parent[root(request_id)] = root(previous)
+    return {request_id: root(request_id) for request_id in parent}
+
+
+def summarize_references(records: list[dict], *, bootstrap_resamples: int, bootstrap_seed: int,
+                         request_groups: dict[str, str] | None = None) -> dict:
+    """Average seeds within a request and resample intact requests or image groups."""
     by_task = defaultdict(lambda: defaultdict(list))
     for row in records:
         by_task[row["task"]][row["id"]].append(row)
     rng = np.random.default_rng(bootstrap_seed)
     report = {}
+    interval_key = "paired_request_bootstrap_95ci" if request_groups is None else "paired_image_cluster_bootstrap_95ci"
     for task, requests in sorted(by_task.items()):
+        request_ids = sorted(requests)
         target, drafter = (np.array([
-            mean(row[arm]["reference_score"] for row in rows) for _, rows in sorted(requests.items())
+            mean(row[arm]["reference_score"] for row in requests[request_id]) for request_id in request_ids
         ]) for arm in ("target_only", "drafter"))
         differences = drafter - target
-        count = len(requests)
+        groups = defaultdict(list)
+        for request_id, difference in zip(request_ids, differences, strict=True):
+            group = request_id if request_groups is None else request_groups[request_id]
+            groups[group].append(difference)
+        group_count = len(groups)
         interval = None
-        if count >= 2:
-            draws = rng.integers(count, size=(bootstrap_resamples, count))
-            interval = np.quantile(differences[draws].mean(axis=1), [0.025, 0.975]).tolist()
+        if group_count >= 2:
+            group_sums = np.array([sum(values) for values in groups.values()])
+            group_sizes = np.array([len(values) for values in groups.values()])
+            draws = rng.integers(group_count, size=(bootstrap_resamples, group_count))
+            sampled_means = group_sums[draws].sum(axis=1) / group_sizes[draws].sum(axis=1)
+            interval = np.quantile(sampled_means, [0.025, 0.975]).tolist()
         report[task] = {
-            "requests": count, "pairs": sum(len(rows) for rows in requests.values()),
+            "requests": len(requests), "pairs": sum(len(rows) for rows in requests.values()),
             "target_only_mean": float(target.mean()), "drafter_mean": float(drafter.mean()),
-            "drafter_minus_target": float(differences.mean()), "paired_request_bootstrap_95ci": interval,
+            "drafter_minus_target": float(differences.mean()), interval_key: interval,
         }
+        if request_groups is not None:
+            report[task]["bootstrap_groups"] = group_count
     return report

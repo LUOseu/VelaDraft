@@ -147,7 +147,102 @@ def test_reference_scores_preserve_request_seed_pairs_and_report_uncertainty():
     assert records[0]["target_only"]["reference_score"] == 1
 
 
-def test_cli_replays_prepared_image_requests_on_local_hf_checkpoint(tmp_path):
+@pytest.mark.parametrize(
+    "dataset_name, answers, target, drafter, expected",
+    [
+        ("IIIT5K", ("other", "Blue\nWHALE"), "Answer: blue whale!", "blue  whale", (1, 0)),
+        ("IIIT5K", ("straße",), "STRASSE", "Answer: Straße.", (0, 1)),
+        ("HME100k", ("X + 3",), "Result: X\n+ 3", "Result: x + 3", (1, 0)),
+        ("HME100k", ("X + 3",), "X + 3", "X\t+ 3", (1, 0)),
+    ],
+)
+def test_ocrbench_v1_scores_author_normalization(dataset_name, answers, target, drafter, expected):
+    from vlm_dflash.eval.sampling import Reference, score_pair
+
+    pair = {"target_only": {"text": target}, "drafter": {"text": drafter}}
+    score_pair(pair, Reference("task category", answers, dataset_name), metric="ocrbench-v1")
+    assert tuple(pair[arm]["reference_score"] for arm in ("target_only", "drafter")) == expected
+    assert pair["task"] == "task category"
+
+
+def test_default_reference_score_requires_the_whole_answer():
+    from vlm_dflash.eval.sampling import Reference, score_pair
+
+    pair = {"target_only": {"text": "Answer: blue whale!"}, "drafter": {"text": " Blue\nwhale "}}
+    score_pair(pair, Reference("task category", ("blue whale",)))
+    assert pair["target_only"]["reference_score"] == 0
+    assert pair["drafter"]["reference_score"] == 1
+
+
+def test_ocrbench_requires_the_upstream_dataset_name(tmp_path):
+    from scripts.benchmark_sampling import load_references
+    from vlm_dflash.utils import write_jsonl
+
+    path = tmp_path / "references.jsonl"
+    write_jsonl(path, [{"id": "row", "task": "illustrative task", "answers": ["X + 3"]}])
+    with pytest.raises(ValueError, match="dataset_name"):
+        load_references(path, {"row"}, metric="ocrbench-v1")
+
+
+def test_external_panel_groups_requests_sharing_image_bytes(tmp_path):
+    from PIL import Image
+
+    from scripts.benchmark_sampling import load_external_panel
+    from vlm_dflash.eval.sampling import request_image_groups
+    from vlm_dflash.utils import sha256_file, write_json, write_jsonl
+
+    write_json(tmp_path / "meta.json", {"media_dir": "media"})
+    media = tmp_path / "media"
+    media.mkdir()
+    Image.new("RGB", (8, 8), "red").save(media / "first.png")
+    Image.new("RGB", (8, 8), "blue").save(media / "second.png")
+    Image.new("RGB", (8, 8), "green").save(media / "third.png")
+    (media / "alias.png").write_bytes((media / "first.png").read_bytes())
+    rows = tmp_path / "upstream.jsonl"
+    write_jsonl(rows, [
+        {"id": "a", "images": ["first.png"]},
+        {"id": "b", "images": ["alias.png", "second.png"]},
+        {"id": "c", "images": ["second.png"]},
+        {"id": "d", "images": ["third.png"]},
+        {"id": "excluded", "images": ["not_read.png"]},
+    ])
+
+    panel, media_dir, data = load_external_panel(rows, None, limit=4)
+    assert media_dir == media
+    assert data["row_count"] == 5
+    assert data["selected_row_ids"] == ["a", "b", "c", "d"]
+    assert data["train_validation_image_overlap"] is None
+    assert data["rows_sha256"] == sha256_file(rows)
+    assert data["media"][0] == {"path": "alias.png", "sha256": sha256_file(media / "first.png")}
+    groups = request_image_groups(panel)
+    assert groups["a"] == groups["b"] == groups["c"]
+    assert groups["d"] != groups["a"]
+
+
+def test_external_reference_bootstrap_keeps_shared_image_requests_together():
+    from vlm_dflash.eval.sampling import Reference, score_pair, summarize_references
+
+    records = []
+    for request_id, seed, target, drafter in (
+        ("a", 1, "no", "yes"), ("a", 2, "no", "yes"),
+        ("b", 1, "yes", "yes"), ("b", 2, "no", "no"),
+        ("c", 1, "yes", "no"), ("c", 2, "yes", "no"),
+    ):
+        pair = {"id": request_id, "seed": seed, "target_only": {"text": target}, "drafter": {"text": drafter}}
+        score_pair(pair, Reference("task category", ("yes",)))
+        records.append(pair)
+    groups = {"a": "image1", "b": "image1", "c": "image2"}
+    scores = summarize_references(
+        records, bootstrap_resamples=300, bootstrap_seed=17, request_groups=groups,
+    )["task category"]
+    assert scores["requests"] == 3 and scores["pairs"] == 6
+    assert scores["bootstrap_groups"] == 2
+    assert scores["drafter_minus_target"] == 0.0
+    assert scores["paired_image_cluster_bootstrap_95ci"] == [-1.0, 0.5]
+
+
+@pytest.mark.parametrize("source", ("prepared", "external"))
+def test_cli_replays_image_requests_on_local_hf_checkpoint(tmp_path, source):
     import yaml
     from PIL import Image
     from tokenizers import Tokenizer
@@ -164,7 +259,7 @@ def test_cli_replays_prepared_image_requests_on_local_hf_checkpoint(tmp_path):
     from scripts.benchmark_sampling import main
     from vlm_dflash.contract import contract_defaults_from_config, resolve_contract
     from vlm_dflash.provenance import identity_from_contract
-    from vlm_dflash.utils import write_json, write_jsonl
+    from vlm_dflash.utils import sha256_file, write_json, write_jsonl
 
     target_path = tmp_path / "target"
     target_config = _tiny_model().config
@@ -229,19 +324,44 @@ def test_cli_replays_prepared_image_requests_on_local_hf_checkpoint(tmp_path):
         })
     write_jsonl(data / "data.jsonl", rows[:1])
     write_jsonl(data / "val.jsonl", rows[1:])
+
+    source_args = ["--dataset-run", str(dataset)]
+    if source == "external":
+        panel = tmp_path / "ocrbench.jsonl"
+        write_jsonl(panel, rows[1:])
+        metadata = tmp_path / "panel_metadata.json"
+        write_json(metadata, {"media_dir": str(data.relative_to(tmp_path)), "source_split": "test"})
+        source_args = ["--panel-jsonl", str(panel), "--meta", str(metadata), "--reference-metric", "ocrbench-v1"]
+
     references = tmp_path / "references.jsonl"
-    write_jsonl(references, [{"id": row["id"], "task": "tiny", "answers": ["blue whale"]} for row in rows[1:]])
+    write_jsonl(references, [
+        {"id": row["id"], "task": "tiny", "answers": ["blue whale"], "dataset_name": "IIIT5K"}
+        for row in rows[1:]
+    ])
     output = tmp_path / "sampling.json"
     assert main([
-        "--config", str(config_path), "--dataset-run", str(dataset), "--checkpoint", str(checkpoint_path),
-        "--output", str(output), "--device", "cpu", "--limit", "2", "--new-tokens", "4", "--seeds", "11", "32", "43",
-        "--references", str(references),
+        "--config", str(config_path), "--checkpoint", str(checkpoint_path), "--output", str(output),
+        "--device", "cpu", "--limit", "2", "--new-tokens", "4", "--seeds", "11", "32", "43",
+        "--references", str(references), *source_args,
     ]) == 0
 
     report = json.loads(output.read_text(encoding="utf-8"))
     assert report["complete"] and report["all_observed_pairs_token_exact"]
-    assert report["summary"]["1"]["all_seeds"]["token_exact_pairs"] == 6
-    assert report["summary"]["1"]["scores_by_task"]["tiny"]["paired_request_bootstrap_95ci"] == [0.0, 0.0]
+    ci = "paired_request_bootstrap_95ci"
+    if source == "external":
+        ci = "paired_image_cluster_bootstrap_95ci"
+        assert report["data"]["source"] == "external_panel"
+        assert report["data"]["meta_sha256"] == sha256_file(metadata)
+        assert report["data"]["train_validation_image_overlap"] is None
+        assert report["references"]["metric_id"] == "ocrbench-v1"
+        assert "github.com/Yuliang-Liu/MultimodalOCR" in report["references"]["metric_source"]
+        assert report["requests"][0]["reference"]["dataset_name"] == "IIIT5K"
+    else:
+        assert report["data"]["train_validation_image_overlap"] == 0
+        assert report["references"]["metric_id"] == "exact-match"
+    for temperature in ("0", "1"):
+        assert report["summary"][temperature]["all_seeds"]["token_exact_pairs"] == 6
+        assert report["summary"][temperature]["scores_by_task"]["tiny"][ci] == [0.0, 0.0]
     assert all("pixel_values" in request["prepared_inputs"] for request in report["requests"])
     for request in report["requests"]:
         stochastic = [pair for pair in request["pairs"] if pair["temperature"] == 1]
