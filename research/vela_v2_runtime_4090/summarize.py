@@ -155,6 +155,54 @@ def _native_vllm(folder):
     return result
 
 
+def _native_vllm_load(folder):
+    names = {"native_ar": "vllm_load_ar4", "vela_native_projected": "vllm_load_projected4",
+             "vela_native_borrowed": "vllm_load_borrowed4"}
+    available = {arm: _load(folder, name) for arm, name in names.items() if (folder / (name + ".json.gz")).exists()}
+    if not available:
+        return None
+    if set(available) != set(names) or any(run["status"] != "complete" for run in available.values()):
+        return {"status": "incomplete", "arm_status": {arm: run["status"] for arm, run in available.items()}}
+
+    reference = available["native_ar"]
+    matched = ("vllm", "vllm_source_sha256", "torch", "cuda", "device", "scheduler_configuration",
+               "source_sha256", "target_config_sha256", "session_images",
+               "sampling", "workload_seed", "workloads", "requests_per_case", "warmup_requests", "repeats")
+    result = {"status": "complete", "arms": {}}
+    for arm, item in available.items():
+        assert item["arm"] == arm
+        assert all(item[k] == reference[k] for k in matched)
+        assert {k: v for k, v in item["configuration"].items() if k != "speculative_config"} == reference["configuration"]
+        cases = []
+        for base, case in zip(reference["cases"], item["cases"], strict=True):
+            assert (case["workload"], case["repeat"]) == (base["workload"], base["repeat"])
+            expected = {row["id"]: row for row in base["requests"]}
+            assert {row["id"] for row in case["requests"]} == set(expected)
+            failures = []
+            for row in case["requests"]:
+                before = expected[row["id"]]
+                assert before["session_id"] == row["session_id"]
+                if before["status"] == row["status"] == "completed":
+                    mismatch = _mismatch(before["tokens"], row["tokens"])
+                else:
+                    mismatch = {"reference_status": before["status"], "observed_status": row["status"]}
+                if mismatch is not None:
+                    failures.append({"id": row["id"], "session_id": row["session_id"], **mismatch})
+            completed = [row for row in case["requests"] if row["status"] == "completed"]
+            tokens = sum(len(row["tokens"]) for row in completed)
+            seconds = max(row["terminal_s"] for row in case["requests"])
+            summary = case["summary"]
+            assert summary["completed"] == len(completed) and summary["completed_output_tokens"] == tokens
+            cases.append({
+                "workload": case["workload"], "repeat": case["repeat"], "offered": len(expected),
+                "completed": len(completed), "exact_runs": len(expected) - len(failures), "failures": failures,
+                "output_tokens_per_second": tokens / seconds, "ttft_p99_ms": summary["ttft_ms"]["p99"],
+                "tpot_p99_ms": summary["tpot_ms"]["p99"], "scheduled_observed": summary["engine_scheduled_observed"],
+            })
+        result["arms"][arm] = cases
+    return result
+
+
 def summarize(folder):
     tree = {
         name: _tree(folder, name) for name in (
@@ -178,6 +226,12 @@ def summarize(folder):
     native = _native_vllm(folder)
     if native is not None:
         result["native_vllm"] = native
+    load = _native_vllm_load(folder)
+    if load is not None:
+        result["native_vllm_load"] = load
+    for name in ("vllm_review_cpu", "vllm_review_cuda"):
+        if (folder / (name + ".xml.gz")).is_file():
+            result["qa"][name] = _qa(folder, name)
     return result
 
 

@@ -44,6 +44,10 @@ The second profile adds the median calibration estimate of non-target wall time,
 
 See the pinned vLLM and SGLang worker installation commands. Run native AR and draft arms in separate processes with identical target files, image bytes, deterministic sampling settings, context limits and scheduler configuration. Archive exact token arrays and actual native admission and worker cache telemetry. The prepared vLLM dispatch metadata records the source checkpoint hash. The SGLang conversion receipt also records the unmodified weight hash. [Engine launcher instructions](../../docs/serving-bridge.md)
 
+The three-arm 4090 batch smoke used vLLM 0.22.1 with `VLLM_USE_FLASHINFER_SAMPLER=0` in every process. The default FlashInfer profiler path requested Ninja on that instance. Use `--limit 4 --batch 2 --new-tokens 32 --warmup 1 --repeats 1 --min-pixels 65536 --max-pixels 1048576` and the same image-grouped validation data. Use fresh output paths. The saved logs identify CUDA, sampler, prefill, target cache and proposal initialization.
+
+For the streaming smoke, use the same images, model paths and sampler environment with `scripts/benchmark_native_visual_vllm_load.py`. Pass `--limit 4 --requests 4 --concurrency 1 2 --max-num-seqs 2 --new-tokens 32 --warmup 2 --repeats 1 --poisson-rps --burst-size 0 --min-pixels 65536 --max-pixels 1048576`. Run each arm in a fresh process with a separate output path. The batch and streaming cases each use their own native AR token reference.
+
 The operator and handoff tests run separately from the engine. The CUDA records here cover both worker fixtures, device cache ranges, projected and borrowed proposal geometry, the HF verifiers, visual readout, and sharded-training parity. [Final CUDA XML](raw/native_v2_final_cuda.xml.gz)
 
 ## Recompute the archived summaries

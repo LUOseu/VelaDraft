@@ -7,6 +7,7 @@ import argparse
 import json
 import sys
 import time
+from copy import deepcopy
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -28,7 +29,8 @@ def run(args):
     sessions = load_sessions(args.source, args.images_dir, args.limit)
 
     options = visual_vllm_options(args, args.batch)
-    engine = LLM(**options)
+    # The engine inserts resolved ModelConfig objects into nested options.
+    engine = LLM(**deepcopy(options))
     stop_ids = target_stop_token_ids(args.target)
     params = SamplingParams(temperature=0.0, max_tokens=args.new_tokens, stop_token_ids=stop_ids)
     inputs = prepare_visual_requests(args.target, sessions)

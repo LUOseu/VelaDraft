@@ -1,9 +1,11 @@
 import asyncio
 import json
 import random
+import sys
 from types import SimpleNamespace
 
 import pytest
+import torch
 
 
 def delta(request_id, tokens, *, finished=False, reason=None, stats=None):
@@ -19,6 +21,36 @@ class Clock:
 
     def __call__(self):
         return self.now
+
+
+def test_native_report_preserves_options_when_engine_mutates_speculative_config(monkeypatch, tmp_path):
+    from scripts import benchmark_native_visual_vllm as bench
+
+    class LLM:
+        def __init__(self, **options):
+            options["speculative_config"]["draft_model_config"] = object()
+
+        def generate(self, inputs, params, use_tqdm=False):
+            return [SimpleNamespace(outputs=[SimpleNamespace(token_ids=[7, 9])])]
+
+        def collective_rpc(self, *args, **kwargs):
+            return [{"active": True, "draft": {"representation": "projected"}}]
+
+    monkeypatch.setitem(sys.modules, "vllm", SimpleNamespace(
+        __version__="0.22.1", LLM=LLM, SamplingParams=SimpleNamespace,
+    ))
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda: "test GPU")
+    monkeypatch.setattr(bench, "load_sessions", lambda *args: [{"id": "request", "image_sha256": "image"}])
+    monkeypatch.setattr(bench, "visual_vllm_options", lambda *args: {"speculative_config": {"method": "dflash"}})
+    monkeypatch.setattr(bench, "target_stop_token_ids", lambda *args: [])
+    monkeypatch.setattr(bench, "prepare_visual_requests", lambda *args: [{}])
+    monkeypatch.setattr(bench, "digest", lambda *args: "sha256")
+    args = SimpleNamespace(output=tmp_path / "out.json", draft=tmp_path, target=tmp_path, source=tmp_path,
+                           images_dir=tmp_path, limit=1, batch=1, new_tokens=2, warmup=0, repeats=1)
+    bench.run(args)
+    result = json.loads(args.output.read_text())
+    assert result["configuration"] == {"speculative_config": {"method": "dflash"}}
+    assert result["measurements"][0]["tokens"] == {"request": [7, 9]}
 
 
 def test_stream_metrics_use_visible_deltas_and_native_admission():

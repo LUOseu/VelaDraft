@@ -76,7 +76,7 @@ Qwen3-VL-8B 用 ChartQA、OCR 和通用图文作为密集目标对照。在 Qwen
 | Roofline 与训练强基线 | 4090 上有长视觉核逐配置时间、峰值和 Speculators v0.8.1 对照，真实 Qwen3-VL-8B 有等有效批量训练记录 | 取得支持 Nsight Compute 计数器的机器，补 DRAM 字节、有效 Tensor Core 利用率及原路线图要求的逐长度 sweep |
 | Time-to-Quality 与两级控制变量 | 已有固定预算短程对照、视觉 EDR 和共享主干 TV，较小模型已验证 DFlare 两阶段融合更新 | 匹配在线捕获、MMFlash 双遍开销和实际总 GPU 小时，记录达到同 MAL 和高视觉依赖接受率的时间，复测控制变量及梯度裁剪 |
 | 逐槽 Oracle | 16 张图与 64 个固定锚点已有 off-policy TV → on-policy TV 对照，报告两种历史的 1−TV、trunk Top‑16、首拒槽位和严格贪婪 MAL | 在 ALLaVA 和 OCRBench 跑多种子、DFlash2 selector 和真实部署 MAL |
-| H20/H200 推理 Pareto | 单卡有 HF 逐 token 对照、原生 worker 接口、vLLM 并发与开环测量程序、页表 CUDA 回放 | 两硬件的实际 runtime profile、B1/8/16/32/64 和突发负载的 native 吞吐、TPOT、P99、可接纳请求与页占用 |
+| H20/H200 推理 Pareto | 单卡已有 vLLM 原生三臂、并发 1/2 流式吞吐和实际调度、KV blocks 与逐 token 分歧记录 | 两硬件的实际 runtime profile、B1/8/16/32/64 和突发负载的 native 吞吐、TPOT、P99、可接纳请求与页占用，以及 SGLang 原生进程 |
 | 精确性和组件消融 | 串行 HF 的 T=0 和 T=1 单卡五种子各 80/80 一致，保留 BF16 打包验证分歧，单设备 NCCL 和双 CPU rank 已跑分片更新 | 同目标的 Qwen3.5-9B、Qwen3.6-35B-A3B、完整任务打分、四 drafter 的端到端七模块消融及 8 卡 32K–128K 真视频 |
 
 开发期以可复算的模块读数推进。路线图中的性能目标随各自对照记录，逐 token、梯度与缓存所有权用各自的正确性检查报告。

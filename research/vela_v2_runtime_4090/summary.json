@@ -426,6 +426,20 @@
       "errors": 0,
       "skipped": 0,
       "passed": 111
+    },
+    "vllm_review_cpu": {
+      "tests": 1366,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 35,
+      "passed": 1331
+    },
+    "vllm_review_cuda": {
+      "tests": 20,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "passed": 20
     }
   },
   "paired_round_cost": {
@@ -435,5 +449,339 @@
       0.9880344580510116,
       0.9953856022010334
     ]
+  },
+  "native_vllm": {
+    "status": "complete",
+    "arms": {
+      "native_ar": {
+        "request_runs": 4,
+        "exact_runs": 4,
+        "failures": [],
+        "generated_tokens": 128,
+        "wall_seconds": 1.4064906928688288,
+        "wall_tokens_per_second": 91.00664558179018,
+        "native_speculative_counters": [
+          {
+            "status": "unavailable"
+          }
+        ],
+        "workers": [
+          {
+            "active": false,
+            "draft": null,
+            "native_kv_blocks": 5090,
+            "native_kv_groups": [
+              [
+                "language_model.model.layers.0.self_attn.attn",
+                "language_model.model.layers.1.self_attn.attn",
+                "language_model.model.layers.2.self_attn.attn",
+                "language_model.model.layers.3.self_attn.attn",
+                "language_model.model.layers.4.self_attn.attn",
+                "language_model.model.layers.5.self_attn.attn",
+                "language_model.model.layers.6.self_attn.attn",
+                "language_model.model.layers.7.self_attn.attn",
+                "language_model.model.layers.8.self_attn.attn",
+                "language_model.model.layers.9.self_attn.attn",
+                "language_model.model.layers.10.self_attn.attn",
+                "language_model.model.layers.11.self_attn.attn",
+                "language_model.model.layers.12.self_attn.attn",
+                "language_model.model.layers.13.self_attn.attn",
+                "language_model.model.layers.14.self_attn.attn",
+                "language_model.model.layers.15.self_attn.attn",
+                "language_model.model.layers.16.self_attn.attn",
+                "language_model.model.layers.17.self_attn.attn",
+                "language_model.model.layers.18.self_attn.attn",
+                "language_model.model.layers.19.self_attn.attn",
+                "language_model.model.layers.20.self_attn.attn",
+                "language_model.model.layers.21.self_attn.attn",
+                "language_model.model.layers.22.self_attn.attn",
+                "language_model.model.layers.23.self_attn.attn",
+                "language_model.model.layers.24.self_attn.attn",
+                "language_model.model.layers.25.self_attn.attn",
+                "language_model.model.layers.26.self_attn.attn",
+                "language_model.model.layers.27.self_attn.attn",
+                "language_model.model.layers.28.self_attn.attn",
+                "language_model.model.layers.29.self_attn.attn",
+                "language_model.model.layers.30.self_attn.attn",
+                "language_model.model.layers.31.self_attn.attn",
+                "language_model.model.layers.32.self_attn.attn",
+                "language_model.model.layers.33.self_attn.attn",
+                "language_model.model.layers.34.self_attn.attn",
+                "language_model.model.layers.35.self_attn.attn"
+              ]
+            ]
+          }
+        ]
+      },
+      "vela_native_projected": {
+        "request_runs": 4,
+        "exact_runs": 4,
+        "failures": [],
+        "generated_tokens": 128,
+        "wall_seconds": 0.896520622074604,
+        "wall_tokens_per_second": 142.7741837145922,
+        "native_speculative_counters": [
+          {
+            "status": "complete",
+            "rounds": 46.0,
+            "proposed": 322.0,
+            "accepted": 78.0,
+            "accepted_draft_tokens_per_round": 1.6956521739130435,
+            "accepted_draft_fraction": 0.2422360248447205,
+            "definition": "accepted draft tokens only; no synthetic +1 bonus"
+          }
+        ],
+        "workers": [
+          {
+            "active": true,
+            "draft": {
+              "representation": "projected",
+              "private_visual_kv_bytes": 0,
+              "private_kv_storage_bytes": 0,
+              "private_text_rows": {},
+              "proposal_batches": 41,
+              "proposal_requests": 76,
+              "committed_visual_rows": 1264,
+              "skipped_missing_prefix": 0,
+              "peak_private_text_rows_at_proposal_boundary": 100,
+              "peak_private_visual_rows_at_proposal_boundary": 521
+            },
+            "native_kv_blocks": 4505,
+            "native_kv_groups": [
+              [
+                "language_model.model.layers.0.self_attn.attn",
+                "language_model.model.layers.1.self_attn.attn",
+                "language_model.model.layers.2.self_attn.attn",
+                "language_model.model.layers.3.self_attn.attn",
+                "language_model.model.layers.4.self_attn.attn",
+                "language_model.model.layers.5.self_attn.attn",
+                "language_model.model.layers.6.self_attn.attn",
+                "language_model.model.layers.7.self_attn.attn",
+                "language_model.model.layers.8.self_attn.attn",
+                "language_model.model.layers.9.self_attn.attn",
+                "language_model.model.layers.10.self_attn.attn",
+                "language_model.model.layers.11.self_attn.attn",
+                "language_model.model.layers.12.self_attn.attn",
+                "language_model.model.layers.13.self_attn.attn",
+                "language_model.model.layers.14.self_attn.attn",
+                "language_model.model.layers.15.self_attn.attn",
+                "language_model.model.layers.16.self_attn.attn",
+                "language_model.model.layers.17.self_attn.attn",
+                "language_model.model.layers.18.self_attn.attn",
+                "language_model.model.layers.19.self_attn.attn",
+                "language_model.model.layers.20.self_attn.attn",
+                "language_model.model.layers.21.self_attn.attn",
+                "language_model.model.layers.22.self_attn.attn",
+                "language_model.model.layers.23.self_attn.attn",
+                "language_model.model.layers.24.self_attn.attn",
+                "language_model.model.layers.25.self_attn.attn",
+                "language_model.model.layers.26.self_attn.attn",
+                "language_model.model.layers.27.self_attn.attn",
+                "language_model.model.layers.28.self_attn.attn",
+                "language_model.model.layers.29.self_attn.attn",
+                "language_model.model.layers.30.self_attn.attn",
+                "language_model.model.layers.31.self_attn.attn",
+                "language_model.model.layers.32.self_attn.attn",
+                "language_model.model.layers.33.self_attn.attn",
+                "language_model.model.layers.34.self_attn.attn",
+                "language_model.model.layers.35.self_attn.attn"
+              ]
+            ]
+          }
+        ]
+      },
+      "vela_native_borrowed": {
+        "request_runs": 4,
+        "exact_runs": 3,
+        "failures": [
+          {
+            "id": "coco-train-203564",
+            "repeat": 0,
+            "index": 15,
+            "target": 448,
+            "draft": 16445
+          }
+        ],
+        "generated_tokens": 128,
+        "wall_seconds": 0.9955194126814604,
+        "wall_tokens_per_second": 128.57609642711867,
+        "native_speculative_counters": [
+          {
+            "status": "complete",
+            "rounds": 49.0,
+            "proposed": 343.0,
+            "accepted": 75.0,
+            "accepted_draft_tokens_per_round": 1.530612244897959,
+            "accepted_draft_fraction": 0.21865889212827988,
+            "definition": "accepted draft tokens only; no synthetic +1 bonus"
+          }
+        ],
+        "workers": [
+          {
+            "active": true,
+            "draft": {
+              "representation": "borrowed",
+              "private_visual_kv_bytes": 0,
+              "private_kv_storage_bytes": 0,
+              "private_text_rows": {},
+              "proposal_batches": 43,
+              "proposal_requests": 81,
+              "committed_visual_rows": 1264,
+              "skipped_missing_prefix": 0,
+              "peak_private_text_rows_at_proposal_boundary": 99,
+              "peak_private_visual_rows_at_proposal_boundary": 0
+            },
+            "native_kv_blocks": 4505,
+            "native_kv_groups": [
+              [
+                "language_model.model.layers.0.self_attn.attn",
+                "language_model.model.layers.1.self_attn.attn",
+                "language_model.model.layers.2.self_attn.attn",
+                "language_model.model.layers.3.self_attn.attn",
+                "language_model.model.layers.4.self_attn.attn",
+                "language_model.model.layers.5.self_attn.attn",
+                "language_model.model.layers.6.self_attn.attn",
+                "language_model.model.layers.7.self_attn.attn",
+                "language_model.model.layers.8.self_attn.attn",
+                "language_model.model.layers.9.self_attn.attn",
+                "language_model.model.layers.10.self_attn.attn",
+                "language_model.model.layers.11.self_attn.attn",
+                "language_model.model.layers.12.self_attn.attn",
+                "language_model.model.layers.13.self_attn.attn",
+                "language_model.model.layers.14.self_attn.attn",
+                "language_model.model.layers.15.self_attn.attn",
+                "language_model.model.layers.16.self_attn.attn",
+                "language_model.model.layers.17.self_attn.attn",
+                "language_model.model.layers.18.self_attn.attn",
+                "language_model.model.layers.19.self_attn.attn",
+                "language_model.model.layers.20.self_attn.attn",
+                "language_model.model.layers.21.self_attn.attn",
+                "language_model.model.layers.22.self_attn.attn",
+                "language_model.model.layers.23.self_attn.attn",
+                "language_model.model.layers.24.self_attn.attn",
+                "language_model.model.layers.25.self_attn.attn",
+                "language_model.model.layers.26.self_attn.attn",
+                "language_model.model.layers.27.self_attn.attn",
+                "language_model.model.layers.28.self_attn.attn",
+                "language_model.model.layers.29.self_attn.attn",
+                "language_model.model.layers.30.self_attn.attn",
+                "language_model.model.layers.31.self_attn.attn",
+                "language_model.model.layers.32.self_attn.attn",
+                "language_model.model.layers.33.self_attn.attn",
+                "language_model.model.layers.34.self_attn.attn",
+                "language_model.model.layers.35.self_attn.attn"
+              ]
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "native_vllm_load": {
+    "status": "complete",
+    "arms": {
+      "native_ar": [
+        {
+          "workload": {
+            "id": "concurrency-1",
+            "mode": "closed",
+            "concurrency": 1
+          },
+          "repeat": 0,
+          "offered": 4,
+          "completed": 4,
+          "exact_runs": 4,
+          "failures": [],
+          "output_tokens_per_second": 50.199254268767035,
+          "ttft_p99_ms": 79.73805958405137,
+          "tpot_p99_ms": 18.52139309529335,
+          "scheduled_observed": 4
+        },
+        {
+          "workload": {
+            "id": "concurrency-2",
+            "mode": "closed",
+            "concurrency": 2
+          },
+          "repeat": 0,
+          "offered": 4,
+          "completed": 4,
+          "exact_runs": 4,
+          "failures": [],
+          "output_tokens_per_second": 91.92524411538416,
+          "ttft_p99_ms": 111.91435426473618,
+          "tpot_p99_ms": 20.632626952663543,
+          "scheduled_observed": 4
+        }
+      ],
+      "vela_native_projected": [
+        {
+          "workload": {
+            "id": "concurrency-1",
+            "mode": "closed",
+            "concurrency": 1
+          },
+          "repeat": 0,
+          "offered": 4,
+          "completed": 4,
+          "exact_runs": 4,
+          "failures": [],
+          "output_tokens_per_second": 89.23001193331949,
+          "ttft_p99_ms": 87.84837951883674,
+          "tpot_p99_ms": 10.537741789894719,
+          "scheduled_observed": 4
+        },
+        {
+          "workload": {
+            "id": "concurrency-2",
+            "mode": "closed",
+            "concurrency": 2
+          },
+          "repeat": 0,
+          "offered": 4,
+          "completed": 4,
+          "exact_runs": 4,
+          "failures": [],
+          "output_tokens_per_second": 138.04812921956125,
+          "ttft_p99_ms": 128.8416163623333,
+          "tpot_p99_ms": 13.8959070583505,
+          "scheduled_observed": 4
+        }
+      ],
+      "vela_native_borrowed": [
+        {
+          "workload": {
+            "id": "concurrency-1",
+            "mode": "closed",
+            "concurrency": 1
+          },
+          "repeat": 0,
+          "offered": 4,
+          "completed": 4,
+          "exact_runs": 4,
+          "failures": [],
+          "output_tokens_per_second": 80.00033864894812,
+          "ttft_p99_ms": 86.01244870573282,
+          "tpot_p99_ms": 12.476319455571712,
+          "scheduled_observed": 4
+        },
+        {
+          "workload": {
+            "id": "concurrency-2",
+            "mode": "closed",
+            "concurrency": 2
+          },
+          "repeat": 0,
+          "offered": 4,
+          "completed": 4,
+          "exact_runs": 4,
+          "failures": [],
+          "output_tokens_per_second": 121.5580774555677,
+          "ttft_p99_ms": 130.42937126010656,
+          "tpot_p99_ms": 14.356042431487191,
+          "scheduled_observed": 4
+        }
+      ]
+    }
   }
 }

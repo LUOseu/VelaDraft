@@ -269,6 +269,8 @@ class _VisualDFlashMixin:
                     "unquantized weights, synchronous scheduling, padded target inputs "
                     "and local uncached prefill."
                 )
+            # The pinned base uses the runner during initialization without retaining it.
+            self._visual_runner = runner
         super().__init__(vllm_config, device, runner=runner)
 
     def _raise_if_mrope(self):
@@ -368,15 +370,16 @@ class _VisualDFlashMixin:
         if not sampling_metadata.all_greedy:
             raise ValueError("The native visual DFlash worker currently requires greedy sampling.")
         self._last_draft_probs = None
-        active = self.runner.input_batch.req_ids
-        requests = self.runner.requests
+        runner = self._visual_runner
+        active = runner.input_batch.req_ids
+        requests = runner.requests
         prompts = {req: state.prompt_token_ids for req, state in requests.items()}
         if any(prompts[req] is None for req in active):
             raise ValueError("The native visual worker requires prompt token IDs for the active requests.")
         layers = self.compilation_config.static_forward_context
         return self._visual_draft.propose(
             active, prompts, next_token_ids, common_attn_metadata,
-            self.runner.input_batch.block_table[self.kv_cache_gid],
+            runner.input_batch.block_table[self.kv_cache_gid],
             [layers[name].kv_cache for name in self._visual_layer_names],
             target_positions, target_hidden_states, num_rejected_tokens=num_rejected_tokens_gpu,
             skip_missing_prefix=True,

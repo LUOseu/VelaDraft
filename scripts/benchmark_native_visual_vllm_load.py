@@ -12,6 +12,7 @@ import statistics
 import sys
 import time
 from contextlib import aclosing
+from copy import deepcopy
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -341,7 +342,7 @@ async def run_sweep(args, report, sessions, stop_ids):
                 trace.record(scheduler_stats, iteration_stats)
 
     engine = ObservedAsyncLLM.from_engine_args(
-        AsyncEngineArgs(**report["configuration"]), usage_context=UsageContext.LLM_CLASS,
+        AsyncEngineArgs(**deepcopy(report["configuration"])), usage_context=UsageContext.LLM_CLASS,
         stat_loggers=[SchedulerLogger],
     )
     try:

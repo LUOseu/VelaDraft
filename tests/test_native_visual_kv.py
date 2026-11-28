@@ -94,6 +94,39 @@ def _compare_with_gathered(round_cache, expected_slots):
         )
 
 
+def test_visual_proposer_retains_runner_when_upstream_only_accepts_it():
+    from vlm_dflash.serving.vllm_visual_worker import _MARKER, _VisualDFlashMixin
+
+    class Upstream:
+        def __init__(self, config, device, runner=None):
+            self.compilation_config = config.compilation_config
+
+    class Proposer(_VisualDFlashMixin, Upstream):
+        pass
+
+    config = SimpleNamespace(
+        speculative_config=SimpleNamespace(
+            draft_model_config=SimpleNamespace(hf_config=SimpleNamespace(dflash_config={_MARKER: {}})),
+            disable_padded_drafter_batch=False,
+        ),
+        parallel_config=SimpleNamespace(tensor_parallel_size=1, pipeline_parallel_size=1, data_parallel_size=1,
+                                        use_ubatching=False),
+        scheduler_config=SimpleNamespace(async_scheduling=False),
+        cache_config=SimpleNamespace(enable_prefix_caching=False),
+        model_config=SimpleNamespace(hf_config=SimpleNamespace(model_type="qwen3_vl"), quantization=None),
+        compilation_config=SimpleNamespace(static_forward_context={"target": SimpleNamespace(kv_cache="pages")}),
+    )
+    request = SimpleNamespace(prompt_token_ids=[1, 2], mm_features=[], mrope_position_delta=0)
+    runner = SimpleNamespace(input_batch=SimpleNamespace(req_ids=["live"], block_table=["owner"]),
+                             requests={"live": request})
+    proposer = Proposer(config, torch.device("cuda"), runner=runner)
+    proposer.kv_cache_gid = 0
+    proposer._visual_layer_names = ["target"]
+    proposer._visual_draft = SimpleNamespace(propose=lambda *args, **kwargs: (args[0], args[4], args[5]))
+    observed = proposer.propose(None, None, None, None, None, None, SimpleNamespace(all_greedy=True))
+    assert observed == (["live"], "owner", ["pages"])
+
+
 def test_vllm_flash_layout_uses_current_group_rows_and_reserved_kernel_pages():
     from vlm_dflash.serving.native_visual_kv import borrow_vllm_v1_visual_round
 
