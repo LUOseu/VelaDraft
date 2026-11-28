@@ -1,0 +1,543 @@
+{
+  "stack": {
+    "change_percent": 12.57404258207142,
+    "controls": {
+      "checkpoint_sha256": "86b40b550dae022d8f8669302022c50aaf36441c6f36c1f0adde6628f5c6135c",
+      "config": {
+        "algorithm": {
+          "name": "dflash"
+        },
+        "capture": {
+          "dtype": "bfloat16",
+          "seq_length": 2048,
+          "shard_size": 4,
+          "store_final_hidden": true,
+          "visual_check_samples": 2,
+          "visual_path_check": true,
+          "visual_probe": {
+            "layer_ids": [
+              24,
+              32
+            ],
+            "query_chunk_size": 8,
+            "top_k": 256
+          }
+        },
+        "dataset": {
+          "images_dir": "/root/autodl-tmp/veladraft-v2/assets/panel/images",
+          "min_answer_chars": 0,
+          "path": "/root/autodl-tmp/veladraft-v2/assets/panel/real_unique.jsonl",
+          "seed": 42,
+          "slice": 64,
+          "source": "jsonl",
+          "val_size": 16
+        },
+        "drafter": {
+          "anchor_layout": "compact",
+          "attention_backend": "flex_attention",
+          "block_size": 8,
+          "ce_backward": "inplace",
+          "ce_chunk_size": 512,
+          "head_dim": 128,
+          "hidden_size": 4096,
+          "intermediate_size": 12288,
+          "loss_decay_gamma": 7.0,
+          "mask_token_id": 151669,
+          "num_anchors": 512,
+          "num_attention_heads": 32,
+          "num_hidden_layers": 3,
+          "num_key_value_heads": 8,
+          "spatial_rope_enabled": true,
+          "spatial_rope_interleaved": true,
+          "spatial_rope_mode": "replace",
+          "spatial_rope_sections": [
+            24,
+            20,
+            20
+          ]
+        },
+        "eval": {
+          "checkpoints": [
+            "ckpt_final.pt",
+            "ckpt_init.pt"
+          ],
+          "max_new_tokens": 128,
+          "num_prompts": 64,
+          "parallel_diagnostic_prompts": 16,
+          "sequential_target_verification": true,
+          "verification": "sequential",
+          "verify_sdpa_backend": "parity"
+        },
+        "regen": {
+          "batch_size": 4,
+          "max_new_tokens": 64,
+          "min_response_tokens": 1,
+          "temperature": 0.0
+        },
+        "run": {
+          "dir": "/root/autodl-tmp/veladraft-v2/pilot_v2",
+          "name": "v2-pilot"
+        },
+        "target": {
+          "attn_implementation": "sdpa",
+          "chat_template_kwargs": {
+            "enable_thinking": false
+          },
+          "device": "cuda:0",
+          "dtype": "bfloat16",
+          "image_max_pixels": 1048576,
+          "image_min_pixels": 65536,
+          "local_files_only": true,
+          "model": "/root/autodl-tmp/veladraft-v2/assets/Qwen3-VL-8B-Instruct"
+        },
+        "train": {
+          "betas": [
+            0.9,
+            0.95
+          ],
+          "device": "cuda:0",
+          "draft_dtype": "bfloat16",
+          "feature_mode": "offline",
+          "grad_accumulation_steps": 2,
+          "log_every_steps": 10,
+          "lr": 0.0,
+          "max_grad_norm": 1.0,
+          "micro_batch_size": 8,
+          "milestone_snapshots": true,
+          "min_lr_ratio": 0.1,
+          "non_blocking": false,
+          "num_epochs": 2,
+          "num_workers": 0,
+          "offline_feature_mmap": true,
+          "online_batch_size": 1,
+          "online_feature_cache_gb": 0,
+          "optimizer_fused": true,
+          "overfit_sanity": {
+            "enabled": false
+          },
+          "pin_memory": false,
+          "save_every_steps": 1250,
+          "save_final_state": false,
+          "seed": 42,
+          "snapshot_every_steps": 12500,
+          "stage_timing": true,
+          "timing_windows": [
+            [
+              4,
+              16
+            ]
+          ],
+          "warmup_ratio": 0.04,
+          "weight_decay": 0.0
+        }
+      },
+      "device_name": "NVIDIA GeForce RTX 4090",
+      "feature_digest": "3bf8169cce428c07df0e91ce6e2f6721051598c57da8f4d5dd8290bcef27b938",
+      "last_context_tokens": 2744,
+      "per_step_positions": [
+        5988,
+        6083,
+        5586,
+        6279,
+        6608,
+        5916,
+        5565,
+        5803,
+        6223,
+        5523,
+        5782,
+        6370
+      ],
+      "seed": 42,
+      "torch": "2.8.0+cu128",
+      "window": {
+        "samples": 192,
+        "start_step": 4,
+        "stop_step": 16,
+        "workload": {
+          "allocated_blocks": 12288,
+          "allocated_rows": 98304,
+          "backbone_rows": 87144,
+          "effective_positions": 71726,
+          "kept_blocks": 10893,
+          "kept_rows": 87144,
+          "max_sample_blocks": 1536,
+          "microbatches": 24,
+          "samples": 192,
+          "scored_rows": 71726,
+          "student_head_calls": 152,
+          "student_head_rows": 71726
+        }
+      },
+      "worktree_source_sha256": "0413b330311e10e3c09a3bebe8646bbbecd5a08e40eed02f1987d867edc42a21"
+    },
+    "failed_runs": {},
+    "pooled_positions_per_s": {
+      "eager": 13564.950621186807,
+      "stacked": 15270.613288531797
+    },
+    "run_order": [
+      "eager-a",
+      "stacked-a",
+      "stacked-b",
+      "eager-b"
+    ],
+    "runs": {
+      "eager-a": {
+        "effective_attention_backends": [
+          "flex_attention"
+        ],
+        "max_abs_step_delta": {
+          "accept_len": 0.0,
+          "accuracy": 0.0,
+          "grad_norm": 0.0,
+          "loss": 0.0,
+          "slot0_accuracy": 0.0
+        },
+        "optimizer_cuda_ms_median": 39.393280029296875,
+        "peak_allocated_gib": 14.672949314117432,
+        "positions": 71726,
+        "positions_per_s": 13484.393596495216,
+        "process_seconds": 51.565,
+        "samples": 192,
+        "seconds": 5.319186175242066,
+        "update_ms": 443.26551460350555
+      },
+      "eager-b": {
+        "effective_attention_backends": [
+          "flex_attention"
+        ],
+        "max_abs_step_delta": {
+          "accept_len": 0.0,
+          "accuracy": 0.0,
+          "grad_norm": 0.0,
+          "loss": 0.0,
+          "slot0_accuracy": 0.0
+        },
+        "optimizer_cuda_ms_median": 39.407135009765625,
+        "peak_allocated_gib": 14.672949314117432,
+        "positions": 71726,
+        "positions_per_s": 13646.475940917268,
+        "process_seconds": 50.298,
+        "samples": 192,
+        "seconds": 5.2560089733451605,
+        "update_ms": 438.00074777876335
+      },
+      "stacked-a": {
+        "effective_attention_backends": [
+          "flex_attention"
+        ],
+        "max_abs_step_delta": {
+          "accept_len": 0.021126747131347656,
+          "accuracy": 0.0022091269493103027,
+          "grad_norm": 0.002731800079345703,
+          "loss": 0.0,
+          "slot0_accuracy": 0.004555821418762207
+        },
+        "optimizer_cuda_ms_median": 39.49612808227539,
+        "peak_allocated_gib": 13.844719409942627,
+        "positions": 71726,
+        "positions_per_s": 15302.13055471605,
+        "process_seconds": 56.25,
+        "samples": 192,
+        "seconds": 4.6873211376369,
+        "update_ms": 390.610094803075
+      },
+      "stacked-b": {
+        "effective_attention_backends": [
+          "flex_attention"
+        ],
+        "max_abs_step_delta": {
+          "accept_len": 0.021126747131347656,
+          "accuracy": 0.0022091269493103027,
+          "grad_norm": 0.002731800079345703,
+          "loss": 0.0,
+          "slot0_accuracy": 0.004555821418762207
+        },
+        "optimizer_cuda_ms_median": 39.48326301574707,
+        "peak_allocated_gib": 13.844719409942627,
+        "positions": 71726,
+        "positions_per_s": 15239.225585525117,
+        "process_seconds": 56.701,
+        "samples": 192,
+        "seconds": 4.7066696137189865,
+        "update_ms": 392.22246780991554
+      }
+    }
+  },
+  "video": {
+    "capture": {
+      "hidden_sha256": "4c304c3690319962f6a79d0c57767402b79de22020135bc530e46eb7fbe1d18b",
+      "position3_sha256": "3aa7b420f24176df0606b2bfc2bd20b6f23502eca909ea1fd7d0da317a082bbb",
+      "sequence_tokens": 70334,
+      "video_grid_thw": [
+        [
+          256,
+          24,
+          44
+        ]
+      ],
+      "video_token_id": 151656,
+      "video_tokens": 67584
+    },
+    "change_percent": -0.5793348574239632,
+    "controls": {
+      "checkpoint_sha256": "86b40b550dae022d8f8669302022c50aaf36441c6f36c1f0adde6628f5c6135c",
+      "config": {
+        "algorithm": {
+          "name": "dflash"
+        },
+        "capture": {
+          "dtype": "bfloat16",
+          "seq_length": 2048,
+          "shard_size": 4,
+          "store_final_hidden": true,
+          "visual_check_samples": 2,
+          "visual_path_check": true,
+          "visual_probe": {
+            "layer_ids": [
+              24,
+              32
+            ],
+            "query_chunk_size": 8,
+            "top_k": 256
+          }
+        },
+        "dataset": {
+          "images_dir": "/root/autodl-tmp/veladraft-v2/assets/panel/images",
+          "min_answer_chars": 0,
+          "path": "/root/autodl-tmp/veladraft-v2/assets/panel/real_unique.jsonl",
+          "seed": 42,
+          "slice": 64,
+          "source": "jsonl",
+          "val_size": 16
+        },
+        "drafter": {
+          "anchor_layout": "compact",
+          "block_size": 8,
+          "ce_backward": "inplace",
+          "ce_chunk_size": 512,
+          "head_dim": 128,
+          "hidden_size": 4096,
+          "intermediate_size": 12288,
+          "loss_decay_gamma": 7.0,
+          "mask_token_id": 151669,
+          "num_anchors": 16,
+          "num_attention_heads": 32,
+          "num_hidden_layers": 3,
+          "num_key_value_heads": 8,
+          "spatial_rope_enabled": true,
+          "spatial_rope_interleaved": true,
+          "spatial_rope_mode": "replace",
+          "spatial_rope_sections": [
+            24,
+            20,
+            20
+          ]
+        },
+        "eval": {
+          "checkpoints": [
+            "ckpt_final.pt",
+            "ckpt_init.pt"
+          ],
+          "max_new_tokens": 128,
+          "num_prompts": 64,
+          "parallel_diagnostic_prompts": 16,
+          "sequential_target_verification": true,
+          "verification": "sequential",
+          "verify_sdpa_backend": "parity"
+        },
+        "regen": {
+          "batch_size": 4,
+          "max_new_tokens": 64,
+          "min_response_tokens": 1,
+          "temperature": 0.0
+        },
+        "run": {
+          "dir": "/root/autodl-tmp/veladraft-v2/pilot_v2",
+          "name": "v2-pilot"
+        },
+        "target": {
+          "attn_implementation": "sdpa",
+          "chat_template_kwargs": {
+            "enable_thinking": false
+          },
+          "device": "cuda:0",
+          "dtype": "bfloat16",
+          "image_max_pixels": 1048576,
+          "image_min_pixels": 65536,
+          "local_files_only": true,
+          "model": "/root/autodl-tmp/veladraft-v2/assets/Qwen3-VL-8B-Instruct"
+        },
+        "train": {
+          "betas": [
+            0.9,
+            0.95
+          ],
+          "compile_draft_layers": false,
+          "defer_step_metrics": true,
+          "device": "cuda:0",
+          "draft_dtype": "bfloat16",
+          "feature_mode": "offline",
+          "grad_accumulation_steps": 1,
+          "log_every_steps": 10,
+          "lr": 0.0,
+          "max_grad_norm": 1.0,
+          "micro_batch_size": 1,
+          "milestone_snapshots": true,
+          "min_lr_ratio": 0.1,
+          "non_blocking": false,
+          "num_epochs": 2,
+          "num_workers": 0,
+          "offline_feature_mmap": true,
+          "online_batch_size": 1,
+          "online_feature_cache_gb": 0,
+          "optimizer_fused": true,
+          "overfit_sanity": {
+            "enabled": false
+          },
+          "pin_memory": false,
+          "save_every_steps": 1250,
+          "save_final_state": false,
+          "seed": 42,
+          "snapshot_every_steps": 12500,
+          "stage_timing": true,
+          "timing_windows": [
+            [
+              2,
+              8
+            ]
+          ],
+          "warmup_ratio": 0.04,
+          "weight_decay": 0.0
+        }
+      },
+      "device_name": "NVIDIA GeForce RTX 4090",
+      "feature_digest": "f6ece974ccd8b32a7429e55b96e4ac1c802956e066488d948c68b519495df204",
+      "last_context_tokens": 70334,
+      "per_step_positions": [
+        112,
+        112,
+        112,
+        112,
+        112,
+        112
+      ],
+      "seed": 42,
+      "torch": "2.8.0+cu128",
+      "window": {
+        "samples": 6,
+        "start_step": 2,
+        "stop_step": 8,
+        "workload": {
+          "allocated_blocks": 96,
+          "allocated_rows": 768,
+          "backbone_rows": 768,
+          "effective_positions": 672,
+          "kept_blocks": 96,
+          "kept_rows": 768,
+          "max_sample_blocks": 96,
+          "microbatches": 6,
+          "samples": 6,
+          "scored_rows": 672,
+          "student_head_calls": 6,
+          "student_head_rows": 672
+        }
+      },
+      "worktree_source_sha256": "0413b330311e10e3c09a3bebe8646bbbecd5a08e40eed02f1987d867edc42a21"
+    },
+    "failed_runs": {},
+    "pooled_positions_per_s": {
+      "flex": 135.89965389221456,
+      "vela": 135.11233982609843
+    },
+    "run_order": [
+      "flex-a",
+      "vela-a",
+      "vela-b",
+      "flex-b"
+    ],
+    "runs": {
+      "flex-a": {
+        "effective_attention_backends": [
+          "flex_attention"
+        ],
+        "max_abs_step_delta": {
+          "accept_len": 0.0,
+          "accuracy": 0.0,
+          "grad_norm": 0.0,
+          "loss": 0.0,
+          "slot0_accuracy": 0.0
+        },
+        "optimizer_cuda_ms_median": 40.04003143310547,
+        "peak_allocated_gib": 19.669475555419922,
+        "positions": 672,
+        "positions_per_s": 138.29094114899897,
+        "process_seconds": 57.199,
+        "samples": 6,
+        "seconds": 4.8593204617500305,
+        "update_ms": 809.8867436250051
+      },
+      "flex-b": {
+        "effective_attention_backends": [
+          "flex_attention"
+        ],
+        "max_abs_step_delta": {
+          "accept_len": 0.0,
+          "accuracy": 0.0,
+          "grad_norm": 0.0,
+          "loss": 0.0,
+          "slot0_accuracy": 0.0
+        },
+        "optimizer_cuda_ms_median": 40.01395225524902,
+        "peak_allocated_gib": 19.669475555419922,
+        "positions": 672,
+        "positions_per_s": 133.58965984224469,
+        "process_seconds": 49.875,
+        "samples": 6,
+        "seconds": 5.0303294491022825,
+        "update_ms": 838.388241517047
+      },
+      "vela-a": {
+        "effective_attention_backends": [
+          "vela_attn_triton"
+        ],
+        "max_abs_step_delta": {
+          "accept_len": 0.0625,
+          "accuracy": 0.008928567171096802,
+          "grad_norm": 0.03881645202636719,
+          "loss": 0.0,
+          "slot0_accuracy": 0.0625
+        },
+        "optimizer_cuda_ms_median": 39.90902519226074,
+        "peak_allocated_gib": 19.670254230499268,
+        "positions": 672,
+        "positions_per_s": 136.20482336030403,
+        "process_seconds": 45.343,
+        "samples": 6,
+        "seconds": 4.9337459821254015,
+        "update_ms": 822.2909970209002
+      },
+      "vela-b": {
+        "effective_attention_backends": [
+          "vela_attn_triton"
+        ],
+        "max_abs_step_delta": {
+          "accept_len": 0.0625,
+          "accuracy": 0.008928567171096802,
+          "grad_norm": 0.03881645202636719,
+          "loss": 0.0,
+          "slot0_accuracy": 0.0625
+        },
+        "optimizer_cuda_ms_median": 39.9869441986084,
+        "peak_allocated_gib": 19.670254230499268,
+        "positions": 672,
+        "positions_per_s": 134.03724221590704,
+        "process_seconds": 45.478,
+        "samples": 6,
+        "seconds": 5.013531977310777,
+        "update_ms": 835.5886628851295
+      }
+    }
+  }
+}

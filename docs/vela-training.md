@@ -79,6 +79,8 @@ For offline features, compare `train.offline_feature_mmap=true` and DataLoader w
 
 `train.compile_draft_layers=true` opt-in compiles DFlash decoder layers with dynamic shapes on CUDA FlexAttention. Attention counters run outside the compiled graphs. Measure cold start, steady updates and available memory on the target workload. The exact-resume plan records this switch because compiled BF16 arithmetic can change per-step predictions and gradients. [Layer compilation comparison](../research/vela_v2_scale_4090/REPORT.md#草稿器层编译)
 
+On the matched 8×2 short-image workload, enabling layer compilation and deferred metrics together raised synchronized throughput by 12.6% and reduced peak allocated memory by 0.83 GiB. Total process time increased by 5.5 seconds on average in the 16-update pilot. The 67,584-video-token run measured 135.90 positions/s with FlexAttention and 135.11 with grouped exact VelaAttn and KV owner backward. Both comparisons run complete training updates with a zero learning rate. [Matched 4090 follow-up](../research/vela_v2_review_followup_4090/REPORT.md)
+
 `drafter.vela_grouped_forward=true` packs Q heads with a shared target K/V head into the forward tile when using `drafter.attention_backend=vela_attn`. Exact attention can also use `drafter.vela_backward=kv_owner`. Compare these with the kernel sweep and the complete optimizer window. [Training benchmark](../scripts/benchmark_v2_training.py) · [Attention benchmark](../scripts/benchmark_tri_attention.py)
 
 ## Visual context parallel training
