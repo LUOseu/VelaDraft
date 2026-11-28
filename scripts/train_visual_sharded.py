@@ -103,15 +103,16 @@ def _capture_record_shard(record, *, visual_token_ids, capture_layers, draft_lay
     text = (~visual).nonzero().flatten()
     start, stop = _rank_interval(anchors.numel(), rank, world)
 
-    def features(rows):
-        # Read only owned visual rows and replicated text from the mapped shard.
-        selected = record["hidden"].index_select(0, rows)
-        return select_capture_layers(selected, capture_layers, draft_layers).to(device=device, dtype=dtype)
+    # Match the decoder's existing visual-then-text layout before transferring
+    # features, so it can consume one device allocation directly.
+    rows = torch.cat((own_visual, text))
+    selected = record["hidden"].index_select(0, rows)
+    packed = select_capture_layers(selected, capture_layers, draft_layers).to(device=device, dtype=dtype)
 
     return VisualShardedBatch(
         ids.to(device), mask.to(device), anchors[start:stop].to(device),
-        own_visual.to(device), features(own_visual), text.to(device), features(text),
-        record["position3"].to(device),
+        own_visual.to(device), None, text.to(device), None,
+        record["position3"].to(device), packed_hidden=packed,
     )
 
 
@@ -471,6 +472,8 @@ def main(argv=None):
                 raise RuntimeError("Expected a finite training loss before committing an update.")
             losses.append(loss)
             owned_rows = [batch.visual_positions.numel(), batch.anchors.numel()]
+            if offline:
+                del batch, record
             step_number = update + 1
             if args.save_state_every and (step_number % args.save_state_every == 0 or step_number == args.steps):
                 save_update(step_number)

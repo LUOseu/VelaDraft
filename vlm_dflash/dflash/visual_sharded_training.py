@@ -26,19 +26,22 @@ class VisualShardedBatch:
     positions. Visual positions [V] and features [V, F] are disjoint pieces
     of the original visual rows, with each row owned by exactly one rank.
     Both kinds of features concatenate the draft's selected target layers
-    in model order. Positions index the original sequence even when RoPE
-    uses different coordinates. Anchors [A] own whole blocks and partition
-    the reference's fixed anchor table across ranks. V and A may be zero.
+    in model order. A loader may supply one packed [V+T,F] feature tensor
+    in visual-then-text order with both separate feature fields set to None.
+    Positions index the original sequence even when RoPE uses different
+    coordinates. Anchors [A] own whole blocks and partition the reference's
+    fixed anchor table across ranks. V and A may be zero.
     """
 
     input_ids: torch.Tensor
     loss_mask: torch.Tensor
     anchors: torch.Tensor
     visual_positions: torch.Tensor
-    visual_hidden: torch.Tensor
+    visual_hidden: torch.Tensor | None
     text_positions: torch.Tensor
-    text_hidden: torch.Tensor
+    text_hidden: torch.Tensor | None
     multimodal_position_ids: torch.Tensor | None = None
+    packed_hidden: torch.Tensor | None = None
 
 
 @dataclass(frozen=True)
@@ -108,7 +111,6 @@ def _validate_batch(draft: Qwen3DFlashDraftModel, batch: VisualShardedBatch) -> 
         raise ValueError(
             "loss_mask must contain fixed nonnegative weights for each input token."
         )
-    features = (batch.visual_hidden, batch.text_hidden)
     context_positions = (batch.visual_positions, batch.text_positions)
     for positions in (*context_positions, batch.anchors):
         if (
@@ -119,9 +121,18 @@ def _validate_batch(draft: Qwen3DFlashDraftModel, batch: VisualShardedBatch) -> 
             raise ValueError(
                 "Text rows, visual rows, and anchors must index the original sequence."
             )
-    for hidden, positions in zip(features, context_positions, strict=True):
+    if batch.packed_hidden is None:
+        features = (batch.visual_hidden, batch.text_hidden)
+        row_counts = tuple(positions.numel() for positions in context_positions)
+    else:
+        if batch.visual_hidden is not None or batch.text_hidden is not None:
+            raise ValueError("Use packed features or separate visual and text features.")
+        features = (batch.packed_hidden,)
+        row_counts = (batch.visual_positions.numel() + batch.text_positions.numel(),)
+    for hidden, rows in zip(features, row_counts, strict=True):
         if (
-            hidden.shape != (positions.numel(), draft.fc.in_features)
+            hidden is None
+            or hidden.shape != (rows, draft.fc.in_features)
             or not hidden.is_floating_point()
         ):
             raise ValueError(
@@ -151,7 +162,10 @@ def _validate_batch(draft: Qwen3DFlashDraftModel, batch: VisualShardedBatch) -> 
 
 def _sharded_forward(draft, batch, embed_tokens, positions, visual_chunk_rows, context_group=None):
     context_positions = torch.cat((batch.visual_positions, batch.text_positions))
-    context = torch.cat((batch.visual_hidden, batch.text_hidden)).unsqueeze(0)
+    context = batch.packed_hidden
+    if context is None:
+        context = torch.cat((batch.visual_hidden, batch.text_hidden))
+    context = context.unsqueeze(0)
     noise_ids = torch.full_like(positions, draft.mask_token_id)
     noise_ids[:, 0] = batch.input_ids[batch.anchors]
     with torch.no_grad():

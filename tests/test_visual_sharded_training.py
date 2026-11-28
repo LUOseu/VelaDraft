@@ -124,6 +124,11 @@ def _two_rank_training(rank, rendezvous):
                 text_hidden=features.detach()[text],
                 multimodal_position_ids=mrope,
             )
+            if case == 1:
+                shard = replace(
+                    shard, visual_hidden=None, text_hidden=None,
+                    packed_hidden=torch.cat((visual_features, features.detach()[text])),
+                )
             reference_optimizer.zero_grad(set_to_none=True)
             expected = trainer(
                 input_ids=input_ids.unsqueeze(0),
@@ -369,12 +374,13 @@ def test_offline_visual_shard_selects_owned_rows_before_layer_reorder():
     visual = torch.cat([plan.visual_positions for plan in plans])
     assert visual.tolist() == [1, 2, 4, 5]
     torch.testing.assert_close(
-        torch.cat([plan.visual_hidden for plan in plans]), hidden[visual, 2:]
+        torch.cat([plan.packed_hidden[:plan.visual_positions.numel()] for plan in plans]), hidden[visual, 2:]
     )
     assert torch.cat([plan.anchors for plan in plans]).tolist() == [6]
     for plan in plans:
         assert plan.text_positions.tolist() == [0, 3, 6, 7, 8]
-        torch.testing.assert_close(plan.text_hidden, hidden[plan.text_positions, 2:])
+        assert plan.visual_hidden is None and plan.text_hidden is None
+        torch.testing.assert_close(plan.packed_hidden[plan.visual_positions.numel():], hidden[plan.text_positions, 2:])
 
 
 def test_visual_sharded_weights_record_new_objective_and_keep_parent_lineage():
