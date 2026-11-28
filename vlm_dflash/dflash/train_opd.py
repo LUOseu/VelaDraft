@@ -15,6 +15,9 @@ from ..algorithms import get_algorithm
 from ..config import apply_overrides, load_config, validate_runtime_config
 from ..contract import contract_defaults_from_config, resolve_contract
 from ..data.sharegpt import load_sharegpt, row_image_paths
+from ..dspark.factory import resolve_dspark_config
+from ..dspark.model import Qwen3DSparkDraftModel
+from ..dspark.on_policy import MarkovDraftBlock, confidence_objective
 from ..objectives import resolve_recipe
 from ..provenance import assert_identity, identity_from_contract
 from ..target.branch_scoring import prefill_branch_teacher, score_teacher_branches
@@ -145,10 +148,11 @@ def _borrowed_anchor_states(draft, target, state, ids, anchors, *, horizon, opti
 
 
 def _objective(model, draft, model_inputs, candidates, args, generator, probe_config, teacher_mode, backend, backward,
-               *, borrowed_visual=None, contiguous_context=False):
+               *, borrowed_visual=None, contiguous_context=False, dspark_confidence_coef=0.0):
     ids = model_inputs["input_ids"]
     head = model.lm_head
     selector = getattr(draft, "candidate_selector", None)
+    dspark = isinstance(draft, Qwen3DSparkDraftModel)
     count = min(args.anchors, candidates.numel())
     mode, horizon = args.objective, args.horizon
     replay_anchors = candidates[:0]
@@ -177,22 +181,36 @@ def _objective(model, draft, model_inputs, candidates, args, generator, probe_co
             contiguous_context=contiguous_context,
         )
 
+    def proposal_block(student):
+        if dspark:
+            return MarkovDraftBlock(head, draft.markov_head, draft.confidence_logits, student,
+                                    args.temperature, args.chunk_rows, dspark_confidence_coef)
+        if selector is not None:
+            return SelectorDraftBlock.project(head, selector, student, chunk_rows=args.chunk_rows,
+                                              temperature=args.temperature)
+        return None
+
     if mode == "edr":
         from ..edr import expected_rounds_objective
 
-        def reference_stats(anchors):
+        def reference_stats(anchors, *, include_confidence=False):
             target, labels = _reference_rows(state, ids, anchors, horizon)
             student = states(anchors)
-            if selector is None:
-                return reference_distribution_stats(head, student, target, labels, args.chunk_rows, args.temperature)
-            block = SelectorDraftBlock.project(head, selector, student, chunk_rows=args.chunk_rows,
-                                               temperature=args.temperature)
-            return block.reference_stats(target, ids[0, anchors], labels)
+            block = proposal_block(student)
+            if dspark:
+                return block.reference_stats(target, ids[0, anchors], labels, include_confidence=include_confidence)
+            if block is not None:
+                accept, overlap = block.reference_stats(target, ids[0, anchors], labels)
+            else:
+                accept, overlap = reference_distribution_stats(
+                    head, student, target, labels, args.chunk_rows, args.temperature,
+                )
+            return accept, overlap, None
 
         # Estimate occupancy and successors over the full retained trajectory.
         # Replay only the selected anchors with a differentiable draft forward.
         with torch.no_grad():
-            stats = [reference_stats(anchor_batch) for anchor_batch in candidates.split(args.anchors)]
+            stats = [reference_stats(anchor_batch)[:2] for anchor_batch in candidates.split(args.anchors)]
             all_accept, all_overlap = [torch.cat(part) for part in zip(*stats, strict=True)]
             plan = expected_rounds_objective(
                 all_accept,
@@ -203,11 +221,15 @@ def _objective(model, draft, model_inputs, candidates, args, generator, probe_co
                 terminal="fixed_horizon",
             )
         selected = candidates.index_select(0, plan.selected_indices)
-        accept, overlap = reference_stats(selected)
+        accept, overlap, confidence = reference_stats(selected, include_confidence=True)
         # EDR's full-trajectory sum, divided by fixed sequence length to set
         # scale for this continuation. This establishes the explicit per-row
         # weighting when shorter and longer records contribute to one update.
         loss = plan.surrogate(accept, overlap) / candidates.numel()
+        if confidence is not None:
+            aux, confidence_metrics = confidence_objective(confidence, overlap, plan.cost_weights)
+            loss = loss + dspark_confidence_coef * aux
+            metrics.update(confidence_metrics)
         return loss, {
             **metrics,
             "anchor_count": selected.numel(),
@@ -219,11 +241,8 @@ def _objective(model, draft, model_inputs, candidates, args, generator, probe_co
         }
 
     student = states(selected)
-    block = None
-    if selector is not None:
-        block = SelectorDraftBlock.project(head, selector, student, chunk_rows=args.chunk_rows,
-                                           temperature=args.temperature)
-        anchor_tokens = ids[0, selected]
+    block = proposal_block(student)
+    anchor_tokens = ids[0, selected] if block is not None else None
     if mode == "on_policy_tv":
         score_branches = score_gdn_teacher_branches if hybrid else score_teacher_branches
         paths = (
@@ -243,8 +262,8 @@ def _objective(model, draft, model_inputs, candidates, args, generator, probe_co
         paths = labels.unsqueeze(1)
         branch_rows = 0
     if block is not None:
-        loss, accepted, selector_metrics = block.branch_objective(target, anchor_tokens, paths)
-        metrics.update(selector_metrics)
+        loss, accepted, proposal_metrics = block.branch_objective(target, anchor_tokens, paths)
+        metrics.update(proposal_metrics)
     else:
         loss, accepted = branch_tv_objective(
             head, student, target, temperature=args.temperature, chunk_rows=args.chunk_rows
@@ -342,15 +361,16 @@ def exclusive_run_directory(path):
 
 def validate_opd_config(cfg):
     method = get_algorithm(cfg.get("algorithm")).name
-    if method not in {"dflash", "dflare", "dflash2"}:
-        raise ValueError("train-opd requires fixed-anchor DFlash, DFlare or DFlash2.")
+    if method not in {"dflash", "dflare", "dflash2", "dspark"}:
+        raise ValueError("train-opd supports DFlash, DFlare, DFlash2 and DSpark.")
     drafter = cfg.get("drafter") or {}
     backend = str(drafter.get("attention_backend", "flex_attention"))
     recipe = resolve_recipe(cfg, method)
+    allowed_recipes = {"controlled_ce", "upstream_dspark"} if method == "dspark" else {"controlled_ce"}
     if (
         backend not in {"vela_attn", "flex_attention", "sdpa"}
         or drafter.get("visual_top_k")
-        or (recipe is not None and recipe.name != "controlled_ce")
+        or (recipe is not None and recipe.name not in allowed_recipes)
     ):
         raise ValueError("Use a full-context config and vela_attn, flex_attention or sdpa.")
     regroup = (cfg.get("train") or {}).get("regroup") or {}
@@ -463,9 +483,6 @@ def _run_locked(args, *, borrowed_visual=None):
         raise ValueError("Gradient accumulation must be positive.")
     seed = int(train.get("seed", 42))
     runtime.seed_all(seed, device)
-    args.horizon = int(drafter["block_size"]) - 1 if args.horizon is None else args.horizon
-    if not 1 <= args.horizon < int(drafter["block_size"]):
-        raise ValueError("Proposal horizon must be in [1, block_size - 1].")
     contract = resolve_contract(cfg["target"]["model"], contract_defaults_from_config(cfg))
     model_type = contract["target"]["model_type"]
     if borrowed_visual is not None:
@@ -485,6 +502,23 @@ def _run_locked(args, *, borrowed_visual=None):
     probe_config = visual_probe_from_config(cfg, contract) if args.edr_visual_priority else None
     if args.edr_visual_priority and probe_config is None:
         raise ValueError("Visual EDR priority needs capture.visual_probe with explicit target layers.")
+    draft, original = algorithm.load_decoder(args.checkpoint)
+    assert_identity(frozen_identity, original["identity"], "on-policy checkpoint")
+    if original.get("algorithm", "dflash") != algorithm.name or original.get("block_size") != int(drafter["block_size"]):
+        raise ValueError("Continuation requires the configured checkpoint algorithm and block size.")
+    proposal_slots = draft.block_size - int(not draft.sample_from_anchor)
+    args.horizon = proposal_slots if args.horizon is None else args.horizon
+    if not 1 <= args.horizon <= proposal_slots:
+        raise ValueError(f"The checkpoint supports a proposal horizon in [1, {proposal_slots}].")
+    dspark_confidence_coef = 0.0
+    if algorithm.name == "dspark" and draft.confidence_head is not None:
+        recipe = resolve_recipe(cfg, "dspark")
+        dspark_confidence_coef = float(
+            recipe.stages[0].confidence_coef if recipe is not None and recipe.name == "upstream_dspark"
+            else resolve_dspark_config(cfg)["confidence_head_alpha"]
+        )
+        if not math.isfinite(dspark_confidence_coef) or dspark_confidence_coef < 0:
+            raise ValueError("The DSpark confidence coefficient must be finite and nonnegative.")
     opts = {
         key: getattr(args, key)
         for key in (
@@ -499,6 +533,8 @@ def _run_locked(args, *, borrowed_visual=None):
         )
     }
     opts["teacher_mode"] = teacher_mode
+    if algorithm.name == "dspark":
+        opts["dspark_confidence_coef"] = dspark_confidence_coef
     if borrowed_visual is not None:
         opts["borrowed_visual_kv"] = borrowed_visual
     identity = {
@@ -524,10 +560,6 @@ def _run_locked(args, *, borrowed_visual=None):
             raise FileExistsError("Use a fresh continuation directory or request --resume.")
         saved = None
 
-    draft, original = algorithm.load_decoder(args.checkpoint)
-    assert_identity(frozen_identity, original["identity"], "on-policy checkpoint")
-    if original.get("algorithm", "dflash") != algorithm.name or original.get("block_size") != int(drafter["block_size"]):
-        raise ValueError("Continuation requires the configured checkpoint algorithm and block size.")
     if algorithm.name == "dflash2" and draft.candidate_selector.top_k < 2:
         raise ValueError("DFlash2 branch training requires at least two candidates to differentiate selector scores.")
     if getattr(draft.config, "attention_dropout", 0):
@@ -615,6 +647,23 @@ def _run_locked(args, *, borrowed_visual=None):
             "target_distribution": "full_vocabulary",
             "predecessors": "draft_sampled" if args.objective == "on_policy_tv" else "reference",
         }
+    elif algorithm.name == "dspark":
+        export_metadata["dspark"] = {
+            **{key: getattr(draft, key) for key in ("markov_rank", "markov_head_type", "enable_confidence_head",
+                                                   "confidence_head_with_markov", "sample_from_anchor")},
+            "confidence_head_alpha": dspark_confidence_coef,
+        }
+        proposal_policy = {
+            "name": "dspark_markov" if draft.markov_head is not None else "dspark_unary",
+            "markov_head_type": draft.markov_head_type if draft.markov_head is not None else None,
+            "proposal_slots": proposal_slots,
+            "sample_from_anchor": draft.sample_from_anchor,
+            "target_distribution": "full_vocabulary",
+            "predecessors": "draft_sampled" if args.objective == "on_policy_tv" else "reference",
+            "confidence_coef": dspark_confidence_coef,
+            "confidence_target": "detached_token_overlap" if dspark_confidence_coef else None,
+        }
+    if proposal_policy is not None:
         export_metadata["on_policy_training"]["proposal_policy"] = proposal_policy
     del original
 
@@ -664,6 +713,7 @@ def _run_locked(args, *, borrowed_visual=None):
             loss, counts = _objective(
                 model, draft, inputs, candidates, args, rng, probe_config, teacher_mode, backend, backward,
                 borrowed_visual=borrowed_visual, contiguous_context=contiguous_context,
+                dspark_confidence_coef=dspark_confidence_coef,
             )
             (loss / accumulation).backward()
             batch_log.append(

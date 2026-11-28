@@ -45,6 +45,16 @@ class Qwen3DSparkDraftModel(Qwen3DFlashDraftModel):
                 f"(got projector_type={self.projector_type!r})."
             )
 
+    def confidence_logits(self, hidden_states, prev_embeddings=None):
+        """Read the confidence head on the same predecessor as the proposal."""
+        if self.confidence_head is None:
+            return None
+        if self.confidence_head_with_markov:
+            if prev_embeddings is None:
+                raise ValueError("The DSpark confidence head requires predecessor embeddings.")
+            hidden_states = torch.cat((hidden_states, prev_embeddings.to(hidden_states.dtype)), dim=-1)
+        return self.confidence_head(hidden_states)
+
     def _sample_draft_tokens(
         self,
         target: nn.Module,

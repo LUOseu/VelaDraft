@@ -60,6 +60,57 @@ def test_selector_uses_the_actual_predecessor_and_never_injects_a_candidate():
     torch.testing.assert_close(proposed, expected)
 
 
+@pytest.mark.parametrize("head_type", ["vanilla", "gated", "rnn"])
+@torch.inference_mode()
+def test_dspark_proposal_choices_use_serving_logits_on_both_histories(head_type):
+    from vlm_dflash.dspark.model import Qwen3DSparkDraftModel
+    from vlm_dflash.eval.slot_oracle import proposal_choices
+
+    config = _tiny_draft().config
+    config.dflash_config.update(markov_rank=1, markov_head_type=head_type)
+    draft = Qwen3DSparkDraftModel(config).eval()
+    head = draft.markov_head
+    head.markov_w1.weight.zero_()
+    head.markov_w1.weight[torch.tensor([10, 3, 4]), 0] = torch.tensor([1.0, 1.0, -1.0])
+    head.markov_w2.weight.zero_()
+    head.markov_w2.weight[3, 0] = 20
+    head.markov_w2.weight[5, 0] = -20
+    if head_type == "gated":
+        head.gate_proj.weight.zero_()
+        head.gate_proj.bias.zero_()
+    elif head_type == "rnn":
+        head.joint_proj.weight.zero_()
+        head.joint_proj.bias.zero_()
+        head.joint_proj.weight[1, 1] = 2
+        head.joint_proj.weight[2, 0] = 0.2  # Output also depends on the running state.
+        head.joint_proj.weight[2, 1] = 1
+
+    unary = torch.full((1, 3, 64), -4.0)
+    unary[0, 0, [2, 4]] = torch.tensor([4.0, 3.0])
+    unary[0, 1, [3, 5]] = torch.tensor([4.0, 3.0])
+    unary[0, 2, [6, 7]] = torch.tensor([4.0, 3.0])
+    hidden = torch.ones(1, 3, 32)
+    anchor = torch.tensor([10])
+    reference = torch.tensor([[4, 5, 11]])
+    candidates, forced, proposed, forced_logits, self_logits = proposal_choices(
+        draft, unary, hidden, anchor, reference, top_k=2, include_scores=True,
+    )
+    assert candidates.tolist() == [[[2, 4], [3, 5], [6, 7]]]
+    assert proposed.tolist() == [[3, 3, 3]]
+    assert forced.tolist() == [[3, 5, 6]]
+    expected, expected_logits = head.sample_block_tokens(unary, first_prev_token_ids=anchor, hidden_states=hidden)
+    torch.testing.assert_close(proposed, expected)
+    torch.testing.assert_close(self_logits, expected_logits)
+    # Force the sampler to walk the reference by boosting each required token.
+    # Removing the boost leaves the original unary and the serving Markov bias.
+    boost = torch.zeros_like(unary).scatter_(-1, reference.unsqueeze(-1), 48.0)
+    forced_path, boosted_logits = head.sample_block_tokens(
+        unary + boost, first_prev_token_ids=anchor, hidden_states=hidden,
+    )
+    torch.testing.assert_close(forced_path, reference)
+    torch.testing.assert_close(forced_logits, boosted_logits - boost)
+
+
 @pytest.mark.parametrize("algorithm", ["dflash", "dflare", "dflash2"])
 @torch.inference_mode()
 def test_real_multimodal_oracle_separates_rejection_and_deployment(algorithm):
@@ -110,9 +161,63 @@ def test_real_multimodal_oracle_separates_rejection_and_deployment(algorithm):
         predecessor = slot["draft_token_id"]
 
 
-def test_cli_records_a_held_out_panel_and_two_real_checkpoint_stages(tmp_path):
+@pytest.mark.parametrize("sample_from_anchor", [False, True])
+@torch.inference_mode()
+def test_dspark_multimodal_oracle_reports_served_width_and_conditional_metrics(sample_from_anchor):
+    from vlm_dflash.dspark.model import Qwen3DSparkDraftModel
+    from vlm_dflash.eval.slot_oracle import diagnose_prompt, summarize_oracle
+
+    target = _tiny_model()
+    inputs = _two_image_trunk()
+    config = _tiny_draft().config
+    config.dflash_config.update(markov_rank=1, sample_from_anchor=sample_from_anchor)
+    draft = Qwen3DSparkDraftModel(config).eval()
+    draft.markov_head.markov_w1.weight.copy_(torch.arange(64, dtype=torch.float32).unsqueeze(1) / 64)
+    draft.markov_head.markov_w2.weight.fill_(-2)
+    draft.markov_head.markov_w2.weight[3] = 2
+    draft.confidence_head.proj.weight.zero_()
+    draft.confidence_head.proj.weight[0, -1] = 1
+    draft.confidence_head.proj.bias.zero_()
+
+    prompt_len = inputs["input_ids"].size(1)
+    reference = target.generate(**inputs, max_new_tokens=9, do_sample=False)[0, prompt_len:].tolist()
+    entry = {"id": "two-images-dspark", "inputs": inputs, "tokens": reference, "prompt_len": prompt_len}
+    sample = diagnose_prompt(target, draft, entry, max_new_tokens=9, max_anchors=4, top_k=2,
+                             temperature=1.3, teacher_mode="serial", stop_ids=set())
+    width = draft.block_size - int(not sample_from_anchor)
+    oracle, deployed = summarize_oracle([sample], block_size=draft.block_size)
+    assert deployed["token_exact"]
+    assert len(deployed["per_slot_acceptance"]) == width
+    assert len(deployed["first_rejection_slot_counts"]) == width
+    events = sample["deployed_greedy"]["acceptance_events"]
+    assert max(event["draft_tokens"] for event in events) == width
+    for index, rate in enumerate(deployed["per_slot_acceptance"]):
+        eligible = [event for event in events if event["draft_tokens"] > index]
+        assert rate == sum(event["accepted_tokens"] > index for event in eligible) / len(eligible)
+    assert len(oracle["teacher_forced"]) == width
+    assert len(sample["anchors"][0]["self_draft"]) == width
+    assert len(sample["anchors"][-1]["self_draft"]) == 1
+    assert any(row["markov_one_minus_tv"] != row["one_minus_tv"]
+               for row in sample["anchors"][0]["self_draft"])
+    for anchor in sample["anchors"]:
+        forced, proposed = anchor["teacher_forced"], anchor["self_draft"]
+        assert forced[0]["reference_token_id"] == reference[anchor["generated_anchor_index"] + 1]
+        assert forced[0]["markov_one_minus_tv"] == pytest.approx(proposed[0]["markov_one_minus_tv"])
+        for history, key in ((forced, "reference_token_id"), (proposed, "draft_token_id")):
+            predecessor = anchor["anchor_token_id"]
+            for row in history:
+                assert row["selector_hit"] is None and "selector_one_minus_tv" not in row
+                assert 0 <= row["markov_one_minus_tv"] <= 1
+                expected = torch.sigmoid(torch.tensor(predecessor / 64)).item()
+                assert row["confidence_probability"] == pytest.approx(expected)
+                predecessor = row[key]
+
+
+@pytest.mark.parametrize("algorithm", ["dflash", "dspark"])
+def test_cli_records_a_held_out_panel_and_two_real_checkpoint_stages(tmp_path, algorithm):
     from scripts.diagnose_slot_oracle import main
-    from vlm_dflash.utils import read_json, sha256_file
+    from vlm_dflash.algorithms import get_algorithm
+    from vlm_dflash.utils import read_json, sha256_file, write_json
 
     config = _tiny_model().config
     config.text_config.num_hidden_layers = 4
@@ -128,12 +233,21 @@ def test_cli_records_a_held_out_panel_and_two_real_checkpoint_stages(tmp_path):
     base = tmp_path / "base.pt"
     tuned = tmp_path / "second.pt"
     checkpoint = torch.load(base, weights_only=True)
+    config_path = tmp_path / "config.json"
+    if algorithm == "dspark":
+        cfg = read_json(config_path)
+        cfg["algorithm"] = {"name": algorithm}
+        write_json(config_path, cfg)
+        checkpoint["draft_config"]["dflash_config"].update(markov_rank=2, sample_from_anchor=True)
+        draft = get_algorithm(algorithm).build_inference_module(checkpoint["draft_config"], "sdpa")
+        draft.load_state_dict(checkpoint["model"], strict=False)
+        checkpoint.update(algorithm=algorithm, model=draft.state_dict())
     checkpoint.update(step=11, head="target_lm_head")
     torch.save(checkpoint, base)
     checkpoint.update(step=12)
     torch.save(checkpoint, tuned)
     out = tmp_path / "oracle.json"
-    assert main(["--config", str(tmp_path / "config.json"), "--dataset-run", str(data.parent),
+    assert main(["--config", str(config_path), "--dataset-run", str(data.parent),
                  "--checkpoint", f"stage1={base}", "--checkpoint", f"stage2={tuned}", "--device", "cpu",
                  "--new-tokens", "8", "--anchors", "3", "--limit", "2", "--teacher-mode", "tree",
                  "--output", str(out)]) == 0
@@ -148,3 +262,7 @@ def test_cli_records_a_held_out_panel_and_two_real_checkpoint_stages(tmp_path):
     assert first["oracle_summary"]["paired_history_deltas"][0]["one_minus_tv_self_minus_forced"] == 0
     assert first["deployed_greedy"]["token_exact"] and second["deployed_greedy"]["token_exact"]
     assert first["deployed_greedy"]["al_progress_tokens_per_round"] > 0
+    if algorithm == "dspark":
+        assert first["proposal_width"] == result["block_size"]
+        assert first["proposal_rule"] == "predecessor_conditioned_full_vocab_markov"
+        assert first["oracle_summary"]["paired_history_deltas"][0]["markov_one_minus_tv_self_minus_forced"] == 0

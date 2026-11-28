@@ -25,7 +25,11 @@ from vlm_dflash.eval.run import (
     check_checkpoint_head,
     prepare_prompts,
 )
-from vlm_dflash.eval.slot_oracle import diagnose_prompt, summarize_oracle
+from vlm_dflash.eval.slot_oracle import (
+    diagnose_prompt,
+    draft_proposal_width,
+    summarize_oracle,
+)
 from vlm_dflash.provenance import assert_identity, identity_from_contract
 from vlm_dflash.target.load import load_target, require_single_device_target
 from vlm_dflash.utils import log, sha256_file, sha256_json, write_json
@@ -52,7 +56,7 @@ def _parse_args(argv):
     parser.add_argument("--limit", type=int, default=16, help="Maximum prompts from the panel in file order")
     parser.add_argument("--new-tokens", type=int, default=64)
     parser.add_argument("--anchors", type=int, default=8, help="Maximum evenly spaced target anchors per prompt")
-    parser.add_argument("--top-k", type=int, help="Unary candidate budget (plain default 16, DFlash2 uses its checkpoint)")
+    parser.add_argument("--top-k", type=int, help="Unary diagnostic budget (default 16, DFlash2 uses its served top-K)")
     parser.add_argument("--temperature", type=float, default=1.0, help="Positive softmax temperature for 1−TV")
     parser.add_argument("--teacher-mode", choices=("serial", "tree"), default="serial")
     parser.add_argument("--output", required=True, type=Path)
@@ -108,8 +112,9 @@ def main(argv=None):
     cfg = apply_overrides(load_config(args.config), args.set)
     require_single_device_target(cfg, "slot Oracle")
     algorithm = get_algorithm(cfg.get("algorithm"))
-    if algorithm.name not in {"dflash", "dflare", "dflash2"}:
-        raise ValueError("The slot Oracle supports fixed-anchor DFlash, DFlare and DFlash2 checkpoints.")
+    if algorithm.name not in {"dflash", "dflare", "dflash2", "dspark"}:
+        raise ValueError("The slot Oracle supports DFlash, DFlare, DFlash2 and DSpark checkpoints.")
+    dspark = algorithm.name == "dspark"
     contract = resolve_contract(cfg["target"]["model"], contract_defaults_from_config(cfg))
     if contract["target"]["model_type"] != "qwen3_vl":
         raise ValueError("The slot Oracle uses a Qwen3-VL branch teacher.")
@@ -138,10 +143,16 @@ def main(argv=None):
         top_k = args.top_k if args.top_k is not None else default_k
         if selector is not None and top_k != selector.top_k:
             raise ValueError(f"{label} serves selector_top_k={selector.top_k}, conflicting with --top-k {top_k}.")
-        design = (draft.block_size, top_k)
+        proposal_width = draft_proposal_width(draft)
+        design = (draft.block_size, top_k, proposal_width)
         if comparison is not None and comparison != design:
-            raise ValueError("Checkpoint stages must have the same block size and top-K budget for paired readout.")
+            raise ValueError("Paired checkpoints must agree on block size, proposal width and diagnostic top-K.")
         comparison = design
+        proposal_rule = "trunk_top1"
+        if selector is not None:
+            proposal_rule = "predecessor_conditioned_candidate_selector"
+        elif dspark and draft.markov_head is not None:
+            proposal_rule = "predecessor_conditioned_full_vocab_markov"
         checkpoint_results[label] = {
             "path": str(path),
             "sha256": sha256_file(path),
@@ -150,9 +161,16 @@ def main(argv=None):
             "base_checkpoint_sha256": (meta.get("base_checkpoint") or {}).get("sha256"),
             "checkpoint_attention_backend": meta.get("attention_backend"),
             "target_identity_verified": identity_verified,
-            "actual_top_k": top_k,
-            "proposal_rule": "predecessor_conditioned_candidate_selector" if selector is not None else "trunk_top1",
+            ("diagnostic_top_k" if dspark else "actual_top_k"): top_k,
+            "proposal_rule": proposal_rule,
         }
+        if dspark:
+            checkpoint_results[label].update(
+                proposal_width=proposal_width,
+                sample_from_anchor=draft.sample_from_anchor,
+                markov_rank=draft.markov_rank,
+                markov_head_type=draft.markov_head_type,
+            )
         del meta
         draft.to(device=device, dtype=target.get_input_embeddings().weight.dtype).eval()
         # The dense anchor mask and the cached greedy comparator use one common
@@ -162,7 +180,7 @@ def main(argv=None):
             target, draft, entry, max_new_tokens=args.new_tokens, max_anchors=args.anchors, top_k=top_k,
             temperature=args.temperature, teacher_mode=args.teacher_mode, stop_ids=stop_ids,
         ) for entry in prompts]
-        oracle, deployed = summarize_oracle(samples, block_size=draft.block_size)
+        oracle, deployed = summarize_oracle(samples, block_size=draft.block_size, proposal_width=proposal_width)
         checkpoint_results[label].update(oracle_summary=oracle, deployed_greedy=deployed, records=samples)
         del draft, selector
 
@@ -189,9 +207,18 @@ def main(argv=None):
         "protocol": {
             "anchors": "Same evenly spaced generated target-greedy anchors for every stage, starting with the first target token.",
             "slot": "Zero-based suffix position after the known anchor token.",
-            "teacher_forced": "Target and selector are evaluated with target-greedy reference predecessors.",
-            "self_draft": "Target and selector are evaluated on the draft proposal history, through the first proposed stop token or budget.",
-            "one_minus_tv": "Full-vocabulary trunk and target probability overlap conditional on the specified same prefix, before selector reranking.",
+            "teacher_forced": ("Target and proposal head use target-greedy reference predecessors." if dspark
+                               else "Target and selector are evaluated with target-greedy reference predecessors."),
+            "self_draft": (
+                "Target and proposal head use draft predecessors through the first proposed stop token or budget."
+                if dspark else "Target and selector are evaluated on the draft proposal history, "
+                "through the first proposed stop token or budget."
+            ),
+            "one_minus_tv": (
+                "Full-vocabulary unary draft and target probability overlap on the same prefix."
+                if dspark else "Full-vocabulary trunk and target probability overlap conditional on the specified "
+                "same prefix, before selector reranking."
+            ),
             "trunk_topK_hit": "Rescored target argmax appears in the uninjected trunk top-K.",
             "selector_hit": "The deployed DFlash2 selector picks the rescored target argmax. Plain top-1 drafters have a null selector metric.",
             "selector_one_minus_tv": "DFlash2 selector softmax on the served candidate set against the full-vocabulary target softmax.",
@@ -200,6 +227,11 @@ def main(argv=None):
             "accepted_prefix": "Consecutive self-draft hits from slot zero. Later self-draft observations describe counterfactual histories.",
             "paired_history_deltas": "Differences use only slots covered by both paths at the same anchor.",
             "deployed_greedy": "Actual HF spec_generate with temperature zero and sequential target verification. MAL is output progress tokens per verifier round.",
+            **({
+                "proposal_width": "Number of drafted suffix positions per round before applying the stop or output budget.",
+                "markov_one_minus_tv": "Full-vocabulary Markov-corrected draft and target probability overlap on the same prefix.",
+                "confidence_probability": "Sigmoid of the confidence-head logit on the same predecessor history.",
+            } if dspark else {}),
         },
         "checkpoints": checkpoint_results,
     })

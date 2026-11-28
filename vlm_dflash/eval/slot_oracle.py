@@ -1,4 +1,4 @@
-"""Measure fixed-anchor trunk and optional selector quality on two causal histories."""
+"""Measure fixed-anchor trunk and proposal-head quality on two causal histories."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import torch
 from ..adapters import adapter_for_model
 from ..dflash.draft_model import verify_sdpa_backend_parity
 from ..dflash.on_policy import draft_anchor_states
+from ..dspark.model import Qwen3DSparkDraftModel
 from ..target.branch_scoring import prefill_branch_teacher, score_teacher_branches
 from ..utils import sha256_json
 from .accept import summarize_samples
@@ -17,7 +18,7 @@ from .equivalence import sequences_equal
 
 
 def full_vocab_overlap(draft_logits, target_logits, *, temperature):
-    """Return 1−TV of the unary and target laws on the same causal prefix."""
+    """Return 1−TV of the draft and target laws on the same causal prefix."""
     if not isfinite(temperature) or temperature <= 0 or draft_logits.shape != target_logits.shape:
         raise ValueError("Full-vocabulary overlap requires aligned logits and a finite positive temperature.")
     dtype = torch.float64 if torch.float64 in (draft_logits.dtype, target_logits.dtype) else torch.float32
@@ -37,8 +38,27 @@ def selector_overlap(scores, candidate_ids, target_logits, *, temperature):
     return torch.minimum(p, q).sum(-1).clamp(max=1), p.sum(-1).clamp(max=1)
 
 
+def _predecessors(anchor_tokens, suffix_tokens):
+    return torch.cat((anchor_tokens[:, None], suffix_tokens[:, :-1]), dim=-1)
+
+
+def draft_proposal_width(draft):
+    """Count drafted suffix positions in a full verification round."""
+    return draft.block_size if draft.sample_from_anchor else draft.block_size - 1
+
+
 def proposal_choices(draft, unary, states, anchor_tokens, reference_tokens, *, top_k, include_scores=False):
-    """Use the served candidate set and compare the two selector predecessor walks."""
+    """Return unary candidates and served proposals on the two predecessor walks."""
+    markov = getattr(draft, "markov_head", None)
+    if markov is not None:
+        proposed, self_logits = markov.sample_block_tokens(
+            unary, first_prev_token_ids=anchor_tokens, hidden_states=states,
+        )
+        prev_embeddings = markov.get_prev_embeddings(_predecessors(anchor_tokens, reference_tokens))
+        features = markov.conditional_block_features(prev_embeddings, states)
+        forced_logits = unary + markov.project_bias(features)
+        choices = (unary.topk(top_k, dim=-1).indices, forced_logits.argmax(-1), proposed)
+        return (*choices, forced_logits, self_logits) if include_scores else choices
     selector = getattr(draft, "candidate_selector", None)
     if selector is None:
         top1 = unary.argmax(-1)
@@ -46,7 +66,7 @@ def proposal_choices(draft, unary, states, anchor_tokens, reference_tokens, *, t
         return (*choices, None, None) if include_scores else choices
     if top_k != selector.top_k:
         raise ValueError(f"DFlash2 serves selector_top_k={selector.top_k}, got diagnostic top_k={top_k}.")
-    forced_predecessors = torch.cat((anchor_tokens[:, None], reference_tokens[:, :-1]), dim=-1)
+    forced_predecessors = _predecessors(anchor_tokens, reference_tokens)
     self_predecessor = anchor_tokens[:, None]
     candidates, forced, proposed = [], [], []
     forced_logits, self_logits = [], []
@@ -93,7 +113,7 @@ def _reference_trunk(target, inputs, reference_prefix):
 
 
 def _observe(target, trunk, anchors, paths, unary, candidates, choices, *, temperature, teacher_mode,
-             selector_logits):
+             selector_logits, markov_logits, confidence):
     teacher_states = score_teacher_branches(target, trunk, anchors, paths, mode=teacher_mode)
     logits = target.lm_head(teacher_states)
     target_top1 = logits.argmax(-1)
@@ -105,14 +125,21 @@ def _observe(target, trunk, anchors, paths, unary, candidates, choices, *, tempe
         choices.tolist(),
         full_vocab_overlap(unary, logits, temperature=temperature).tolist(),
     )
+    metrics = {}
     if selector_logits is not None:
         overlap, mass = selector_overlap(selector_logits, candidates, logits, temperature=temperature)
-        columns += (overlap.tolist(), mass.tolist())
-    return zip(*columns, strict=True)
+        metrics.update(selector_one_minus_tv=overlap.tolist(), target_candidate_mass=mass.tolist())
+    if markov_logits is not None:
+        metrics["markov_one_minus_tv"] = full_vocab_overlap(markov_logits, logits, temperature=temperature).tolist()
+    if confidence is not None:
+        metrics["confidence_probability"] = confidence.tolist()
+    return ((observation, {key: values[index] for key, values in metrics.items()})
+            for index, observation in enumerate(zip(*columns, strict=True)))
 
 
 def _rows(observation, *, width):
-    for slot, (target, top1, candidates, picked, overlap, *selector_stats) in enumerate(zip(*observation, strict=True)):
+    columns, metrics = observation
+    for slot, (target, top1, candidates, picked, overlap) in enumerate(zip(*columns, strict=True)):
         if slot == width:
             break
         row = {
@@ -124,11 +151,10 @@ def _rows(observation, *, width):
             "one_minus_tv": overlap,
             "trunk_topK_hit": target in candidates,
             "trunk_top1_hit": top1 == target,
-            "selector_hit": picked == target if selector_stats else None,
+            "selector_hit": picked == target if "selector_one_minus_tv" in metrics else None,
             "proposal_hit": picked == target,
         }
-        if selector_stats:
-            row["selector_one_minus_tv"], row["target_candidate_mass"] = selector_stats
+        row.update((key, values[slot]) for key, values in metrics.items())
         yield row
 
 
@@ -137,7 +163,7 @@ def _oracle_anchors(target, draft, inputs, reference, *, max_new_tokens, max_anc
     eligible = len(reference) - 1
     if eligible < 1:
         return []
-    width = draft.block_size - 1
+    width = draft_proposal_width(draft)
     count = min(eligible, max_anchors)
     offsets = [i * (eligible - 1) // (count - 1) for i in range(count)] if count > 1 else [0]
     prompt = inputs["input_ids"]
@@ -154,14 +180,28 @@ def _oracle_anchors(target, draft, inputs, reference, *, max_new_tokens, max_anc
     reference_offsets = generated_anchors[:, None] + torch.arange(1, width + 1, device=ids.device)
     # Tail padding keeps the teacher batch rectangular. Only real slots are reported.
     forced_paths = output[reference_offsets.clamp(max=len(reference) - 1)]
+    anchor_tokens = output[generated_anchors]
     candidates, forced_choices, self_paths, forced_logits, self_logits = proposal_choices(
-        draft, unary, states, output[generated_anchors], forced_paths, top_k=top_k, include_scores=True
+        draft, unary, states, anchor_tokens, forced_paths, top_k=top_k, include_scores=True
     )
-    score_args = dict(temperature=temperature, teacher_mode=teacher_mode)
-    forced = _observe(target, trunk, anchors, forced_paths, unary, candidates, forced_choices,
-                      selector_logits=forced_logits, **score_args)
-    self_draft = _observe(target, trunk, anchors, self_paths, unary, candidates, self_paths,
-                          selector_logits=self_logits, **score_args)
+    has_selector = getattr(draft, "candidate_selector", None) is not None
+    markov = getattr(draft, "markov_head", None)
+
+    def observe(paths, choices, proposal_logits):
+        confidence = None
+        if getattr(draft, "confidence_head", None) is not None:
+            prev_embeddings = (markov.get_prev_embeddings(_predecessors(anchor_tokens, paths))
+                               if draft.confidence_head_with_markov else None)
+            confidence = draft.confidence_logits(states, prev_embeddings).float().sigmoid()
+        return _observe(
+            target, trunk, anchors, paths, unary, candidates, choices,
+            temperature=temperature, teacher_mode=teacher_mode, confidence=confidence,
+            selector_logits=proposal_logits if has_selector else None,
+            markov_logits=proposal_logits if markov is not None else None,
+        )
+
+    forced = observe(forced_paths, forced_choices, forced_logits)
+    self_draft = observe(self_paths, self_paths, self_logits)
     records = []
     for offset, forced_obs, self_obs in zip(offsets, forced, self_draft, strict=True):
         true_suffix = reference[offset + 1:offset + width + 1]
@@ -201,7 +241,9 @@ def _oracle_anchors(target, draft, inputs, reference, *, max_new_tokens, max_anc
 @torch.inference_mode()
 def diagnose_prompt(target, draft, entry, *, max_new_tokens, max_anchors, top_k, temperature, teacher_mode, stop_ids):
     """Evaluate paired fixed anchors and separately execute the normal greedy decoder."""
-    if (draft.training or draft.sample_from_anchor or draft.inference_in_block_causal or draft.projector_type
+    dspark = isinstance(draft, Qwen3DSparkDraftModel)
+    if (draft.training or draft.inference_in_block_causal or draft.projector_type
+            or (draft.sample_from_anchor and not dspark)
             or draft.visual_conditioning_enabled or draft.config._attn_implementation != "sdpa"):
         raise ValueError("The slot Oracle requires a full-context, bidirectional, fixed-anchor SDPA draft in eval mode.")
     if not 1 <= top_k <= target.lm_head.weight.size(0):
@@ -231,6 +273,7 @@ def diagnose_prompt(target, draft, entry, *, max_new_tokens, max_anchors, top_k,
         "prompt_ids_sha256": sha256_json(ids[0].tolist()),
         "image_tokens": int(ids.eq(target.config.image_token_id).sum()),
         "target_greedy_ids": reference,
+        **({"proposal_width": draft_proposal_width(draft)} if dspark else {}),
         "anchors": anchors,
         "deployed_greedy": {
             "generated_ids": deployed,
@@ -245,7 +288,7 @@ def diagnose_prompt(target, draft, entry, *, max_new_tokens, max_anchors, top_k,
     }
 
 
-def _slot_summary(rows, slot, *, has_selector_probabilities):
+def _slot_summary(rows, slot, *, probability_keys):
     def mean(key, subset=rows):
         values = [row[key] for row in subset if row.get(key) is not None]
         return sum(values) / len(values) if values else None
@@ -260,32 +303,45 @@ def _slot_summary(rows, slot, *, has_selector_probabilities):
         "selector_hit_given_trunk_topK": mean("selector_hit", [row for row in rows if row["trunk_topK_hit"]]),
         "proposal_hit": mean("proposal_hit"),
         "target_matches_reference": mean("target_matches_reference"),
-        **({key: mean(key) for key in ("selector_one_minus_tv", "target_candidate_mass")}
-           if has_selector_probabilities else {}),
+        **{key: mean(key) for key in probability_keys},
     }
 
 
-def _paired_history_deltas(anchors, slot):
+def _paired_history_deltas(anchors, slot, *, has_markov_probabilities):
     pairs = [(anchor["teacher_forced"][slot], anchor["self_draft"][slot]) for anchor in anchors
              if min(len(anchor["teacher_forced"]), len(anchor["self_draft"])) > slot]
+
+    def delta(key):
+        values = [self_draft[key] - forced[key] for forced, self_draft in pairs
+                  if self_draft.get(key) is not None and forced.get(key) is not None]
+        return sum(values) / len(values) if values else None
+
     return {
         "slot": slot,
         "paired_observations": len(pairs),
         "diverged_histories": sum(not self_draft["history_matches_reference"] for _, self_draft in pairs),
-        "one_minus_tv_self_minus_forced": (
-            sum(self_draft["one_minus_tv"] - forced["one_minus_tv"] for forced, self_draft in pairs) / len(pairs)
-            if pairs else None
-        ),
+        "one_minus_tv_self_minus_forced": delta("one_minus_tv"),
+        **({"markov_one_minus_tv_self_minus_forced": delta("markov_one_minus_tv")}
+           if has_markov_probabilities else {}),
     }
 
 
-def summarize_oracle(samples, *, block_size):
+def summarize_oracle(samples, *, block_size, proposal_width=None):
     """Aggregate rates with explicit denominators and original verifier rounds."""
+    if proposal_width is None:
+        legacy_width = block_size - 1
+        proposal_width = max((sample.get("proposal_width", legacy_width) for sample in samples), default=legacy_width)
     anchors = [anchor for sample in samples for anchor in sample["anchors"]]
-    slots = range(block_size - 1)
+    slots = range(proposal_width)
     histories = {path: [row for anchor in anchors for row in anchor[path]] for path in ("teacher_forced", "self_draft")}
-    has_selector_probabilities = any("selector_one_minus_tv" in row for row in histories["self_draft"])
-    histories["self_draft_after_rejection"] = [row for row in histories["self_draft"] if row["after_first_rejection"]]
+    self_rows = histories["self_draft"]
+    probability_keys = []
+    if any("selector_one_minus_tv" in row for row in self_rows):
+        probability_keys.extend(("selector_one_minus_tv", "target_candidate_mass"))
+    probability_keys.extend(key for key in ("markov_one_minus_tv", "confidence_probability")
+                            if any(key in row for row in self_rows))
+    has_markov_probabilities = "markov_one_minus_tv" in probability_keys
+    histories["self_draft_after_rejection"] = [row for row in self_rows if row["after_first_rejection"]]
     oracle = {
         "anchors": len(anchors),
         "num_prompts_with_anchors": sum(bool(sample["anchors"]) for sample in samples),
@@ -293,13 +349,15 @@ def summarize_oracle(samples, *, block_size):
         "first_rejection_slot_counts": [sum(anchor["first_rejection_slot"] == slot for anchor in anchors)
                                         for slot in slots],
         "all_offered_accepted": sum(anchor["first_rejection_slot"] is None for anchor in anchors),
-        "paired_history_deltas": [_paired_history_deltas(anchors, slot) for slot in slots],
+        "paired_history_deltas": [_paired_history_deltas(anchors, slot, has_markov_probabilities=has_markov_probabilities)
+                                  for slot in slots],
         **{name: [_slot_summary([row for row in rows if row["slot"] == slot], slot,
-                                has_selector_probabilities=has_selector_probabilities) for slot in slots]
+                                probability_keys=probability_keys) for slot in slots]
            for name, rows in histories.items()},
     }
     deployments = [sample["deployed_greedy"] for sample in samples]
-    deployed = summarize_samples(deployments, block_size)
+    # summarize_samples takes the verifier window width, including the known anchor.
+    deployed = summarize_samples(deployments, proposal_width + 1)
     for key in ("wall_seconds_per_sample", "target_verify_seconds_per_sample",
                 "target_prefill_seconds_per_sample", "draft_seconds_per_sample"):
         del deployed[key]

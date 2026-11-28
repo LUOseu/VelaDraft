@@ -22,6 +22,7 @@ from vlm_dflash.contract import contract_defaults_from_config, resolve_contract
 from vlm_dflash.data.sharegpt import load_sharegpt
 from vlm_dflash.dflash.on_policy import SelectorDraftBlock, draft_anchor_states, sample_proposals
 from vlm_dflash.dflash.train_opd import build_target_inputs, eligible_anchors, next_training_row
+from vlm_dflash.dspark.on_policy import MarkovDraftBlock
 from vlm_dflash.provenance import assert_identity, identity_from_contract
 from vlm_dflash.target.branch_scoring import prefill_branch_teacher, score_teacher_branches
 from vlm_dflash.target.load import load_target
@@ -29,19 +30,36 @@ from vlm_dflash.target.sample_capture import prepare_sample_record
 from vlm_dflash.utils import sha256_file, write_json
 
 
-def _literal_branches(model, inputs, anchors, tokens):
-    """Strong correctness oracle with a separate vision+text pass per branch."""
+def _literal_branches(model, inputs, anchors, tokens, split_paths):
+    """Score each branch from a separately computed multimodal prefix."""
     width = tokens.size(1)
     results = []
-    for anchor, proposal in zip(anchors.tolist(), tokens, strict=True):
+    for anchor, proposal, split in zip(anchors.tolist(), tokens, split_paths, strict=True):
         prefix = anchor + 1
         call = dict(inputs)
-        call["input_ids"] = torch.cat((inputs["input_ids"][:, :prefix], proposal[None, :-1]), dim=-1)
+        suffix = 0 if split else width - 1
+        call["input_ids"] = torch.cat((inputs["input_ids"][:, :prefix], proposal[None, :suffix]), dim=-1)
         types = inputs.get("mm_token_type_ids")
         if types is not None:
-            call["mm_token_type_ids"] = torch.nn.functional.pad(types[:, :prefix], (0, width - 1))
+            call["mm_token_type_ids"] = torch.nn.functional.pad(types[:, :prefix], (0, suffix))
+        mask = inputs.get("attention_mask")
+        if mask is not None:
+            call["attention_mask"] = torch.nn.functional.pad(mask[:, :prefix], (0, suffix), value=1)
         state = prefill_branch_teacher(model, call)
-        results.append(state.hidden_states[-1][0, -width:])
+        if split:
+            # A generated media control ID is a text embedding during native
+            # cached decoding. Keep it outside multimodal placeholder matching.
+            positions = state.position_ids[..., -1:] + torch.arange(1, width, device=proposal.device)
+            result = model.model.language_model(
+                input_ids=proposal[None, :-1],
+                position_ids=positions,
+                past_key_values=state.past_key_values,
+                use_cache=True,
+                return_dict=True,
+            )
+            results.append(torch.cat((state.hidden_states[-1][0, -1:], result.last_hidden_state[0]), dim=0))
+        else:
+            results.append(state.hidden_states[-1][0, -width:])
     return torch.stack(results)
 
 
@@ -81,8 +99,6 @@ def run(args):
     if min(args.limit, args.anchors, args.branches, args.repeats, args.horizon) < 1 or args.warmup < 0:
         raise ValueError("Positive measurements, anchors, branches, and horizon are required.")
     cfg = apply_overrides(load_config(args.config), args.set)
-    if args.horizon >= int(cfg["drafter"]["block_size"]):
-        raise ValueError("Horizon must be less than DFlash block_size.")
     device = torch.device(args.device)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     if args.output.exists():
@@ -91,11 +107,14 @@ def run(args):
     trunk_file = args.dataset_run / "regen" / "target_data.jsonl"
     rows, media = load_sharegpt(trunk_file, meta_path=args.dataset_run / "data" / "meta.json")
     algorithm = get_algorithm(cfg.get("algorithm"))
-    if algorithm.name not in {"dflash", "dflare", "dflash2"}:
-        raise ValueError("The branch benchmark requires fixed-anchor DFlash, DFlare or DFlash2.")
+    if algorithm.name not in {"dflash", "dflare", "dflash2", "dspark"}:
+        raise ValueError("The branch benchmark supports DFlash, DFlare, DFlash2 and DSpark.")
     draft, checkpoint = algorithm.load_decoder(args.checkpoint)
     if checkpoint.get("algorithm", "dflash") != algorithm.name or draft.block_size != int(cfg["drafter"]["block_size"]):
         raise ValueError("The checkpoint and benchmark config must agree on algorithm and block size.")
+    proposal_slots = draft.block_size - int(not draft.sample_from_anchor)
+    if args.horizon > proposal_slots:
+        raise ValueError(f"The checkpoint supports a proposal horizon in [1, {proposal_slots}].")
     assert_identity(identity_from_contract(contract), checkpoint["identity"], "branch benchmark checkpoint")
     del checkpoint
     model, processor = load_target(cfg, contract, device=args.device)
@@ -103,15 +122,22 @@ def run(args):
     draft.to(device=device, dtype=model.get_input_embeddings().weight.dtype).eval()
     draft.config._attn_implementation = "sdpa"
     selector = getattr(draft, "candidate_selector", None)
+    markov = getattr(draft, "markov_head", None)
+    proposal_rule = "unary_full_vocabulary"
+    if selector is not None:
+        proposal_rule = "dflash2_candidate_selector"
+    elif markov is not None:
+        proposal_rule = "dspark_markov"
     modes = ("serial", "tree", "literal") if args.include_repeated_prefill else ("serial", "tree")
     windows = []
     skipped = []
     dtype = model.get_input_embeddings().weight.dtype
     tolerance = 1e-4 if dtype == torch.float32 else 0.025
+    seq_length = int((cfg.get("capture") or {}).get("seq_length", 2048))
 
     for offset in range(len(rows)):
         row = rows[next_training_row(offset, len(rows), args.seed)]
-        prepared = prepare_sample_record(processor, row, media, seq_length=cfg["capture"]["seq_length"])
+        prepared = prepare_sample_record(processor, row, media, seq_length=seq_length)
         eligible = eligible_anchors(prepared["meta"]["loss_mask"], args.horizon)
         if eligible.numel() < args.anchors:
             skipped.append(row.get("id"))
@@ -124,20 +150,30 @@ def run(args):
         states = draft_anchor_states(
             draft, model, init, inputs["input_ids"], anchors, horizon=args.horizon, backend="vela_attn"
         )
-        if selector is None:
-            proposals = sample_proposals(
-                model.lm_head, states, temperature=1.0, branches=args.branches, chunk_rows=64, generator=generator
-            )
-        else:
+        if selector is not None:
             block = SelectorDraftBlock.project(model.lm_head, selector, states, temperature=1.0, chunk_rows=64)
             proposals = block.sample(inputs["input_ids"][0, anchors], branches=args.branches, generator=generator)
             del block
+        elif markov is not None:
+            block = MarkovDraftBlock(model.lm_head, markov, None, states, 1.0, 64, 0.0)
+            proposals = block.sample(inputs["input_ids"][0, anchors], branches=args.branches, generator=generator)
+            del block
+        else:
+            proposals = sample_proposals(
+                model.lm_head, states, temperature=1.0, branches=args.branches, chunk_rows=64, generator=generator
+            )
         proposals = proposals.flatten(0, 1)
         del init, states
         repeated = anchors.repeat_interleave(args.branches)
+        predecessors = proposals[:, :-1]
+        split_paths = (predecessors.eq(model.config.image_token_id) |
+                       predecessors.eq(model.config.video_token_id)).any(-1).tolist()
         # Preserve one literal full multimodal reference per image. Its
         # timings are archival and separated from the cached comparator.
-        literal, literal_s = _synchronized(lambda: _literal_branches(model, inputs, repeated, proposals), device)
+        def literal_forward():
+            return _literal_branches(model, inputs, repeated, proposals, split_paths)
+
+        literal, literal_s = _synchronized(literal_forward, device)
         pairs = []
         parity = {}
         vision_calls = 0
@@ -156,7 +192,7 @@ def run(args):
                         torch.cuda.reset_peak_memory_stats(device)
                     before = vision_calls
                     if mode == "literal":
-                        value, wall = _synchronized(lambda: _literal_branches(model, inputs, repeated, proposals), device)
+                        value, wall = _synchronized(literal_forward, device)
                         timing = {"combined_s": wall}
                     else:
                         state, prefill_s = _synchronized(lambda: prefill_branch_teacher(model, inputs), device)
@@ -180,6 +216,7 @@ def run(args):
                 "vision_tokens": int(inputs["input_ids"].eq(model.config.image_token_id).sum()),
                 "anchors": repeated.tolist(),
                 "proposal_tokens": proposals.tolist(),
+                "literal_split_paths": sum(split_paths),
                 "unshared_suffix_tokens": repeated.numel() * (args.horizon - 1),
                 "tree_nodes": len(
                     {
@@ -222,6 +259,8 @@ def run(args):
     ]
     if selector is not None:
         files.append(ROOT / "vlm_dflash/dflash2/selector.py")
+    if markov is not None:
+        files.extend(ROOT / name for name in ("vlm_dflash/dspark/heads.py", "vlm_dflash/dspark/on_policy.py"))
     passed = all(
         math.isfinite(t["max_hidden_relative_l2"]) and t["max_hidden_relative_l2"] <= tolerance
         for t in totals.values()
@@ -238,7 +277,7 @@ def run(args):
             "arguments": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
             "scope": "Real draft proposals scored by frozen dense Qwen3-VL. Clock includes vision and text prefill.",
             "algorithm": algorithm.name,
-            "proposal_rule": "dflash2_candidate_selector" if selector is not None else "unary_full_vocabulary",
+            "proposal_rule": proposal_rule,
             "image_media_prepared_outside_timing": True,
             "skipped_rows": skipped,
             "images": len(windows),

@@ -21,12 +21,13 @@ def draft_anchor_states(draft, target, state, ids, anchors, *, horizon, backend,
                         contiguous_context=False, context_features=None):
     """Return fixed-anchor draft states from native or already-fused target features."""
     block = draft.block_size
+    first_slot = 0 if draft.sample_from_anchor else 1
     if ids.ndim != 2 or ids.shape[0] != 1 or anchors.ndim != 1 or not anchors.numel():
         raise ValueError("A nonempty anchor table and one reference sequence are required.")
-    if not 1 <= horizon < block or (anchors < 0).any() or (anchors >= ids.shape[1]).any():
+    if not 1 <= horizon <= block - first_slot or (anchors < 0).any() or (anchors >= ids.shape[1]).any():
         raise ValueError("Draft horizon or reference anchor is out of bounds.")
-    if draft.sample_from_anchor or draft.inference_in_block_causal or draft.visual_conditioning_enabled:
-        raise ValueError("On-policy training here requires bidirectional, fixed-anchor DFlash.")
+    if draft.inference_in_block_causal or draft.visual_conditioning_enabled:
+        raise ValueError("Branch training requires a bidirectional draft using the unpooled target context.")
     anchors = anchors.unsqueeze(0)
     keep = torch.ones_like(anchors, dtype=torch.bool)
     seq = ids.shape[1]
@@ -63,7 +64,7 @@ def draft_anchor_states(draft, target, state, ids, anchors, *, horizon, backend,
         attention_mask=mask,
         image_mask=image_mask,
     )
-    return result.reshape(anchors.numel(), block, -1)[:, 1 : horizon + 1]
+    return result.reshape(anchors.numel(), block, -1)[:, first_slot : first_slot + horizon]
 
 
 def _probability_dtype(logits):

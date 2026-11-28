@@ -322,7 +322,9 @@ def run_checkpoints(
                        if record_acceptance_events else {}),
                 }
             )
-        summary = summarize_samples(samples, block_size)
+        # Anchor-slot drafters use one additional proposal at this block size.
+        round_width = block_size + int(bool(getattr(draft, "sample_from_anchor", False)))
+        summary = summarize_samples(samples, round_width)
         summary["role"] = (
             "acceptance baseline (initial checkpoint)" if "init" in checkpoint_name else "trained drafter"
         )

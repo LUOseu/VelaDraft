@@ -889,7 +889,7 @@ def build_parser() -> argparse.ArgumentParser:
     train.set_defaults(func=cmd_train)
 
     opd = sub.add_parser(
-        "train-opd", help="Continue multimodal DFlash, DFlare or DFlash2 using shared-trunk branch distillation"
+        "train-opd", help="Continue a DFlash, DFlare, DFlash2 or DSpark drafter with shared-trunk branch distillation"
     )
     opd.add_argument("--config", required=True)
     opd.add_argument(
@@ -920,7 +920,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     opd.add_argument("--anchors", type=int, default=4, help="Maximum differentiable anchors per row")
     opd.add_argument("--branches", type=int, default=2, help="Fresh sampled branches per anchor")
-    opd.add_argument("--horizon", type=int, help="Proposal width, defaults to block_size - 1")
+    opd.add_argument("--horizon", type=int, help="Proposal width, defaults to the checkpoint's full draft width")
     opd.add_argument("--chunk-rows", type=int, default=64, help="Rows per vocabulary projection")
     opd.add_argument("--temperature", type=float, default=1.0)
     opd.add_argument(

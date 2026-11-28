@@ -68,7 +68,8 @@ def test_target_wall_timer_synchronizes_before_and_after_generation(monkeypatch,
     assert events == ["sync", "clock", "generate", "sync", "clock"]
 
 
-def test_warm_start_eval_baseline_reports_checkpoint_provenance(monkeypatch, tmp_path):
+@pytest.mark.parametrize("sample_from_anchor", [False, True])
+def test_warm_start_eval_baseline_reports_checkpoint_provenance(monkeypatch, tmp_path, sample_from_anchor):
     from types import SimpleNamespace
 
     import torch
@@ -77,6 +78,7 @@ def test_warm_start_eval_baseline_reports_checkpoint_provenance(monkeypatch, tmp
 
     model = torch.nn.Linear(1, 1)
     draft = torch.nn.Linear(1, 1)
+    draft.sample_from_anchor = sample_from_anchor
     monkeypatch.setattr(run, "adapter_for_model", lambda model: object())
     algorithm = SimpleNamespace(
         configure_verify_backend=lambda enabled: None,
@@ -91,3 +93,4 @@ def test_warm_start_eval_baseline_reports_checkpoint_provenance(monkeypatch, tmp
     initial = results["ckpt_init.pt"]
     assert initial["role"] == "acceptance baseline (initial checkpoint)"
     assert initial["checkpoint_step"] == 75000
+    assert len(initial["per_slot_acceptance"]) == (8 if sample_from_anchor else 7)

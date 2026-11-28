@@ -104,13 +104,20 @@ def build_export_config(run_dir: Path, checkpoint: dict, checkpoint_name: str) -
     # Algorithm-specific checkpoint fields (DSpark heads, Domino head knobs,
     # JetSpec KD settings) are re-emitted so a serving side can inspect them.
     method_details = checkpoint.get(method) if isinstance(checkpoint.get(method), dict) else None
-    proposal_policy = (checkpoint.get("on_policy_training") or {}).get("proposal_policy") if method == "dflash2" else None
+    proposal_policy = (checkpoint.get("on_policy_training") or {}).get("proposal_policy")
     continuation = {} if proposal_policy is None else {
         "proposal_policy": proposal_policy,
         "base_checkpoint_sha256": (checkpoint.get("base_checkpoint") or {}).get("sha256"),
     }
     runtime_note = None
-    if proposal_policy is not None:
+    if proposal_policy is not None and method == "dspark":
+        horizon = checkpoint["on_policy_training"]["horizon"]
+        runtime_note = (
+            f"Continued with {checkpoint['objective_profile']} at training horizon {horizon}. "
+            f"The DSpark proposal policy uses {proposal_policy['predecessors']} predecessors during training. "
+            f"Confidence BCE against detached token overlap has coefficient {proposal_policy['confidence_coef']}."
+        )
+    elif proposal_policy is not None and method == "dflash2":
         runtime_note = (
             f"Continued with {checkpoint['objective_profile']} using the DFlash2 top-K selector. "
             f"Selector scores use {proposal_policy['predecessors']} predecessors during training. "
