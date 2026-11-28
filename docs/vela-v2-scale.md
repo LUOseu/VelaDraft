@@ -8,7 +8,7 @@ V2 现在可用同一份 DFlash checkpoint 启动整步吞吐对照、EDR 到分
 | M1 | 精确或路由 VelaAttn、GQA 前向打包、连续地址快路径、KV owner 反向、视觉优先级 EDR、Qwen3-VL 树打分、Qwen3.5 dense/MoE 索引回放、DFlare 全词表 EDR/TV、DFlash2 条件 selector、DSpark 全词表 Markov 及置信度蒸馏 | 同目标、相同视觉预算和数据划分，比较全量、均匀和 Top‑K。按实际累计 GPU 时间比较 CE、TV、EDR 与续训，追踪高视觉依赖首拒槽位。 |
 | M2 | HF 多轮借用视觉 KV、接受路径实时路由、树与线性模式选择、vLLM/SGLang opt-in worker、原生布局的 CUDA Graph 重放、torchrun 视觉分片和异步查询交换 | 原生进程的端到端等价、页生命周期、H20/H200 并发和容量，多卡 NCCL 长视频训练。 |
 
-[训练配置和入口](vela-training.md) · [原生 KV 绑定与 worker](serving-bridge.md) · [4090 训练实测](../research/vela_v2_scale_4090/REPORT.md) · [vLLM 实测](../research/vela_v2_runtime_4090/REPORT.md) · [SGLang 实测](../research/vela_v2_sglang_4090/REPORT.md)
+[训练配置和入口](vela-training.md) · [原生 KV 绑定与 worker](serving-bridge.md) · [4090 训练实测](../research/vela_v2_scale_4090/REPORT.md) · [vLLM 实测](../research/vela_v2_runtime_4090/REPORT.md) · [SGLang 实测](../research/vela_v2_sglang_4090/REPORT.md) · [原生长视频实测](../research/vela_v2_native_video_4090/REPORT.md)
 
 ## 训练资源分配
 
@@ -81,6 +81,7 @@ Qwen3-VL-8B 用 ChartQA、OCR 和通用图文作为密集目标对照。在 Qwen
 | Time-to-Quality 与两级控制变量 | 4090 已有 8/16 s 的 TV、EDR 和两阶段权重曲线、Q4 已抵达槽位验收、带图/去图一次性准备计费的 MMFlash 图像损失以及三臂多保真真实学习。DSpark 增加八槽位 Q4 和置信度读数，DFlare 增加等时视觉 EDR 与普通 EDR | 扩到多种子和更大数据，计量共同再生及完整训练流水线，复测 Qwen3.5-9B 官方和长视频配方 |
 | 逐槽 Oracle | ALLaVA 和 OCRBench 各 16 图已有 DFlash、DFlash2、DSpark 与 DFlare 两阶段，后三种均有同父权重等时离策略对照，保留真实提议分布重叠和严格 HF 贪婪 MAL | 扩大面板、种子和目标主干，补各 drafter 的匹配原生引擎 MAL |
 | H20/H200 推理 Pareto | 4090 已有 vLLM 与 SGLang 的 AR、投影和借用三臂，并发 1/8/16/32/64、泊松和突发到达，以及缓存容量和逐 token 差异。vLLM 还实测了 head 与 ragged 主干批处理 | 两硬件的实际 runtime profile、可持续接纳容量及 CUDA Graph 生产模式 |
+| 原生视频推理与问答 | SGLang 4090 用原始 MP4 完成 18,816 和 37,632 视频 token 的三臂对照，覆盖并发 1 和 2、12 道官方问答和同提示多轮描述。并发 2 观测到同批借用 75,264 行视觉 KV | 多视频、多帧长度、更高并发与完整 Video-MME，补同目标的长输出接受率和吞吐 |
 | 原生视频视觉分片 | 4090 已实测原生 MRoPE 特征捕获、单卡 NCCL 16,896 到 135,168 行更新，以及同预算的 HF 视频路由对照。32K 按需捕获和 HF 全层捕获的特征与位置逐字节一致 | 真视频 8 卡 32K–128K 的通信、显存和规模化端到端结果 |
 | 精确性和组件消融 | HF 严格串行五种子在原面板各 80/80 一致，OCRBench 子集三种子各 48/48 一致并有作者评分。原生大并发保存了实际分歧 | 同目标的 Qwen3.5-9B、Qwen3.6-35B-A3B、完整任务打分及四 drafter 的端到端七模块消融 |
 

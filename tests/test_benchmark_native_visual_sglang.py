@@ -19,6 +19,7 @@ def test_parser_builds_matching_load_plans_and_rejects_missing_draft(tmp_path):
     required = required_args(tmp_path)
     args = bench.parse_args(required)
     assert args.arm == "ar"
+    assert args.max_model_len == 2048
     assert [case["concurrency"] for case in bench.workload_cases(args)] == [1, 8, 16, 32, 64]
     args = bench.parse_args(required + [
         "--requests", "4", "--concurrency", "1", "4", "--poisson-rps", "9",
@@ -44,6 +45,7 @@ def test_native_video_config_preserves_geometry_and_one_media_input(tmp_path):
         "--video-decoder", "decord", "--output", str(tmp_path / "run.json"),
     ]
     args = bench.parse_args(options)
+    assert args.max_model_len == 40960
     config, _ = bench.engine_configuration(args)
     assert config["limit_mm_data_per_request"] == {"image": 0, "video": 1, "audio": 0}
     assert config["mm_process_config"] == {
@@ -60,7 +62,10 @@ def test_video_tokenized_request_records_native_offsets_and_grid():
     from vlm_dflash.eval.native_video import observe_tokenized_video
 
     item = SimpleNamespace(is_video=lambda: True, offsets=[(2, 5), (8, 11)], video_grid_thw=[[2, 4, 4]])
-    tokenized = SimpleNamespace(input_ids=list(range(15)), mm_inputs=SimpleNamespace(mm_items=[item]))
+    tokenized = SimpleNamespace(
+        input_ids=[0, 1, 99, 99, 99, 99, 6, 7, 99, 99, 99, 99, 12, 13, 14],
+        mm_inputs=SimpleNamespace(mm_items=[item], video_token_id=99),
+    )
     result = observe_tokenized_video(tokenized, 0.125)
     assert result["video_tokens"] == 8
     assert result["prompt_tokens"] == 15
@@ -69,6 +74,11 @@ def test_video_tokenized_request_records_native_offsets_and_grid():
     assert result["tokenization_seconds"] == 0.125
     item.offsets = [(2, 5), (5, 8)]
     with pytest.raises(ValueError, match="overlap"):
+        observe_tokenized_video(tokenized, 0.125)
+    item.offsets = [(2, 5), (8, 11)]
+    tokenized.input_ids[2] = 17
+    tokenized.input_ids[6] = 99
+    with pytest.raises(ValueError, match="placeholder"):
         observe_tokenized_video(tokenized, 0.125)
 
 
@@ -81,12 +91,20 @@ def test_video_case_keeps_offered_and_official_answered_denominators_separate():
         {"id": "r2", "session_id": "v-2", "tokens": [2], "status": "completed", "prompt_token_count": 15},
         {"id": "r3", "session_id": "v-3", "tokens": [3], "status": "failed", "prompt_token_count": 15},
     ]
-    observation = {"r1": {**geometry, "prompt_tokens": 15}, "r2": {**geometry, "prompt_tokens": 16}}
-    tokenizer = SimpleNamespace(decode=lambda ids, **_: {1: "D", 2: "unknown", 3: "B"}[ids[0]])
+    spans = [[2, 5], [8, 11]]
+    for row in rows:
+        row["native_meta"] = {"video_tokens": 8}
+    rows[0]["native_text_parts"] = ["D", ""]
+    observation = {
+        "r1": {**geometry, "prompt_tokens": 15, "spans": spans},
+        "r2": {**geometry, "prompt_tokens": 15, "spans": [[2, 9]]},
+    }
+    tokenizer = SimpleNamespace(decode=lambda ids, **_: {1: "A", 2: "unknown", 3: "B"}[ids[0]])
     result = {"requests": rows, "summary": {}}
     grade_video_case(result, {"v-1": "D", "v-2": "A", "v-3": "B"}, tokenizer, observation, geometry)
     assert not observation
     assert [r["answer_choice"] for r in rows] == ["D", "", ""]
+    assert rows[0]["answer_text_source"] == "native_stream"
     assert [r["video_geometry_matches"] for r in rows] == [True, False, False]
     assert result["summary"]["video_mme"] == {
         "offered": 3, "unique_questions": 3, "official_answered": 1, "correct": 1,

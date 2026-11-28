@@ -50,13 +50,14 @@ def _resolve_video(video_dir: Path, video_id: str, youtube_id: str) -> Path:
 
 
 def load_video_mme(
-    annotation_path: Path, video_dir: Path, video_ids: list[str] | None = None
+    annotation_path: Path, video_dir: Path, video_ids: list[str] | None = None, *, limit: int | None = None,
 ) -> list[dict]:
     """Load one session per question in annotation order.
 
     ``video_ids`` selects official ``video_id`` values, including any leading zeros.
     With ``None``, every annotated clip is selected. Each selected clip must have
     one MP4 named with its ``video_id`` or its YouTube ``videoID``.
+    A question limit is applied before resolving media.
     """
     from pyarrow.parquet import ParquetFile
 
@@ -73,6 +74,10 @@ def load_video_mme(
         missing_ids = requested.difference(row["video_id"] for row in rows)
         if missing_ids:
             raise ValueError(f"Unknown Video-MME video IDs: {', '.join(sorted(missing_ids))}")
+    if limit is not None:
+        if type(limit) is not int or limit < 1:
+            raise ValueError("The Video-MME question limit must be a positive integer.")
+        rows = rows[:limit]
 
     video_dir = Path(video_dir).resolve()
     media: dict[str, tuple[Path, str]] = {}

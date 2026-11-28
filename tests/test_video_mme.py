@@ -82,6 +82,16 @@ def test_load_rejects_a_selected_annotation_without_its_mp4(tmp_path, selection)
         video_mme.load_video_mme(annotations, tmp_path, selection)
 
 
+def test_limit_resolves_only_the_offered_questions_media(tmp_path):
+    annotations = tmp_path / "annotations.parquet"
+    _write_annotations(
+        annotations, [_question("001", "youtube_001", 1), _question("002", "youtube_002", 1)]
+    )
+    (tmp_path / "001.mp4").write_bytes(b"first video")
+    sessions = video_mme.load_video_mme(annotations, tmp_path, limit=1)
+    assert [session["id"] for session in sessions] == ["001-1"]
+
+
 def test_load_rejects_two_candidate_files_for_one_clip(tmp_path):
     annotations = tmp_path / "annotations.parquet"
     _write_annotations(annotations, [_question("001", "youtube_001", 1)])

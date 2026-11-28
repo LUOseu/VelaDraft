@@ -61,10 +61,23 @@ def observe_tokenized_video(tokenized, elapsed):
         if not previous < start <= end < len(ids):
             raise ValueError("Native video spans overlap or fall outside the tokenized prompt.")
         previous = end
+    video_id = tokenized.mm_inputs.video_token_id
+    if type(video_id) is not int:
+        raise ValueError("The native processor did not expose a video placeholder token ID.")
+    runs = []
+    for position, token in enumerate(ids):
+        if token == video_id:
+            if runs and runs[-1][1] == position - 1:
+                runs[-1][1] = position
+            else:
+                runs.append([position, position])
+    if runs != [list(span) for span in spans]:
+        raise ValueError("The native video spans do not match the video placeholders.")
     return {
         "video_tokens": sum(end + 1 - start for start, end in spans),
         "prompt_tokens": len(ids),
         "video_grid_thw": grids,
+        "video_token_id": video_id,
         "spans": [list(span) for span in spans],
         "native_prompt_ids_sha256": hashlib.sha256(json.dumps(ids, separators=(",", ":")).encode()).hexdigest(),
         "tokenization_seconds": elapsed,
@@ -94,16 +107,25 @@ def audit_video_tokenization(manager):
 
 def grade_video_case(result, session_answers, tokenizer, observed, geometry):
     rows = result["requests"]
+    count = geometry["video_grid_thw"][0][0]
+    group_width = geometry["video_tokens"] // count
     for row in rows:
         native = observed.pop(row["id"], None)
-        text = tokenizer.decode(row["tokens"], skip_special_tokens=True) if row["tokens"] else ""
+        parts = row.pop("native_text_parts", [])
+        text = "".join(parts) if parts else (
+            tokenizer.decode(row["tokens"], skip_special_tokens=True) if row["tokens"] else ""
+        )
+        spans = native.get("spans", ()) if native else ()
+        groups_match = len(spans) == count and all(end + 1 - start == group_width for start, end in spans)
         choice = extract_choice(text) if row["status"] == "completed" else ""
         answer = session_answers[row["session_id"]]
         row.update(
             native_video=native, answer_text=text, answer_choice=choice, official_answer=answer,
+            answer_text_source="native_stream" if parts else "tokenizer_decode",
             answer_correct=bool(choice) and choice == answer,
             video_geometry_matches=bool(native) and all(native.get(key) == value for key, value in geometry.items())
-            and native.get("prompt_tokens") == row["prompt_token_count"],
+            and native.get("prompt_tokens") == row["prompt_token_count"] and groups_match
+            and row["native_meta"].get("video_tokens") == geometry["video_tokens"],
         )
     offered = len(rows)
     answered = sum(bool(row["answer_choice"]) for row in rows)

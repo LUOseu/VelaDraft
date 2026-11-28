@@ -49,12 +49,14 @@ workload_cases = common.workload_cases
 
 DEFINITIONS = {
     **common.DEFINITIONS,
+    "timing": "Case-relative frontend monotonic seconds. Prompt construction, engine startup and warmup are excluded. Native video preprocessing is included.",
     "submit_s": "Frontend time immediately before awaiting Engine.async_generate. Native multimodal processing and queueing follow.",
     "ttft_ms": "Submit to the first SGLang incremental chunk containing at least one native output ID.",
     "e2e_ms": "Submit to the chunk with a native finish reason, even when that chunk has zero output IDs.",
     "tpot_ms": "(E2E minus TTFT) divided by emitted output IDs minus one for completed requests with at least two IDs.",
     "tokens": "Reconciled native output_ids deltas through SGLang's stop boundary. Chunk token counts partition this array. An abort may replay its last ID, which is preserved in replayed_output_ids when the native cumulative count confirms it.",
     "timeouts": "The request deadline is the benchmark terminal time for timeouts. A chunk received at or after the deadline is retained as post_deadline_chunk.",
+    "throughput": "Completed requests or tokens divided by elapsed time through the last benchmark terminal time. Post-deadline abort cleanup is outside this interval.",
     "frontend_enqueued_s": "Unobserved in case-relative clock. Native dispatch-finish timestamps are retained in native_meta when present.",
     "engine_admission": "SGLang forward_entry_time is a native realtime first-forward timestamp. Queue duration is in native_meta.",
     "scheduler": "Native server-info snapshots at case boundaries. Instantaneous snapshots do not describe peak scheduler load.",
@@ -81,6 +83,7 @@ def engine_configuration(args):
     if args.video_mme is not None:
         options.update(
             limit_mm_data_per_request={"image": 0, "video": 1, "audio": 0},
+            tokenizer_worker_num=1,
             mm_process_config={"video": {
                 "nframes": args.video_frames, "resized_height": args.video_height, "resized_width": args.video_width,
                 "do_resize": False,
@@ -143,6 +146,9 @@ def record_chunk(row, chunk, received_s):
     if not isinstance(meta, dict) or meta.get("id") != row["id"]:
         raise RuntimeError("Native stream request identity changed or was absent")
     row["native_meta"].update(meta)
+    visible_text = chunk.get("text")
+    if "native_text_parts" in row and isinstance(visible_text, str):
+        row["native_text_parts"].append(visible_text)
     ids = chunk.get("output_ids")
     reason = meta.get("finish_reason")
     count = meta.get("completion_tokens")
@@ -203,6 +209,8 @@ async def measure_request(engine, sampling, session, request_id, offered_s, orig
         (kind, media), = request["multi_modal_data"].items()
         if kind not in ("image", "video"):
             raise ValueError("Native measurement expects a single image or video payload.")
+        if kind == "video":
+            row["native_text_parts"] = []
         stream = await engine.async_generate(
             prompt=request["prompt"], **{f"{kind}_data": media},
             sampling_params=sampling, rid=request_id, stream=True,
@@ -399,13 +407,16 @@ def run(args):
     options, environment = engine_configuration(args)
     is_video = args.video_mme is not None
     if is_video:
+        expected = expected_video_geometry(args.target, args.video_frames, args.video_height, args.video_width)
+        if expected["video_tokens"] + args.new_tokens >= args.max_model_len:
+            raise ValueError("--max-model-len must hold the video tokens, text prompt and generation budget.")
         source = args.video_mme
-        sessions = load_video_mme(source, args.videos_dir, args.video_id)
-        if args.limit is not None:
-            sessions = sessions[:args.limit]
+        sessions = load_video_mme(source, args.videos_dir, args.video_id, limit=args.limit)
     else:
         source = args.source
         sessions = load_sessions(source, args.images_dir, args.limit)
+    if not sessions:
+        raise ValueError("No input questions or sessions selected.")
     stop_ids = target_stop_token_ids(args.target)
     sampling = {"temperature": 0.0, "top_k": 1, "top_p": 1.0, "min_p": 0.0, "max_new_tokens": args.new_tokens,
                 "stop_token_ids": stop_ids, "ignore_eos": False, "sampling_seed": args.seed}
@@ -431,9 +442,7 @@ def run(args):
         "cases": [],
     }
     if is_video:
-        report["expected_native_video"] = expected_video_geometry(
-            args.target, args.video_frames, args.video_height, args.video_width,
-        )
+        report["expected_native_video"] = expected
         report["video_mme_questions"] = {
             session["id"]: {key: session[key] for key in ("video_id", "video_sha256", "duration", "task_type", "answer")}
             for session in sessions
@@ -502,7 +511,7 @@ def parse_args(argv=None):
     parser.add_argument("--warmup", type=int, default=8, help="Number of untimed requests for the whole arm.")
     parser.add_argument("--new-tokens", type=int, default=32)
     parser.add_argument("--speculative-tokens", type=int, help="Proposal width excluding the anchor. Defaults to the draft width.")
-    parser.add_argument("--max-model-len", type=int, default=2048)
+    parser.add_argument("--max-model-len", type=int, help="Context length. Defaults to 2048 for images and 40960 for video.")
     parser.add_argument("--max-num-seqs", type=int, default=64, help="Native scheduler limit held fixed across cases.")
     parser.add_argument("--min-pixels", type=int, default=3136)
     parser.add_argument("--max-pixels", type=int, default=501760)
@@ -522,6 +531,8 @@ def parse_args(argv=None):
         if (args.video_frames < 2 or args.video_frames % 2 or min(args.video_height, args.video_width) < spatial_unit
                 or args.video_height % spatial_unit or args.video_width % spatial_unit):
             parser.error("Use a positive even video frame count and dimensions aligned to both 28 and 32.")
+    if args.max_model_len is None:
+        args.max_model_len = 40960 if args.video_mme is not None else 2048
     if args.arm is None:
         args.arm = "ar" if args.draft is None else "projected"
         if args.draft is not None and (args.visual_target_layers or os.environ.get(LAYER_ENV)):

@@ -4,6 +4,8 @@
 
 The 4090 runs exercise native AR, projected draft K/V and borrowed visual K/V under concurrency in vLLM 0.22.1 and SGLang 0.5.23. Both reports record actual token differences from the same engine's AR arm, throughput and native cache observations. [vLLM results](../research/vela_v2_runtime_4090/REPORT.md) · [SGLang results](../research/vela_v2_sglang_4090/REPORT.md)
 
+The SGLang video runs use the original Video-MME MP4 files and native video preprocessing. At 37,632 video tokens per request, the borrowed worker reads 75,264 target KV rows in a two-request proposal batch. Both speculative paths match AR over two 32-token descriptions. The report also records official grading on a four-video, 12-question subset. [Native video results and replay](../research/vela_v2_native_video_4090/REPORT.md)
+
 ## Original vLLM 0.22.1 bridge status (2026-10-14)
 
 - **What you can export today:** `export` (and `export --format hf`) writes an
