@@ -11,8 +11,25 @@ import torch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from scripts import train_visual_sharded
-from tests.test_visual_sharded_resume import _assert_exact
 from vlm_dflash.dflash.visual_sharded_state import FORMAT
+
+
+def assert_exact(actual, expected):
+    if isinstance(expected, torch.Tensor):
+        if (actual.dtype != expected.dtype or actual.shape != expected.shape
+                or not torch.equal(actual.contiguous().reshape(-1).view(torch.uint8),
+                                   expected.contiguous().reshape(-1).view(torch.uint8))):
+            raise ValueError("Recovery changed checkpoint tensor bytes.")
+    elif isinstance(expected, dict):
+        if actual.keys() != expected.keys():
+            raise ValueError("The recovered checkpoint fields changed.")
+        for key in expected:
+            assert_exact(actual[key], expected[key])
+    elif isinstance(expected, (list, tuple)):
+        for left, right in zip(actual, expected, strict=True):
+            assert_exact(left, right)
+    elif actual != expected:
+        raise ValueError("The recovered checkpoint metadata changed.")
 
 
 def interrupted(argv):
@@ -40,7 +57,7 @@ def verify(directory):
     if (prior["step"] != 2 or resumed["step"] != 6 or uninterrupted["step"] != 6
             or len(partials) != 1 or partials[0].read_bytes() != b"incomplete optimizer checkpoint"):
         raise ValueError("The interruption did not leave the step-2 checkpoint intact.")
-    _assert_exact(resumed, uninterrupted)
+    assert_exact(resumed, uninterrupted)
     report = json.loads((directory / "resumed" / "train_summary.json").read_text())
     profile = report["profile"]["updates"]
     if (report["resumed_from_step"] != 2 or [item["step"] for item in profile] != [3, 4, 5, 6]

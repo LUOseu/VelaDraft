@@ -41,7 +41,8 @@ def test_failed_atomic_save_preserves_previous_state(tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(not dist.is_available() or not dist.is_gloo_available(), reason="Requires Gloo")
-def test_bf16_captured_mesh_continuation_matches_uninterrupted_adamw(tmp_path):
+@pytest.mark.parametrize("context_size", [1, 2])
+def test_bf16_captured_mesh_continuation_matches_uninterrupted_adamw(tmp_path, context_size):
     from tests.test_multifidelity_control import _fixture, disk_control
 
     paths, _ = disk_control.__wrapped__(tmp_path)
@@ -49,9 +50,16 @@ def test_bf16_captured_mesh_continuation_matches_uninterrupted_adamw(tmp_path):
     initial.update(format="vlm-dflash-ckpt-v1", attention_backend="sdpa",
                    draft_config=_fixture()[0].draft_model.config.to_dict())
     torch.save(initial, paths.checkpoint)
+    if context_size == 2:
+        # Skipping an unsupervised record makes the true cursor differ from the update number.
+        shard_path = paths.features / "shard_000.pt"
+        shard = torch.load(shard_path, weights_only=False)
+        shard["samples"][1]["loss_mask"] = torch.zeros_like(shard["samples"][1]["loss_mask"])
+        torch.save(shard, shard_path)
     prefix = [
         sys.executable, "-m", "torch.distributed.run", "--standalone", "--local-addr", "127.0.0.1",
-        "--nproc-per-node", "2", "scripts/train_visual_sharded.py", "--backend", "gloo", "--context-parallel-size", "1",
+        "--nproc-per-node", "2", "scripts/train_visual_sharded.py", "--backend", "gloo",
+        "--context-parallel-size", str(context_size),
         "--draft-dtype", "bfloat16", "--anchors", "3", "--features", str(paths.features),
         "--contract", str(paths.contract), "--checkpoint", str(paths.checkpoint),
         "--save-state-every", "2", "--no-save-weights",
@@ -73,14 +81,21 @@ def test_bf16_captured_mesh_continuation_matches_uninterrupted_adamw(tmp_path):
     resumed_out = tmp_path / "resumed"
     resumed = launch(resumed_out, 4, "--resume-state", str(split / "train_state.pt"))
     assert first["step"] == 2 and resumed["step"] == uninterrupted["step"] == 4
+    if context_size == 2:
+        assert [r["cursor"] for r in first["ranks"]] == [3, 3]
+        assert [r["cursor"] for r in resumed["ranks"]] == [5, 5]
     _assert_exact(resumed, uninterrupted)
     report = json.loads((resumed_out / "train_summary.json").read_text())
     assert report["resumed_from_step"] == 2
-    assert report["sample_ids_per_data_group"] == [["0", "2", "0", "2"], ["1", "3", "1", "3"]]
+    if context_size == 1:
+        assert report["sample_ids_per_data_group"] == [["0", "2", "0", "2"], ["1", "3", "1", "3"]]
+    else:
+        assert report["sample_ids"] == ["0", "2", "3", "0"]
     assert report["losses"] == uninterrupted["losses"]
 
-    same_target = launch(tmp_path / "same", 4, "--resume-state", str(resumed_out / "train_state.pt"))
-    _assert_exact(same_target, resumed)
+    if context_size == 1:
+        same_target = launch(tmp_path / "same", 4, "--resume-state", str(resumed_out / "train_state.pt"))
+        _assert_exact(same_target, resumed)
 
     from vlm_dflash.dflash.visual_sharded_state import load_sharded_state
 

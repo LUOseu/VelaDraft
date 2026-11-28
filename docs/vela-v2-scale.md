@@ -90,6 +90,7 @@ Qwen3-VL-8B 用 ChartQA、OCR 和通用图文作为密集目标对照。在 Qwen
 | 原生视频视觉分片 | 已实测原生 MRoPE、单卡 NCCL 135,168 行更新、双 Gloo 数据组各读取一段真实 33,792 行视频，以及 8 rank Gloo 的两个上下文组合成 32K–128K 更新。四 rank 已对照稠密 loss、梯度与 AdamW。 [训练分组与实测](../research/vela_v2_training_mesh_4090/REPORT.md) | 真视频 8 卡 32K–128K 的 NCCL 组、链路字节、显存和端到端结果 |
 | 参数梯度通信 | 视觉分片训练支持显式分桶。发布 DFlash 的 2.34 GiB FP32 梯度在四 rank Gloo 以 128 MiB 分桶将调用从 36 降到 18，提交字节一致。真实 128K 单卡视频已验证 CUDA 打包与 NCCL 路径，四 rank 已对照稠密 AdamW 更新。 [参数归约复测](../research/vela_v2_gradient_buckets_4090/REPORT.md) | 真多卡 NCCL 跨拓扑的峰值、实际链路字节和整步收益 |
 | 视觉分片混合精度 | 真实 135,168 行单卡视频用 BF16 计算、FP32 梯度归约和 master，匹配整步中位数 7.317 到 3.536 s、峰值 43.11 到 30.99 GiB。双 Gloo 真实数据组完成两步常驻 AdamW，warm-start 已验证保留 FP32 权重。 [混合精度实测](../research/vela_v2_sharded_bf16_4090/REPORT.md) | 真多卡 NCCL 混合精度下的持续训练、链路与长程数值 |
+| 视觉分片训练状态恢复 | 恢复状态含 FP32 master、AdamW、各 rank 数据游标与 RNG。两 rank 捕获数据已验证数据分组和跳样下的精确续训。单卡 CUDA 在写入中退出后从已提交状态恢复，最终张量与连续训练逐字节一致。 [故障注入与归档](../research/vela_v2_sharded_resume_4090/REPORT.md) | 发布权重在多 GPU 上的实际 checkpoint 开销和长程恢复 |
 | 精确性和组件消融 | HF 严格串行五种子在原面板各 80/80 一致，OCRBench 子集三种子各 48/48 一致并有作者评分。原生大并发保存了实际分歧 | 同目标的 Qwen3.5-9B、Qwen3.6-35B-A3B、完整任务打分及四 drafter 的端到端七模块消融 |
 
 开发期以可复算的模块读数推进。路线图中的性能目标随各自对照记录，逐 token、梯度与缓存所有权用各自的正确性检查报告。
