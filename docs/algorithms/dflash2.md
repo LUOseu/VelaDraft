@@ -113,13 +113,36 @@ acceptance length and `unary_oracle_al` (the top-K oracle). Eval summaries recor
 it. The export records `method: dflash2`, the conv/selector hyper-parameters and
 a `runtime_note` spelling out the experimental objective.
 
+## Shared-trunk continuation
+
+`vlm-dflash train-opd` can continue a full-context DFlash2 checkpoint with
+`off_policy_tv`, `on_policy_tv`, or `edr`. The checkpoint supplies the
+selector width and weights. Each anchor computes its unary Top‑K support once.
+Off-policy TV and EDR condition the selector on the reference predecessors.
+On-policy TV walks the selector from the anchor, samples each branch from its
+own predecessor, and lets the target score the sampled histories from one
+shared multimodal prefill. The convolution and selector both receive gradients.
+
+The frozen target is normalized over its full vocabulary. Target mass outside
+the selector support contributes no overlap. The sampled-history prefix loss
+is a surrogate for acceptance length. Measure actual accepted tokens with the
+greedy decoder and check the selector distribution separately from the unary
+trunk with the slot Oracle. [SpecOPD Appendix D.1](https://arxiv.org/html/2611.02846v1#A4.SS1) · [Slot Oracle](../../scripts/diagnose_slot_oracle.py)
+
+The continuation requires a selector width of at least two because a
+fixed singleton support gives a constant proposal probability. The TV journal
+records the number of slots where every candidate's proposal probability
+exceeds its target probability. The overlap contributes no local gradient at
+those slots. Export carries the parent weight digest and the trained proposal
+policy. [Paired 4090 run](../../research/vela_v2_dflash2_4090/REPRODUCE.md)
+
 ## Slot conventions / runtime
 
 `sample_from_anchor: false` (DFlash convention; enforced). Block offset `k`
 predicts the token at `anchor + k`; the selector's predecessor for that slot is
-the token at `anchor + k - 1` — during training teacher-forced from the block
-(`label_indices[..., :-1]`), during serving the token selected at the previous
-slot (`_sample_draft_tokens` walks the block left to right). Training metrics
+the token at `anchor + k - 1`. Split-loss training teacher-forces it from the
+block (`label_indices[..., :-1]`). On-policy continuation and serving use the
+previous token on the current proposal path. Split-loss training metrics
 that describe serving (`accuracy`, `accept_len`) are gated on positions whose
 target was inside the *un-injected* top-K, matching upstream.
 

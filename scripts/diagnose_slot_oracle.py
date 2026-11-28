@@ -194,6 +194,8 @@ def main(argv=None):
             "one_minus_tv": "Full-vocabulary trunk and target probability overlap conditional on the specified same prefix, before selector reranking.",
             "trunk_topK_hit": "Rescored target argmax appears in the uninjected trunk top-K.",
             "selector_hit": "The deployed DFlash2 selector picks the rescored target argmax. Plain top-1 drafters have a null selector metric.",
+            "selector_one_minus_tv": "DFlash2 selector softmax on the served candidate set against the full-vocabulary target softmax.",
+            "target_candidate_mass": "Sum of the full-vocabulary target probabilities on those candidates.",
             "reference_token_id": "Recorded target-only greedy token at the same output offset, when the reference reaches that offset.",
             "accepted_prefix": "Consecutive self-draft hits from slot zero. Later self-draft observations describe counterfactual histories.",
             "paired_history_deltas": "Differences use only slots covered by both paths at the same anchor.",

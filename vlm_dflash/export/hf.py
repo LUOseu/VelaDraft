@@ -104,8 +104,19 @@ def build_export_config(run_dir: Path, checkpoint: dict, checkpoint_name: str) -
     # Algorithm-specific checkpoint fields (DSpark heads, Domino head knobs,
     # JetSpec KD settings) are re-emitted so a serving side can inspect them.
     method_details = checkpoint.get(method) if isinstance(checkpoint.get(method), dict) else None
+    proposal_policy = (checkpoint.get("on_policy_training") or {}).get("proposal_policy") if method == "dflash2" else None
+    continuation = {} if proposal_policy is None else {
+        "proposal_policy": proposal_policy,
+        "base_checkpoint_sha256": (checkpoint.get("base_checkpoint") or {}).get("sha256"),
+    }
     runtime_note = None
-    if method == "dflash2":
+    if proposal_policy is not None:
+        runtime_note = (
+            f"Continued with {checkpoint['objective_profile']} using the DFlash2 top-K selector. "
+            f"Selector scores use {proposal_policy['predecessors']} predecessors during training. "
+            "The block decoder uses one parallel draft forward and a sequential candidate walk."
+        )
+    elif method == "dflash2":
         runtime_note = (
             "Experimental DFlash2 port: the conv+selector architecture and checkpoint key names follow "
             "z-lab/dflash via vllm-project/speculators, but upstream does not publish its training "
@@ -140,6 +151,24 @@ def build_export_config(run_dir: Path, checkpoint: dict, checkpoint_name: str) -
             "conditioned on the previously proposed tokens -- the documented local adaptation of "
             "upstream's train-time-only correction transformation."
         )
+    training_keys = (
+        ("stopped_at", "completed_update_wall_seconds", "peak_allocated_bytes") if continuation else (
+            "steps",
+            "final_loss",
+            "first10_mean_loss",
+            "last10_mean_loss",
+            "nan_seen",
+            "wall_seconds",
+            "peak_gpu_mem_gb",
+            "gpu_name",
+            "peak_accelerator_mem_gb",
+            "device",
+            "device_type",
+            "backend",
+            "attention",
+            "feature_mode",
+        )
+    )
     return {
         "format": EXPORT_FORMAT,
         "created": now_iso(),
@@ -151,6 +180,7 @@ def build_export_config(run_dir: Path, checkpoint: dict, checkpoint_name: str) -
         "algorithm_metadata": algorithm_metadata,
         "method_details": method_details,
         "runtime_note": runtime_note,
+        **continuation,
         # Machine-readable training objective when the method records one
         # (DFly: the objective profile -- "controlled_ce" or the selected
         # algorithm.train_recipe name). None for methods that predate the field.
@@ -221,25 +251,7 @@ def build_export_config(run_dir: Path, checkpoint: dict, checkpoint_name: str) -
             # only the export config cannot silently drop it.
             "draft_config": _serving_draft_config(method, checkpoint["draft_config"]),
         },
-        "training": None if train_summary is None else {
-            key: train_summary.get(key)
-            for key in (
-                "steps",
-                "final_loss",
-                "first10_mean_loss",
-                "last10_mean_loss",
-                "nan_seen",
-                "wall_seconds",
-                "peak_gpu_mem_gb",
-                "gpu_name",
-                "peak_accelerator_mem_gb",
-                "device",
-                "device_type",
-                "backend",
-                "attention",
-                "feature_mode",
-            )
-        },
+        "training": None if train_summary is None else {key: train_summary.get(key) for key in training_keys},
         "data": data_block,
         "eval": None if eval_result is None else {
             "num_prompts": eval_result.get("settings", {}).get("num_prompts"),
@@ -319,7 +331,13 @@ def render_model_card(export_config: dict) -> str:
             f"| training data | {data.get('num_train')} train / {data.get('num_val')} val from `{data.get('source')}` |",
             f"| data digest | `{str(data.get('rows_sha256'))[:16]}…` |",
         ]
-    if training:
+    if training and export_config.get("proposal_policy"):
+        lines += [
+            f"| training steps | {training.get('stopped_at')} |",
+            f"| synchronized update time (s) | {training.get('completed_update_wall_seconds')} |",
+            f"| peak allocated bytes | {training.get('peak_allocated_bytes')} |",
+        ]
+    elif training:
         lines += [
             f"| training steps | {training.get('steps')} |",
             f"| block CE (first10 → last10) | {training.get('first10_mean_loss')} → {training.get('last10_mean_loss')} |",
@@ -400,6 +418,7 @@ def export_run(run_dir: str | Path, *, checkpoint: str = "ckpt_final.pt", out_di
             "metadata": export_config.get("algorithm_metadata"),
             "method_details": export_config.get("method_details"),
             "runtime_note": export_config.get("runtime_note"),
+            **({"proposal_policy": export_config["proposal_policy"]} if "proposal_policy" in export_config else {}),
         },
     )
     write_json(export_dir / "target_contract.json", read_json(run_dir / "contract.json"))
@@ -412,6 +431,8 @@ def export_run(run_dir: str | Path, *, checkpoint: str = "ckpt_final.pt", out_di
             "code_commit": export_config.get("code_commit"),
             "algorithm": export_config["method"],
             "train_recipe": export_config.get("train_recipe"),
+            **({key: export_config[key] for key in ("proposal_policy", "base_checkpoint_sha256")}
+               if "proposal_policy" in export_config else {}),
             "target": export_config["target"],
             "data": export_config["data"],
             "training": export_config["training"],

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import torch
 from torch.utils.checkpoint import checkpoint
@@ -10,6 +12,9 @@ from torch.utils.checkpoint import checkpoint
 from .draft_model import extract_context_feature
 from .mask import create_dflash_block_mask, create_dflash_sdpa_mask
 from .tri_attention import build_tri_attention_spec
+
+if TYPE_CHECKING:
+    from ..dflash2.selector import CandidateSelector
 
 
 def draft_anchor_states(draft, target, state, ids, anchors, *, horizon, backend, backward_mode="atomic",
@@ -89,6 +94,96 @@ def sample_proposals(head, draft_states, *, temperature, branches, chunk_rows, g
         probs = _logits_at_temperature(head, rows, temperature).softmax(-1)
         tokens.append(torch.multinomial(probs, branches, replacement=True, generator=generator))
     return torch.cat(tokens).reshape(shape[0], shape[1], branches).transpose(1, 2).contiguous()
+
+
+@dataclass(frozen=True)
+class SelectorDraftBlock:
+    """One unary support and hidden projection shared by all paths from each anchor."""
+
+    head: torch.nn.Module
+    selector: CandidateSelector
+    candidate_ids: torch.Tensor
+    unary_scores: torch.Tensor
+    projected_hidden: torch.Tensor
+    temperature: float
+    chunk_rows: int
+
+    @classmethod
+    def project(cls, head, selector, draft_states, *, temperature, chunk_rows):
+        _validate_projection(head, temperature, chunk_rows)
+        anchors, horizon, _ = draft_states.shape
+        # Top-k retains only its indices for backward. Keep the compact scores
+        # differentiable and project each frozen-head input row once.
+        chunks = [head(rows).topk(selector.top_k, dim=-1)
+                  for rows in draft_states.flatten(0, 1).split(chunk_rows)]
+        values = torch.cat([chunk.values for chunk in chunks]).reshape(anchors, horizon, selector.top_k)
+        ids = torch.cat([chunk.indices for chunk in chunks]).reshape_as(values)
+        return cls(head, selector, ids, values, selector.hidden_projection(draft_states), temperature, chunk_rows)
+
+    def _score(self, unary_scores, projected_hidden, predecessors, candidate_ids):
+        scores = self.selector.score_projected_candidates(unary_scores, projected_hidden, predecessors, candidate_ids)
+        return scores.to(_probability_dtype(scores)) / self.temperature
+
+    @torch.no_grad()
+    def sample(self, anchor_tokens, *, branches, generator):
+        if branches < 1:
+            raise ValueError("At least one branch per anchor is required.")
+        previous = anchor_tokens[:, None].expand(-1, branches)
+        proposals = []
+        for slot in range(self.candidate_ids.size(1)):
+            candidate_ids = self.candidate_ids[:, slot]
+            logits = self._score(self.unary_scores[:, slot, None], self.projected_hidden[:, slot, None],
+                                 previous, candidate_ids[:, None])
+            indices = torch.multinomial(logits.softmax(-1).flatten(0, 1), 1, generator=generator)
+            previous = candidate_ids.gather(-1, indices.reshape_as(previous))
+            proposals.append(previous)
+        return torch.stack(proposals, dim=-1)
+
+    def _proposal_log_probs(self, anchor_tokens, paths):
+        predecessors = torch.cat((anchor_tokens[:, None, None].expand(-1, paths.size(1), 1), paths[..., :-1]), dim=-1)
+        # Score the sampled predecessors in one differentiable gather, avoiding
+        # one full-vocabulary codebook gradient allocation per draft slot.
+        logits = self._score(self.unary_scores[:, None], self.projected_hidden[:, None],
+                             predecessors, self.candidate_ids[:, None])
+        return logits.log_softmax(-1)
+
+    @torch.no_grad()
+    def _target_log_probs(self, teacher, tokens):
+        # Normalize the target over all tokens, then read only the IDs that
+        # can have nonzero overlap or are needed for the EDR acceptance ratio.
+        scores = [
+            _logits_at_temperature(self.head, rows, self.temperature).log_softmax(-1).gather(-1, ids)
+            for rows, ids in zip(teacher.reshape(-1, teacher.size(-1)).split(self.chunk_rows),
+                                 tokens.reshape(-1, tokens.size(-1)).split(self.chunk_rows), strict=True)
+        ]
+        return torch.cat(scores).reshape_as(tokens)
+
+    def branch_objective(self, teacher, anchor_tokens, paths):
+        if teacher.shape[:-1] != paths.shape or not paths.numel():
+            raise ValueError("The teacher rows must align with the predecessor paths [anchors, branches, slots].")
+        q = self._proposal_log_probs(anchor_tokens, paths).exp()
+        p = self._target_log_probs(teacher, self.candidate_ids[:, None].expand_as(q)).exp()
+        loss, accepted = prefix_overlap_loss(torch.minimum(q, p).sum(-1).clamp(max=1))
+        saturated_rows, candidate_mass = torch.stack(
+            ((q.detach() > p).all(-1).sum(dtype=p.dtype), p.sum(-1).mean())
+        ).tolist()
+        return loss, accepted, {
+            "selector_rows": paths.numel(),
+            "selector_saturated_rows": int(saturated_rows),
+            "selector_mean_target_candidate_mass": candidate_mass,
+        }
+
+    def reference_stats(self, teacher, anchor_tokens, labels):
+        if teacher.shape[:-1] != labels.shape or labels.shape != self.candidate_ids.shape[:-1]:
+            raise ValueError("The teacher and reference labels must align with [anchors, slots].")
+        log_q = self._proposal_log_probs(anchor_tokens, labels[:, None]).squeeze(1)
+        tokens = torch.cat((self.candidate_ids, labels[..., None]), dim=-1)
+        log_p = self._target_log_probs(teacher, tokens)
+        chosen = self.candidate_ids == labels[..., None]
+        log_q_token = log_q.masked_fill(~chosen, -torch.inf).amax(-1)
+        ratio = (log_q_token - log_p[..., -1]).clamp(max=0).exp()
+        overlap = torch.minimum(log_p[..., :-1].exp(), log_q.exp()).sum(-1).clamp(max=1)
+        return ratio, overlap
 
 
 def prefix_overlap_loss(overlap):

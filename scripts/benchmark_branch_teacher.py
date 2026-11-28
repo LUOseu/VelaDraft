@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Time exact serial and packed branches with real Qwen3-VL and DFlash inputs."""
+"""Time exact serial and packed branches with real Qwen3-VL and draft proposals."""
 
 from __future__ import annotations
 
@@ -16,11 +16,11 @@ import torch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from vlm_dflash import runtime
+from vlm_dflash.algorithms import get_algorithm
 from vlm_dflash.config import apply_overrides, load_config
 from vlm_dflash.contract import contract_defaults_from_config, resolve_contract
 from vlm_dflash.data.sharegpt import load_sharegpt
-from vlm_dflash.dflash.factory import load_checkpoint
-from vlm_dflash.dflash.on_policy import draft_anchor_states, sample_proposals
+from vlm_dflash.dflash.on_policy import SelectorDraftBlock, draft_anchor_states, sample_proposals
 from vlm_dflash.dflash.train_opd import build_target_inputs, eligible_anchors, next_training_row
 from vlm_dflash.provenance import assert_identity, identity_from_contract
 from vlm_dflash.target.branch_scoring import prefill_branch_teacher, score_teacher_branches
@@ -90,13 +90,20 @@ def run(args):
     contract = resolve_contract(cfg["target"]["model"], contract_defaults_from_config(cfg))
     trunk_file = args.dataset_run / "regen" / "target_data.jsonl"
     rows, media = load_sharegpt(trunk_file, meta_path=args.dataset_run / "data" / "meta.json")
-    draft, checkpoint = load_checkpoint(args.checkpoint)
+    algorithm = get_algorithm(cfg.get("algorithm"))
+    if algorithm.name not in {"dflash", "dflare", "dflash2"}:
+        raise ValueError("The branch benchmark requires fixed-anchor DFlash, DFlare or DFlash2.")
+    draft, checkpoint = algorithm.load_decoder(args.checkpoint)
+    if checkpoint.get("algorithm", "dflash") != algorithm.name or draft.block_size != int(cfg["drafter"]["block_size"]):
+        raise ValueError("The checkpoint and benchmark config must agree on algorithm and block size.")
     assert_identity(identity_from_contract(contract), checkpoint["identity"], "branch benchmark checkpoint")
     del checkpoint
     model, processor = load_target(cfg, contract, device=args.device)
     model.eval().requires_grad_(False)
     draft.to(device=device, dtype=model.get_input_embeddings().weight.dtype).eval()
     draft.config._attn_implementation = "sdpa"
+    selector = getattr(draft, "candidate_selector", None)
+    modes = ("serial", "tree", "literal") if args.include_repeated_prefill else ("serial", "tree")
     windows = []
     skipped = []
     dtype = model.get_input_embeddings().weight.dtype
@@ -117,9 +124,15 @@ def run(args):
         states = draft_anchor_states(
             draft, model, init, inputs["input_ids"], anchors, horizon=args.horizon, backend="vela_attn"
         )
-        proposals = sample_proposals(
-            model.lm_head, states, temperature=1.0, branches=args.branches, chunk_rows=64, generator=generator
-        ).flatten(0, 1)
+        if selector is None:
+            proposals = sample_proposals(
+                model.lm_head, states, temperature=1.0, branches=args.branches, chunk_rows=64, generator=generator
+            )
+        else:
+            block = SelectorDraftBlock.project(model.lm_head, selector, states, temperature=1.0, chunk_rows=64)
+            proposals = block.sample(inputs["input_ids"][0, anchors], branches=args.branches, generator=generator)
+            del block
+        proposals = proposals.flatten(0, 1)
         del init, states
         repeated = anchors.repeat_interleave(args.branches)
         # Preserve one literal full multimodal reference per image. Its
@@ -127,29 +140,39 @@ def run(args):
         literal, literal_s = _synchronized(lambda: _literal_branches(model, inputs, repeated, proposals), device)
         pairs = []
         parity = {}
-        for repeat in range(-args.warmup, args.repeats):
-            order = ("serial", "tree") if (offset + repeat) % 2 == 0 else ("tree", "serial")
-            record = {"order": list(order)}
-            for mode in order:
-                if device.type == "cuda":
-                    torch.cuda.reset_peak_memory_stats(device)
-                state, prefill_s = _synchronized(lambda: prefill_branch_teacher(model, inputs), device)
-                value, score_s = _synchronized(
-                    lambda state=state: score_teacher_branches(model, state, repeated, proposals, mode=mode),
-                    device,
-                )
-                peak = torch.cuda.max_memory_allocated(device) if device.type == "cuda" else None
-                if repeat == 0:
-                    parity[mode] = _parity(model.lm_head, literal, value)
-                record[mode] = {
-                    "prefill_s": prefill_s,
-                    "score_s": score_s,
-                    "combined_s": prefill_s + score_s,
-                    "peak_allocated_bytes": peak,
-                }
-                del state, value
-            if repeat >= 0:
-                pairs.append(record)
+        vision_calls = 0
+
+        def count_vision(*_):
+            nonlocal vision_calls
+            vision_calls += 1
+
+        with model.model.visual.register_forward_pre_hook(count_vision):
+            for repeat in range(-args.warmup, args.repeats):
+                start = (offset + repeat) % len(modes)
+                order = modes[start:] + modes[:start]
+                record = {"order": list(order)}
+                for mode in order:
+                    if device.type == "cuda":
+                        torch.cuda.reset_peak_memory_stats(device)
+                    before = vision_calls
+                    if mode == "literal":
+                        value, wall = _synchronized(lambda: _literal_branches(model, inputs, repeated, proposals), device)
+                        timing = {"combined_s": wall}
+                    else:
+                        state, prefill_s = _synchronized(lambda: prefill_branch_teacher(model, inputs), device)
+                        value, score_s = _synchronized(
+                            lambda: score_teacher_branches(model, state, repeated, proposals, mode=mode), device
+                        )
+                        timing = {"prefill_s": prefill_s, "score_s": score_s, "combined_s": prefill_s + score_s}
+                        del state
+                    peak = torch.cuda.max_memory_allocated(device) if device.type == "cuda" else None
+                    if repeat == 0:
+                        parity[mode] = _parity(model.lm_head, literal, value)
+                    record[mode] = {**timing, "vision_forward_calls": vision_calls - before,
+                                    "peak_allocated_bytes": peak}
+                    del value
+                if repeat >= 0:
+                    pairs.append(record)
         windows.append(
             {
                 "id": row["id"],
@@ -178,12 +201,15 @@ def run(args):
             break
     if not windows:
         raise ValueError("No references admit the requested anchor and proposal geometry.")
-    comparisons = {mode: [sample["parity"][mode] for sample in windows] for mode in ("serial", "tree")}
+    comparisons = {mode: [sample["parity"][mode] for sample in windows] for mode in modes}
     totals = {}
     for mode, numeric in comparisons.items():
         observations = [p[mode] for sample in windows for p in sample["pairs"]]
-        totals[mode] = {key: sum(r[key] for r in observations) for key in ("prefill_s", "score_s", "combined_s")}
-        totals[mode]["score_median_ms"] = 1000 * median(r["score_s"] for r in observations)
+        totals[mode] = {key: sum(r[key] for r in observations) for key in ("combined_s", "vision_forward_calls")}
+        totals[mode]["combined_median_ms"] = 1000 * median(r["combined_s"] for r in observations)
+        if mode != "literal":
+            totals[mode].update({key: sum(r[key] for r in observations) for key in ("prefill_s", "score_s")})
+            totals[mode]["score_median_ms"] = 1000 * median(r["score_s"] for r in observations)
         totals[mode]["max_hidden_relative_l2"] = max(p["relative_l2_hidden"] for p in numeric)
         totals[mode]["max_hidden_absolute"] = max(p["max_abs_hidden"] for p in numeric)
         totals[mode]["argmax_equal"] = sum(p["head_argmax_equal"] for p in numeric)
@@ -194,6 +220,8 @@ def run(args):
         ROOT / "vlm_dflash/dflash/on_policy.py",
         ROOT / "vlm_dflash/dflash/train_opd.py",
     ]
+    if selector is not None:
+        files.append(ROOT / "vlm_dflash/dflash2/selector.py")
     passed = all(
         math.isfinite(t["max_hidden_relative_l2"]) and t["max_hidden_relative_l2"] <= tolerance
         for t in totals.values()
@@ -208,7 +236,9 @@ def run(args):
             "reference_sha256": sha256_file(trunk_file),
             "source_sha256": {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files},
             "arguments": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
-            "scope": "Real DFlash-sampled proposals, frozen dense Qwen3-VL; target scoring plus vision/text prefill.",
+            "scope": "Real draft proposals scored by frozen dense Qwen3-VL. Clock includes vision and text prefill.",
+            "algorithm": algorithm.name,
+            "proposal_rule": "dflash2_candidate_selector" if selector is not None else "unary_full_vocabulary",
             "image_media_prepared_outside_timing": True,
             "skipped_rows": skipped,
             "images": len(windows),
@@ -235,5 +265,7 @@ if __name__ == "__main__":
     parser.add_argument("--seed", default=42, type=int)
     parser.add_argument("--warmup", default=1, type=int)
     parser.add_argument("--repeats", default=3, type=int)
+    parser.add_argument("--include-repeated-prefill", action="store_true",
+                        help="Time full vision and text prefill independently for each branch in the same paired windows.")
     parser.add_argument("--set", action="append", default=[])
     raise SystemExit(run(parser.parse_args()))

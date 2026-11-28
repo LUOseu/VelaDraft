@@ -30,7 +30,13 @@ from ..target.sample_capture import extend_mm_token_type_ids, prepare_sample_rec
 from ..target.visual_probe import SinglePassVisualProbe, visual_probe_from_config
 from ..utils import append_jsonl, read_jsonl, sha256_file, sha256_json, write_json
 from .factory import model_attention_implementation
-from .on_policy import branch_tv_objective, draft_anchor_states, reference_distribution_stats, sample_proposals
+from .on_policy import (
+    SelectorDraftBlock,
+    branch_tv_objective,
+    draft_anchor_states,
+    reference_distribution_stats,
+    sample_proposals,
+)
 from .train import _clone_tree, _make_optimizer_and_scheduler, _reconcile_train_log
 
 _STATE_FORMAT = "vlm-dflash-opd-state-v1"
@@ -142,6 +148,7 @@ def _objective(model, draft, model_inputs, candidates, args, generator, probe_co
                *, borrowed_visual=None, contiguous_context=False):
     ids = model_inputs["input_ids"]
     head = model.lm_head
+    selector = getattr(draft, "candidate_selector", None)
     count = min(args.anchors, candidates.numel())
     mode, horizon = args.objective, args.horizon
     replay_anchors = candidates[:0]
@@ -173,17 +180,19 @@ def _objective(model, draft, model_inputs, candidates, args, generator, probe_co
     if mode == "edr":
         from ..edr import expected_rounds_objective
 
+        def reference_stats(anchors):
+            target, labels = _reference_rows(state, ids, anchors, horizon)
+            student = states(anchors)
+            if selector is None:
+                return reference_distribution_stats(head, student, target, labels, args.chunk_rows, args.temperature)
+            block = SelectorDraftBlock.project(head, selector, student, chunk_rows=args.chunk_rows,
+                                               temperature=args.temperature)
+            return block.reference_stats(target, ids[0, anchors], labels)
+
         # Estimate occupancy and successors over the full retained trajectory.
         # Replay only the selected anchors with a differentiable draft forward.
         with torch.no_grad():
-            stats = []
-            for anchor_batch in candidates.split(args.anchors):
-                target, labels = _reference_rows(state, ids, anchor_batch, horizon)
-                stats.append(
-                    reference_distribution_stats(
-                        head, states(anchor_batch), target, labels, args.chunk_rows, args.temperature
-                    )
-                )
+            stats = [reference_stats(anchor_batch) for anchor_batch in candidates.split(args.anchors)]
             all_accept, all_overlap = [torch.cat(part) for part in zip(*stats, strict=True)]
             plan = expected_rounds_objective(
                 all_accept,
@@ -194,10 +203,7 @@ def _objective(model, draft, model_inputs, candidates, args, generator, probe_co
                 terminal="fixed_horizon",
             )
         selected = candidates.index_select(0, plan.selected_indices)
-        target, labels = _reference_rows(state, ids, selected, horizon)
-        accept, overlap = reference_distribution_stats(
-            head, states(selected), target, labels, args.chunk_rows, args.temperature
-        )
+        accept, overlap = reference_stats(selected)
         # EDR's full-trajectory sum, divided by fixed sequence length to set
         # scale for this continuation. This establishes the explicit per-row
         # weighting when shorter and longer records contribute to one update.
@@ -213,28 +219,36 @@ def _objective(model, draft, model_inputs, candidates, args, generator, probe_co
         }
 
     student = states(selected)
+    block = None
+    if selector is not None:
+        block = SelectorDraftBlock.project(head, selector, student, chunk_rows=args.chunk_rows,
+                                           temperature=args.temperature)
+        anchor_tokens = ids[0, selected]
     if mode == "on_policy_tv":
         score_branches = score_gdn_teacher_branches if hybrid else score_teacher_branches
-        proposal = sample_proposals(
-            head,
-            student,
-            temperature=args.temperature,
-            branches=args.branches,
-            chunk_rows=args.chunk_rows,
-            generator=generator,
+        paths = (
+            block.sample(anchor_tokens, branches=args.branches, generator=generator) if block is not None
+            else sample_proposals(head, student, temperature=args.temperature, branches=args.branches,
+                                  chunk_rows=args.chunk_rows, generator=generator)
         )
         replicas = selected.repeat_interleave(args.branches)
-        target = score_branches(model, state, replicas, proposal.flatten(0, 1), mode=teacher_mode)
+        target = score_branches(model, state, replicas, paths.flatten(0, 1), mode=teacher_mode)
         # The target result may use inference-only storage. The vocabulary
         # checkpoint receives ordinary, detached inputs even in that case.
         target = target.clone().reshape(count, args.branches, horizon, -1)
         branch_rows = count * args.branches
     else:
-        target = _reference_rows(state, ids, selected, horizon)[0].unsqueeze(1)
+        reference, labels = _reference_rows(state, ids, selected, horizon)
+        target = reference.unsqueeze(1)
+        paths = labels.unsqueeze(1)
         branch_rows = 0
-    loss, accepted = branch_tv_objective(
-        head, student, target, temperature=args.temperature, chunk_rows=args.chunk_rows
-    )
+    if block is not None:
+        loss, accepted, selector_metrics = block.branch_objective(target, anchor_tokens, paths)
+        metrics.update(selector_metrics)
+    else:
+        loss, accepted = branch_tv_objective(
+            head, student, target, temperature=args.temperature, chunk_rows=args.chunk_rows
+        )
     return loss, {
         **metrics,
         "anchor_count": count,
@@ -328,8 +342,8 @@ def exclusive_run_directory(path):
 
 def validate_opd_config(cfg):
     method = get_algorithm(cfg.get("algorithm")).name
-    if method not in {"dflash", "dflare"}:
-        raise ValueError("train-opd requires fixed-anchor DFlash or DFlare.")
+    if method not in {"dflash", "dflare", "dflash2"}:
+        raise ValueError("train-opd requires fixed-anchor DFlash, DFlare or DFlash2.")
     drafter = cfg.get("drafter") or {}
     backend = str(drafter.get("attention_backend", "flex_attention"))
     recipe = resolve_recipe(cfg, method)
@@ -514,6 +528,8 @@ def _run_locked(args, *, borrowed_visual=None):
     assert_identity(frozen_identity, original["identity"], "on-policy checkpoint")
     if original.get("algorithm", "dflash") != algorithm.name or original.get("block_size") != int(drafter["block_size"]):
         raise ValueError("Continuation requires the configured checkpoint algorithm and block size.")
+    if algorithm.name == "dflash2" and draft.candidate_selector.top_k < 2:
+        raise ValueError("DFlash2 branch training requires at least two candidates to differentiate selector scores.")
     if getattr(draft.config, "attention_dropout", 0):
         raise ValueError("Branch checkpoint replay requires a deterministic drafter with zero attention dropout.")
     if borrowed_visual is not None:
@@ -586,6 +602,20 @@ def _run_locked(args, *, borrowed_visual=None):
     )
     if teacher is not None:
         export_metadata["on_policy_training"]["teacher"] = teacher
+    proposal_policy = None
+    if algorithm.name == "dflash2":
+        # The original split-loss flags stay in the parent metadata. Only
+        # architecture settings describe the continued DFlash2 here.
+        export_metadata["dflash2"] = {
+            key: getattr(draft, key) for key in ("conv_kernel_size", "conv_group_size", "selector_rank", "selector_top_k")
+        }
+        proposal_policy = {
+            "name": "dflash2_candidate_selector",
+            "candidate_top_k": draft.candidate_selector.top_k,
+            "target_distribution": "full_vocabulary",
+            "predecessors": "draft_sampled" if args.objective == "on_policy_tv" else "reference",
+        }
+        export_metadata["on_policy_training"]["proposal_policy"] = proposal_policy
     del original
 
     def save_progress(snapshot=None):
@@ -709,6 +739,7 @@ def _run_locked(args, *, borrowed_visual=None):
         {
             "run": identity,
             **({"teacher": teacher} if teacher is not None else {}),
+            **({"proposal_policy": proposal_policy} if proposal_policy is not None else {}),
             "stopped_at": step,
             **_update_measurements(records),
             "completed_update_wall_seconds": elapsed,

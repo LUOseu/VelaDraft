@@ -11,6 +11,7 @@ from ..adapters import adapter_for_model
 from ..dflash.draft_model import verify_sdpa_backend_parity
 from ..dflash.on_policy import draft_anchor_states
 from ..target.branch_scoring import prefill_branch_teacher, score_teacher_branches
+from ..utils import sha256_json
 from .accept import summarize_samples
 from .equivalence import sequences_equal
 
@@ -25,17 +26,30 @@ def full_vocab_overlap(draft_logits, target_logits, *, temperature):
     return torch.minimum(p, q).sum(-1).clamp(max=1)
 
 
-def proposal_choices(draft, unary, states, anchor_tokens, reference_tokens, *, top_k):
+def selector_overlap(scores, candidate_ids, target_logits, *, temperature):
+    """Return selector overlap and the teacher's full-vocabulary mass on its support."""
+    if (not isfinite(temperature) or temperature <= 0 or scores.shape != candidate_ids.shape
+            or scores.shape[:-1] != target_logits.shape[:-1]):
+        raise ValueError("Selector overlap requires aligned scores, candidate IDs, logits and positive temperature.")
+    dtype = torch.float64 if torch.float64 in (scores.dtype, target_logits.dtype) else torch.float32
+    q = (scores.to(dtype) / temperature).softmax(-1)
+    p = (target_logits.to(dtype) / temperature).softmax(-1).gather(-1, candidate_ids)
+    return torch.minimum(p, q).sum(-1).clamp(max=1), p.sum(-1).clamp(max=1)
+
+
+def proposal_choices(draft, unary, states, anchor_tokens, reference_tokens, *, top_k, include_scores=False):
     """Use the served candidate set and compare the two selector predecessor walks."""
     selector = getattr(draft, "candidate_selector", None)
     if selector is None:
         top1 = unary.argmax(-1)
-        return unary.topk(top_k, dim=-1).indices, top1, top1
+        choices = (unary.topk(top_k, dim=-1).indices, top1, top1)
+        return (*choices, None, None) if include_scores else choices
     if top_k != selector.top_k:
         raise ValueError(f"DFlash2 serves selector_top_k={selector.top_k}, got diagnostic top_k={top_k}.")
     forced_predecessors = torch.cat((anchor_tokens[:, None], reference_tokens[:, :-1]), dim=-1)
     self_predecessor = anchor_tokens[:, None]
     candidates, forced, proposed = [], [], []
+    forced_logits, self_logits = [], []
     for slot in range(unary.size(1)):
         slot_logits = unary[:, slot:slot + 1, :]
         slot_states = states[:, slot:slot + 1, :]
@@ -47,7 +61,11 @@ def proposal_choices(draft, unary, states, anchor_tokens, reference_tokens, *, t
         candidates.append(ids)
         proposed.append(self_predecessor)
         forced.append(ids.gather(-1, forced_scores.argmax(-1, keepdim=True)).squeeze(-1))
-    return torch.cat(candidates, dim=1), torch.cat(forced, dim=1), torch.cat(proposed, dim=1)
+        if include_scores:
+            forced_logits.append(forced_scores)
+            self_logits.append(scores)
+    choices = (torch.cat(candidates, dim=1), torch.cat(forced, dim=1), torch.cat(proposed, dim=1))
+    return (*choices, torch.cat(forced_logits, dim=1), torch.cat(self_logits, dim=1)) if include_scores else choices
 
 
 def _reference_trunk(target, inputs, reference_prefix):
@@ -74,26 +92,30 @@ def _reference_trunk(target, inputs, reference_prefix):
     )
 
 
-def _observe(target, trunk, anchors, paths, unary, candidates, choices, *, temperature, teacher_mode):
+def _observe(target, trunk, anchors, paths, unary, candidates, choices, *, temperature, teacher_mode,
+             selector_logits):
     teacher_states = score_teacher_branches(target, trunk, anchors, paths, mode=teacher_mode)
     logits = target.lm_head(teacher_states)
     target_top1 = logits.argmax(-1)
     # Transfer once per tensor, then build auditable rows on the host.
-    return zip(
+    columns = (
         target_top1.tolist(),
         unary.argmax(-1).tolist(),
         candidates.tolist(),
         choices.tolist(),
         full_vocab_overlap(unary, logits, temperature=temperature).tolist(),
-        strict=True,
     )
+    if selector_logits is not None:
+        overlap, mass = selector_overlap(selector_logits, candidates, logits, temperature=temperature)
+        columns += (overlap.tolist(), mass.tolist())
+    return zip(*columns, strict=True)
 
 
-def _rows(observation, *, width, has_selector):
-    for slot, (target, top1, candidates, picked, overlap) in enumerate(zip(*observation, strict=True)):
+def _rows(observation, *, width):
+    for slot, (target, top1, candidates, picked, overlap, *selector_stats) in enumerate(zip(*observation, strict=True)):
         if slot == width:
             break
-        yield {
+        row = {
             "slot": slot,
             "target_token_id": target,
             "trunk_top1_id": top1,
@@ -102,9 +124,12 @@ def _rows(observation, *, width, has_selector):
             "one_minus_tv": overlap,
             "trunk_topK_hit": target in candidates,
             "trunk_top1_hit": top1 == target,
-            "selector_hit": picked == target if has_selector else None,
+            "selector_hit": picked == target if selector_stats else None,
             "proposal_hit": picked == target,
         }
+        if selector_stats:
+            row["selector_one_minus_tv"], row["target_candidate_mass"] = selector_stats
+        yield row
 
 
 def _oracle_anchors(target, draft, inputs, reference, *, max_new_tokens, max_anchors, top_k,
@@ -129,17 +154,18 @@ def _oracle_anchors(target, draft, inputs, reference, *, max_new_tokens, max_anc
     reference_offsets = generated_anchors[:, None] + torch.arange(1, width + 1, device=ids.device)
     # Tail padding keeps the teacher batch rectangular. Only real slots are reported.
     forced_paths = output[reference_offsets.clamp(max=len(reference) - 1)]
-    candidates, forced_choices, self_paths = proposal_choices(
-        draft, unary, states, output[generated_anchors], forced_paths, top_k=top_k
+    candidates, forced_choices, self_paths, forced_logits, self_logits = proposal_choices(
+        draft, unary, states, output[generated_anchors], forced_paths, top_k=top_k, include_scores=True
     )
-    has_selector = getattr(draft, "candidate_selector", None) is not None
     score_args = dict(temperature=temperature, teacher_mode=teacher_mode)
-    forced = _observe(target, trunk, anchors, forced_paths, unary, candidates, forced_choices, **score_args)
-    self_draft = _observe(target, trunk, anchors, self_paths, unary, candidates, self_paths, **score_args)
+    forced = _observe(target, trunk, anchors, forced_paths, unary, candidates, forced_choices,
+                      selector_logits=forced_logits, **score_args)
+    self_draft = _observe(target, trunk, anchors, self_paths, unary, candidates, self_paths,
+                          selector_logits=self_logits, **score_args)
     records = []
     for offset, forced_obs, self_obs in zip(offsets, forced, self_draft, strict=True):
         true_suffix = reference[offset + 1:offset + width + 1]
-        forced_rows = list(_rows(forced_obs, width=len(true_suffix), has_selector=has_selector))
+        forced_rows = list(_rows(forced_obs, width=len(true_suffix)))
         for slot, true_id in zip(forced_rows, true_suffix, strict=True):
             slot["reference_token_id"] = true_id
             slot["target_matches_reference"] = slot["target_token_id"] == true_id
@@ -147,7 +173,7 @@ def _oracle_anchors(target, draft, inputs, reference, *, max_new_tokens, max_anc
         still_on_reference = True
         self_rows = []
         self_width = min(width, max_new_tokens - offset - 1)
-        for slot in _rows(self_obs, width=self_width, has_selector=has_selector):
+        for slot in _rows(self_obs, width=self_width):
             index = slot["slot"]
             true_id = true_suffix[index] if index < len(true_suffix) else None
             slot["reference_token_id"] = true_id
@@ -202,6 +228,7 @@ def diagnose_prompt(target, draft, entry, *, max_new_tokens, max_anchors, top_k,
     return {
         "id": entry["id"],
         "prompt_tokens": entry["prompt_len"],
+        "prompt_ids_sha256": sha256_json(ids[0].tolist()),
         "image_tokens": int(ids.eq(target.config.image_token_id).sum()),
         "target_greedy_ids": reference,
         "anchors": anchors,
@@ -218,7 +245,7 @@ def diagnose_prompt(target, draft, entry, *, max_new_tokens, max_anchors, top_k,
     }
 
 
-def _slot_summary(rows, slot):
+def _slot_summary(rows, slot, *, has_selector_probabilities):
     def mean(key, subset=rows):
         values = [row[key] for row in subset if row.get(key) is not None]
         return sum(values) / len(values) if values else None
@@ -233,6 +260,8 @@ def _slot_summary(rows, slot):
         "selector_hit_given_trunk_topK": mean("selector_hit", [row for row in rows if row["trunk_topK_hit"]]),
         "proposal_hit": mean("proposal_hit"),
         "target_matches_reference": mean("target_matches_reference"),
+        **({key: mean(key) for key in ("selector_one_minus_tv", "target_candidate_mass")}
+           if has_selector_probabilities else {}),
     }
 
 
@@ -255,6 +284,7 @@ def summarize_oracle(samples, *, block_size):
     anchors = [anchor for sample in samples for anchor in sample["anchors"]]
     slots = range(block_size - 1)
     histories = {path: [row for anchor in anchors for row in anchor[path]] for path in ("teacher_forced", "self_draft")}
+    has_selector_probabilities = any("selector_one_minus_tv" in row for row in histories["self_draft"])
     histories["self_draft_after_rejection"] = [row for row in histories["self_draft"] if row["after_first_rejection"]]
     oracle = {
         "anchors": len(anchors),
@@ -264,7 +294,8 @@ def summarize_oracle(samples, *, block_size):
                                         for slot in slots],
         "all_offered_accepted": sum(anchor["first_rejection_slot"] is None for anchor in anchors),
         "paired_history_deltas": [_paired_history_deltas(anchors, slot) for slot in slots],
-        **{name: [_slot_summary([row for row in rows if row["slot"] == slot], slot) for slot in slots]
+        **{name: [_slot_summary([row for row in rows if row["slot"] == slot], slot,
+                                has_selector_probabilities=has_selector_probabilities) for slot in slots]
            for name, rows in histories.items()},
     }
     deployments = [sample["deployed_greedy"] for sample in samples]

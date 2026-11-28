@@ -12,12 +12,18 @@ from tests.test_train_opd_gdn import _write_opd_inputs
 
 
 def test_overlap_uses_the_full_vocabulary():
-    from vlm_dflash.eval.slot_oracle import full_vocab_overlap
+    from vlm_dflash.eval.slot_oracle import full_vocab_overlap, selector_overlap
 
     p = torch.tensor([[0.4, 0.35, 0.25], [0.34, 0.33, 0.33]], dtype=torch.float64)
     q = torch.tensor([[0.1, 0.55, 0.35], [0.32, 0.33, 0.35]], dtype=torch.float64)
     torch.testing.assert_close(full_vocab_overlap(q.log(), p.log(), temperature=1.0),
                                1 - 0.5 * (p - q).abs().sum(-1))
+    support = torch.tensor([[2, 0], [1, 2]])
+    scores = torch.tensor([[0.2, 0.8], [0.95, 0.05]], dtype=torch.float64)
+    expected = 1 - 0.5 * (p - torch.zeros_like(p).scatter(-1, support, scores)).abs().sum(-1)
+    overlap, mass = selector_overlap(scores.log(), support, p.log(), temperature=1.0)
+    torch.testing.assert_close(overlap, expected)
+    torch.testing.assert_close(mass, p.gather(-1, support).sum(-1))
 
 
 @torch.inference_mode()
@@ -82,6 +88,10 @@ def test_real_multimodal_oracle_separates_rejection_and_deployment(algorithm):
             assert 0 <= slot["one_minus_tv"] <= 1
             assert slot["trunk_topK_hit"] == (slot["target_token_id"] in slot["trunk_topK_ids"])
             assert (slot["selector_hit"] is None) == (algorithm != "dflash2")
+            if algorithm == "dflash2":
+                assert 0 <= slot["selector_one_minus_tv"] <= slot["target_candidate_mass"] <= 1.000001
+            else:
+                assert "selector_one_minus_tv" not in slot
         first = anchor["first_rejection_slot"]
         if first is not None:
             assert anchor["accepted_prefix"] == first
