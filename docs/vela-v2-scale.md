@@ -80,6 +80,8 @@ Qwen3-VL-8B 用 ChartQA、OCR 和通用图文作为密集目标对照。在 Qwen
 
 Qwen3-VL 投影续训可用 `--teacher-hidden-capture selected` 压低教师预填充显存。4090 上两段 32K 视频的峰值由约 45.1 降至 29.0 GiB，审计输出的哈希逐项一致。单次 64K 容量对照的全层模式 OOM，按需模式完成树式教师打分，预填充峰值为 40.50 GiB。 [按需教师](../research/vela_v2_selected_teacher_4090/REPORT.md)
 
+`train-opd --video-panel` 已用 67,584 视觉 token 的原生视频完成两步真实 AdamW 更新。冻结教师增加 8,192 行 MLP 分块后，第二步从 OOM 变为完成，整步峰值为 45.09 GiB。同一视频的 32K 版本完成两步的时间由缓存串行的 21.83 秒降至树式的 20.21 秒。 [原生视频续训](../research/vela_v2_native_opd_4090/REPORT.md)
+
 ## 路线图验收状态
 
 | 验证组 | 现有证据 | 完整验收所需证据 |

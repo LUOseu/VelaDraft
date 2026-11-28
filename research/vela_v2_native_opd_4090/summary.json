@@ -1,0 +1,160 @@
+{
+  "32k_equal_final_parameter_tensors": 14,
+  "32k_mlp_equal_final_parameter_tensors": 14,
+  "32k_total_final_parameter_tensors": 36,
+  "32k_tree_update_speedup": 1.0804337268063358,
+  "controls": {
+    "config_sha256": "be12fe4aef58da89b321e81cf2a9d576d4f28c01575a94b13314f9d8adb18e0e",
+    "draft_checkpoint_sha256": "86b40b550dae022d8f8669302022c50aaf36441c6f36c1f0adde6628f5c6135c",
+    "target_identity": {
+      "capture_layer_ids": [
+        1,
+        17,
+        33
+      ],
+      "chat_template_kwargs": {
+        "enable_thinking": false
+      },
+      "draft_layer_ids": [
+        1,
+        17,
+        33
+      ],
+      "image_max_pixels": 1048576,
+      "image_min_pixels": 65536,
+      "mask_token_id": 151669,
+      "model_fingerprint": "3925a38557fb5f5f21e0ee2b003a9bafe0ac452d8aac2e6ee702e2288b31a1ac",
+      "processor_fingerprint": "2c7327c5b8f51cf4ea8f5ec5396f9f4885996c32d59fb6cb6661c090a8a7885b",
+      "spatial_rope_sections": [
+        24,
+        20,
+        20
+      ],
+      "target_model_path": "/root/autodl-tmp/veladraft-v2/assets/Qwen3-VL-8B-Instruct"
+    }
+  },
+  "runs": {
+    "32k-chunk": {
+      "changed_weight_elements": 214516872,
+      "grad_norm": [
+        1.6036735773086548,
+        2.135370969772339
+      ],
+      "loss": [
+        0.9078402519226074,
+        0.8595976233482361
+      ],
+      "peak_gib_by_step": [
+        30.145127296447754,
+        34.840837478637695
+      ],
+      "status": "completed",
+      "total_update_s": 20.353502133861184,
+      "updates": 2,
+      "wall_s_by_step": [
+        10.569249466061592,
+        9.784252667799592
+      ]
+    },
+    "32k-serial": {
+      "changed_weight_elements": 215062742,
+      "grad_norm": [
+        1.5630394220352173,
+        1.7946367263793945
+      ],
+      "loss": [
+        0.9097732901573181,
+        0.8620448112487793
+      ],
+      "peak_gib_by_step": [
+        31.35784149169922,
+        36.05355167388916
+      ],
+      "status": "completed",
+      "total_update_s": 21.833660202100873,
+      "updates": 2,
+      "wall_s_by_step": [
+        11.44432264752686,
+        10.389337554574013
+      ]
+    },
+    "32k-tree": {
+      "changed_weight_elements": 214629300,
+      "grad_norm": [
+        1.5630666017532349,
+        2.1267101764678955
+      ],
+      "loss": [
+        0.9098567366600037,
+        0.8586832880973816
+      ],
+      "peak_gib_by_step": [
+        31.35784149169922,
+        36.05355167388916
+      ],
+      "status": "completed",
+      "total_update_s": 20.208236433565617,
+      "updates": 2,
+      "wall_s_by_step": [
+        10.519271632656455,
+        9.688964800909162
+      ]
+    },
+    "64k-chunk": {
+      "changed_weight_elements": 216735023,
+      "grad_norm": [
+        2.3757290840148926,
+        1.4610795974731445
+      ],
+      "loss": [
+        0.8491529822349548,
+        0.8246654272079468
+      ],
+      "peak_gib_by_step": [
+        40.392982482910156,
+        45.08901309967041
+      ],
+      "status": "completed",
+      "total_update_s": 48.07614861242473,
+      "updates": 2,
+      "wall_s_by_step": [
+        24.42440367117524,
+        23.65174494124949
+      ]
+    },
+    "64k-steady": {
+      "grad_norm": [
+        2.275723457336426
+      ],
+      "loss": [
+        0.8533688187599182
+      ],
+      "peak_gib_by_step": [
+        42.843101024627686
+      ],
+      "status": "oom_after_first_update",
+      "updates": 1,
+      "wall_s_by_step": [
+        24.57785051688552
+      ]
+    },
+    "64k-tree": {
+      "changed_weight_elements": 147137816,
+      "grad_norm": [
+        2.275723457336426
+      ],
+      "loss": [
+        0.8533688187599182
+      ],
+      "peak_gib_by_step": [
+        42.843101024627686
+      ],
+      "status": "completed",
+      "total_update_s": 24.596120219677687,
+      "updates": 1,
+      "wall_s_by_step": [
+        24.596120219677687
+      ]
+    }
+  }
+}

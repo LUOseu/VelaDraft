@@ -59,6 +59,14 @@ The Qwen3-VL branch-teacher API also accepts native video processor tensors and 
 
 For Qwen3-VL continuation with projected draft context, use `--teacher-hidden-capture selected` to retain the draft's configured target layers and the normalized final state during each frozen teacher prefill. The teacher keeps the native full-attention KV cache for suffix scoring. The capture setting is part of the exact-resume training plan. [Selected teacher measurements](../research/vela_v2_selected_teacher_4090/REPORT.md)
 
+Use `train-opd --video-panel PANEL.jsonl` for projected Qwen3-VL continuation on native video references. Each row supplies a unique ID and paths to decoded RGB NumPy frames, media metadata and an existing native capture summary. Resolve relative paths from the panel directory.
+
+```json
+{"id":"625-32k","frames":"625-frames.npy","media_metadata":"625-media.json","capture_summary":"capture_summary.json"}
+```
+
+The source validates the captured video, sampled clock, target, prompt and answer before building the training row. The 64K continuation used `--video-rope-chunk-rows 32768` and `--teacher-mlp-chunk-rows 8192` to limit frozen teacher prefill temporaries with AdamW state resident. Keep the panel and both settings for exact resume. [Native video OPD commands and results](../research/vela_v2_native_opd_4090/REPORT.md)
+
 `--objective off_policy_tv` uses the same overlap loss along retained reference histories. `--objective edr` computes occupancies and temporal-difference coefficients on the full recorded answer, then recomputes the fixed-budget sampled anchors for backward. At the final retained token the trajectory terminates. Stored greedy answers support a fixed-trajectory diagnostic. The target-sampling interpretation additionally assumes reference answers drawn from the target distribution. `--edr-visual-priority` optionally multiplies sampling priorities by a positive factor from `capture.visual_probe`; inverse inclusion weights preserve the sampled gradient target. [Expected Decoding Rounds](https://arxiv.org/abs/2610.10411)
 
 Use `--time-budget-seconds` to stop OPD after the complete synchronized update that reaches the requested time. `--time-milestones-seconds 8 16` exports the first checkpoint crossing each target. `--steps` sets the learning-rate schedule horizon. Eval accepts `--record-acceptance-events` to archive the reached slots and the first rejection positions for visual-dependence analysis. `scripts/train_multifidelity_control.py` runs actual three-arm learning, and `scripts/train_mmflash_image.py --charge-preparation` includes its one-time paired teacher scoring in the budget. [Matched-time pilot](../research/vela_v2_time_frontier_4090/REPRODUCE.md)
