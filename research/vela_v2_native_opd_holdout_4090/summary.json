@@ -1,0 +1,225 @@
+{
+  "arms": {
+    "published": {
+      "accepted_draft_tokens_per_round": 1.1333333333333333,
+      "al": 2.1333333333333333,
+      "exact_prompts": 3,
+      "first_rejections_by_slot": [
+        18,
+        11,
+        7,
+        3,
+        3,
+        0,
+        0
+      ],
+      "first_slot_opportunities": 44,
+      "first_slot_rejections": 18,
+      "new_tokens": 96,
+      "opportunities_by_slot": [
+        44,
+        42,
+        41,
+        39,
+        36,
+        36,
+        35
+      ],
+      "per_video": {
+        "163": {
+          "new_tokens": 32,
+          "progress_tokens_per_round": 2.1333333333333333,
+          "token_exact": true,
+          "verify_rounds": 15
+        },
+        "355": {
+          "new_tokens": 32,
+          "progress_tokens_per_round": 2.1333333333333333,
+          "token_exact": true,
+          "verify_rounds": 15
+        },
+        "sav": {
+          "new_tokens": 32,
+          "progress_tokens_per_round": 2.1333333333333333,
+          "token_exact": true,
+          "verify_rounds": 15
+        }
+      },
+      "prompts": 3,
+      "verify_rounds": 45
+    },
+    "serial32": {
+      "accepted_draft_tokens_per_round": 1.1818181818181819,
+      "al": 2.1818181818181817,
+      "exact_prompts": 3,
+      "first_rejections_by_slot": [
+        18,
+        11,
+        6,
+        2,
+        3,
+        0,
+        1
+      ],
+      "first_slot_opportunities": 43,
+      "first_slot_rejections": 18,
+      "new_tokens": 96,
+      "opportunities_by_slot": [
+        43,
+        41,
+        40,
+        38,
+        35,
+        35,
+        34
+      ],
+      "per_video": {
+        "163": {
+          "new_tokens": 32,
+          "progress_tokens_per_round": 2.1333333333333333,
+          "token_exact": true,
+          "verify_rounds": 15
+        },
+        "355": {
+          "new_tokens": 32,
+          "progress_tokens_per_round": 2.1333333333333333,
+          "token_exact": true,
+          "verify_rounds": 15
+        },
+        "sav": {
+          "new_tokens": 32,
+          "progress_tokens_per_round": 2.2857142857142856,
+          "token_exact": true,
+          "verify_rounds": 14
+        }
+      },
+      "prompts": 3,
+      "training": {
+        "budget_overshoot_s": 5.3422672767192125,
+        "peak_allocated_gib": 36.05355167388916,
+        "time_budget_s": 27.0,
+        "training_update_s": 32.34226727671921,
+        "updates": 3,
+        "video_tokens": 33792
+      },
+      "verify_rounds": 44
+    },
+    "tree32": {
+      "accepted_draft_tokens_per_round": 1.1333333333333333,
+      "al": 2.1333333333333333,
+      "exact_prompts": 3,
+      "first_rejections_by_slot": [
+        19,
+        11,
+        6,
+        2,
+        3,
+        1,
+        0
+      ],
+      "first_slot_opportunities": 44,
+      "first_slot_rejections": 19,
+      "new_tokens": 96,
+      "opportunities_by_slot": [
+        44,
+        42,
+        41,
+        39,
+        36,
+        36,
+        35
+      ],
+      "per_video": {
+        "163": {
+          "new_tokens": 32,
+          "progress_tokens_per_round": 2.1333333333333333,
+          "token_exact": true,
+          "verify_rounds": 15
+        },
+        "355": {
+          "new_tokens": 32,
+          "progress_tokens_per_round": 2.1333333333333333,
+          "token_exact": true,
+          "verify_rounds": 15
+        },
+        "sav": {
+          "new_tokens": 32,
+          "progress_tokens_per_round": 2.1333333333333333,
+          "token_exact": true,
+          "verify_rounds": 15
+        }
+      },
+      "prompts": 3,
+      "training": {
+        "budget_overshoot_s": 3.0413811560720205,
+        "peak_allocated_gib": 36.05355167388916,
+        "time_budget_s": 27.0,
+        "training_update_s": 30.04138115607202,
+        "updates": 3,
+        "video_tokens": 33792
+      },
+      "verify_rounds": 45
+    },
+    "tree64": {
+      "accepted_draft_tokens_per_round": 1.0869565217391304,
+      "al": 2.0869565217391304,
+      "exact_prompts": 3,
+      "first_rejections_by_slot": [
+        18,
+        12,
+        8,
+        3,
+        2,
+        0,
+        0
+      ],
+      "first_slot_opportunities": 45,
+      "first_slot_rejections": 18,
+      "new_tokens": 96,
+      "opportunities_by_slot": [
+        45,
+        43,
+        42,
+        40,
+        37,
+        37,
+        36
+      ],
+      "per_video": {
+        "163": {
+          "new_tokens": 32,
+          "progress_tokens_per_round": 2.0,
+          "token_exact": true,
+          "verify_rounds": 16
+        },
+        "355": {
+          "new_tokens": 32,
+          "progress_tokens_per_round": 2.1333333333333333,
+          "token_exact": true,
+          "verify_rounds": 15
+        },
+        "sav": {
+          "new_tokens": 32,
+          "progress_tokens_per_round": 2.1333333333333333,
+          "token_exact": true,
+          "verify_rounds": 15
+        }
+      },
+      "prompts": 3,
+      "training": {
+        "budget_overshoot_s": null,
+        "peak_allocated_gib": 45.08901309967041,
+        "time_budget_s": null,
+        "training_update_s": 48.62290292046964,
+        "updates": 2,
+        "video_tokens": 67584
+      },
+      "verify_rounds": 46
+    }
+  },
+  "heldout_video_sha256": {
+    "163": "993f59b80d530378644a2eb5e4ffd4c3a37429a453baaba2cf8dde453b910f68",
+    "355": "a61c6ac96e521ed71ab3631134a6be2a9d17251b69052f20d890c1b3ccfe6d5c",
+    "sav": "1f2083abd4f7af38e85de2a91b7859f0cf8695e21128a08f9af5abbdf43e5bd0"
+  }
+}
