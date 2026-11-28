@@ -1,0 +1,478 @@
+#!/usr/bin/env python3
+"""Measure one native SGLang 0.5.23 arm under concurrent image workloads."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import hashlib
+import json
+import math
+import os
+import random
+import sys
+import time
+from contextlib import aclosing
+from copy import deepcopy
+from importlib import metadata
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from scripts import benchmark_native_visual_vllm_load as common
+from vlm_dflash.eval.native import digest, load_sessions, save, target_stop_token_ids
+from vlm_dflash.eval.native_runtime import prepare_visual_requests
+
+FORMAT = "veladraft-native-visual-sglang-load-v1"
+SGLANG_VERSION = "0.5.23"
+LAYER_ENV = "VELA_SGLANG_TARGET_LAYERS"
+CAPTURE_ENV = "VELA_SGLANG_CAPTURE_ONLY"
+ARM_NAMES = {"ar": "native_ar", "projected": "vela_native_projected", "borrowed": "vela_native_borrowed"}
+SGLANG_SOURCES = (
+    "srt/entrypoints/engine.py", "srt/managers/tokenizer_manager.py",
+    "srt/managers/scheduler_components/internal_state.py", "srt/managers/scheduler_components/output_streamer.py",
+    "srt/multimodal/processors/qwen_vl.py", "srt/server_args.py", "srt/speculative/dflash_worker_v2.py",
+)
+META_FIELDS = ("prompt_tokens", "cached_tokens", "completion_tokens", "queue_time", "forward_entry_time")
+SPEC_FIELDS = {
+    "rounds": "spec_verify_ct", "proposed": "spec_num_proposed_drafts", "accepted": "spec_num_correct_drafts",
+}
+SERVER_METRICS = (
+    "avg_spec_accept_length", "effective_max_running_requests_per_dp", "last_gen_throughput", "memory_usage", "velaserve",
+)
+workload_cases = common.workload_cases
+
+DEFINITIONS = {
+    **common.DEFINITIONS,
+    "submit_s": "Frontend time immediately before awaiting Engine.async_generate. Native image processing and queueing follow.",
+    "ttft_ms": "Submit to the first SGLang incremental chunk containing at least one native output ID.",
+    "e2e_ms": "Submit to the chunk with a native finish reason, even when that chunk has zero output IDs.",
+    "tpot_ms": "(E2E minus TTFT) divided by emitted output IDs minus one for completed requests with at least two IDs.",
+    "tokens": "Reconciled native output_ids deltas through SGLang's stop boundary. Chunk token counts partition this array. An abort may replay its last ID, which is preserved in replayed_output_ids when the native cumulative count confirms it.",
+    "timeouts": "The request deadline is the benchmark terminal time for timeouts. A chunk received at or after the deadline is retained as post_deadline_chunk.",
+    "frontend_enqueued_s": "Unobserved in case-relative clock. Native dispatch-finish timestamps are retained in native_meta when present.",
+    "engine_admission": "SGLang forward_entry_time is a native realtime first-forward timestamp. Queue duration is in native_meta.",
+    "scheduler": "Native server-info snapshots at case boundaries. Instantaneous snapshots do not describe peak scheduler load.",
+    "worker": "The native server-info internal state includes memory usage and aggregate acceptance when available.",
+    "speculative": "Sum of native terminal metadata counters for completed requests with all three counters available.",
+}
+
+
+def engine_configuration(args):
+    if not args.target.is_dir():
+        raise ValueError("--target must be a local model directory")
+    options = {
+        "model_path": str(args.target.resolve()), "dtype": "bfloat16", "tp_size": 1, "dp_size": 1, "pp_size": 1,
+        "context_length": args.max_model_len, "max_running_requests": args.max_num_seqs,
+        "mem_fraction_static": args.gpu_memory_utilization, "random_seed": args.seed,
+        "disable_radix_cache": True, "disable_overlap_schedule": True,
+        "disable_decode_cuda_graph": not args.target_graph, "disable_prefill_cuda_graph": not args.target_graph,
+        "enable_metrics": True, "log_level": "info", "log_requests": False, "sampling_defaults": "openai",
+        "preferred_sampling_params": None, "incremental_streaming_output": True, "stream_interval": 1,
+        "allow_auto_truncate": False, "enable_mm_global_cache": False, "enable_prefix_mm_cache": False,
+        "mm_preprocess_cache_size_mb": 0, "limit_mm_data_per_request": {"image": 1, "video": 0, "audio": 0},
+        "mm_process_config": {"image": {"min_pixels": args.min_pixels, "max_pixels": args.max_pixels}},
+    }
+    layers = None
+    if args.draft is not None:
+        config = json.loads((args.draft / "config.json").read_text())
+        block = config.get("block_size", config.get("dflash_config", {}).get("block_size"))
+        if args.speculative_tokens is not None:
+            block = args.speculative_tokens + 1
+        if type(block) is not int or block < 2:
+            raise ValueError("DFLASH needs a block size with an anchor and at least one proposal")
+        options.update(speculative_algorithm="DFLASH", speculative_draft_model_path=str(args.draft.resolve()),
+                       speculative_dflash_block_size=block)
+        if args.arm == "borrowed":
+            mapped = config.get("vela_serve", {}).get("visual_target_layer_ids")
+            requested = args.visual_target_layers or os.environ.get(LAYER_ENV)
+            try:
+                selected = [int(value) for value in requested.split(",")] if requested else mapped
+                if not selected or any(type(value) is not int or value < 0 for value in selected):
+                    raise ValueError
+            except ValueError as error:
+                raise ValueError(f"Set {LAYER_ENV} or --visual-target-layers to comma-separated nonnegative IDs") from error
+            if mapped is not None and selected != mapped:
+                raise ValueError("Borrowed target layers differ from the local draft config")
+            layers = ",".join(map(str, selected))
+    if args.engine_options is not None:
+        overrides = json.loads(args.engine_options.read_text())
+        if not isinstance(overrides, dict):
+            raise ValueError("--engine-options must contain a JSON object of SGLang Engine options")
+        fixed = (options.keys() - {"log_level"}) | {
+            "speculative_algorithm", "speculative_draft_model_path", "speculative_num_draft_tokens",
+        }
+        conflicts = sorted(key for key in overrides.keys() & fixed if overrides[key] != options.get(key))
+        if conflicts:
+            raise ValueError(f"Use the benchmark flags for controlled options: {', '.join(conflicts)}")
+        options.update(overrides)
+    capture = os.environ.get(CAPTURE_ENV, "1") if args.arm == "projected" else None
+    return options, {
+        "SGLANG_PLUGINS": "velaserve", LAYER_ENV: layers, CAPTURE_ENV: capture, "SGLANG_SIMULATE_ACC_LEN": "-1",
+    }
+
+
+def record_chunk(row, chunk, received_s):
+    meta = chunk.get("meta_info")
+    if not isinstance(meta, dict) or meta.get("id") != row["id"]:
+        raise RuntimeError("Native stream request identity changed or was absent")
+    row["native_meta"].update(meta)
+    ids = chunk.get("output_ids")
+    reason = meta.get("finish_reason")
+    count = meta.get("completion_tokens")
+    event = {"received_s": received_s, "token_count": 0, "native_completion_tokens": count}
+    row["chunks"].append(event)
+    if reason is not None:
+        event["native_finish_reason"] = reason
+        row["terminal_s"] = received_s
+        if not isinstance(reason, dict) or not isinstance(reason.get("type"), str):
+            event["unreconciled_output_ids"] = ids
+            raise RuntimeError("Native finish_reason must identify a terminal type")
+        row.update(finish_reason=reason["type"], stop_reason=reason.get("matched"))
+    if not isinstance(ids, list) or any(type(token) is not int for token in ids):
+        event["unreconciled_output_ids"] = ids
+        raise RuntimeError("Native stream did not supply output_ids as a list of integers")
+
+    accumulated = len(row["tokens"]) + len(ids)
+    # The tokenizer abort echo can append the latest ID again, including when
+    # it coalesces with still-pending incremental outputs in the same chunk.
+    if reason is not None and reason["type"] == "abort" and type(count) is int and count == accumulated - 1 and ids:
+        previous_id = ids[-2:-1] if len(ids) > 1 else row["tokens"][-1:]
+        if ids[-1:] == previous_id:
+            event["replayed_output_ids"] = ids[-1:]
+            ids = ids[:-1]
+            accumulated -= 1
+    if count is not None and (type(count) is not int or count != accumulated):
+        event["unreconciled_output_ids"] = ids
+        raise RuntimeError("SGLang completion_tokens did not match the incremental output_ids total")
+    event["token_count"] = len(ids)
+    row["tokens"].extend(ids)
+
+
+async def drain_abort(engine, request_id):
+    # The pinned manager sends AbortReq without waiting for its final response.
+    manager = getattr(engine, "tokenizer_manager", None)
+    if manager is None or request_id not in manager.rid_to_state:
+        return
+    manager.abort_request(request_id)
+    deadline = time.perf_counter() + 5
+    while request_id in manager.rid_to_state:
+        if time.perf_counter() >= deadline:
+            raise TimeoutError("Native tokenizer still tracks the request after abort")
+        await asyncio.sleep(0.01)
+
+
+async def measure_request(engine, sampling, session, request_id, offered_s, origin, timeout, clock):
+    session_id, request = session
+    row = {
+        "id": request_id, "session_id": session_id, "offered_s": offered_s,
+        "submit_s": clock() - origin, "terminal_s": None, "status": None,
+        "frontend_enqueued_s": None, "engine": None, "prompt_token_count": None,
+        "num_cached_tokens": None, "tokens": [], "chunks": [], "native_meta": {},
+        "finish_reason": None, "stop_reason": None,
+    }
+    deadline = row["submit_s"] + timeout
+
+    async def consume():
+        stream = await engine.async_generate(
+            prompt=request["prompt"], image_data=request["multi_modal_data"]["image"],
+            sampling_params=sampling, rid=request_id, stream=True,
+        )
+        async with aclosing(stream) as outputs:
+            async for chunk in outputs:
+                received_s = clock() - origin
+                if received_s >= deadline:
+                    row["post_deadline_chunk"] = {"received_s": received_s, "output": chunk}
+                    return
+                record_chunk(row, chunk, received_s)
+        if row["terminal_s"] is None:
+            raise RuntimeError("Native stream ended before a finished output")
+
+    consumer = asyncio.create_task(consume())
+    try:
+        done, _ = await asyncio.wait({consumer}, timeout=timeout)
+        if not done or "post_deadline_chunk" in row:
+            row.update(status="timed_out", terminal_s=deadline)
+            if not done:
+                consumer.cancel()
+            outcome, = await asyncio.gather(consumer, return_exceptions=True)
+            if isinstance(outcome, Exception):
+                row["abort_error"] = common.describe_error(outcome)
+        else:
+            consumer.result()
+            if row["finish_reason"] in common.SUCCESS_REASONS:
+                row["status"] = "completed"
+            else:
+                reason = row["native_meta"]["finish_reason"]
+                code = reason.get("status_code")
+                rejected = reason["type"] == "abort" and isinstance(code, int) and 400 <= code < 500
+                row["status"] = "rejected" if rejected else "failed"
+                row["error"] = {"type": "NativeFinishReason", "message": reason.get("message") or str(reason)}
+    except Exception as error:  # noqa: BLE001 - Keep backend failures in the raw request trace.
+        row["status"] = "rejected" if isinstance(error, ValueError) and not row["chunks"] else "failed"
+        row["error"] = common.describe_error(error)
+    finally:
+        if not consumer.done():
+            consumer.cancel()
+            await asyncio.gather(consumer, return_exceptions=True)
+        if row["terminal_s"] is None:
+            row["terminal_s"] = clock() - origin
+        if row["status"] != "completed":
+            try:
+                await drain_abort(engine, request_id)
+            except Exception as error:  # noqa: BLE001 - Preserve native cancellation diagnostics.
+                row["abort_error"] = common.describe_error(error)
+
+    meta = row["native_meta"]
+    row.update(prompt_token_count=meta.get("prompt_tokens"), num_cached_tokens=meta.get("cached_tokens"),
+               engine={"scheduled_ts": meta.get("forward_entry_time")} if meta.get("forward_entry_time") else None,
+               missing_native_meta=[key for key in META_FIELDS if meta.get(key) is None],
+               duration_s=row["terminal_s"] - row["submit_s"])
+    return row
+
+
+def summarize(rows):
+    result = common.summarize(rows)
+    observed = [row["native_meta"] for row in rows if row["status"] == "completed"
+                and all(type(row["native_meta"].get(field)) is int for field in SPEC_FIELDS.values())]
+    missing = result["completed"] - len(observed)
+    speculative = {"status": "unavailable", "observed_requests": len(observed), "missing_requests": missing}
+    if observed:
+        totals = {name: sum(meta[field] for meta in observed) for name, field in SPEC_FIELDS.items()}
+        speculative.update(totals, status="partial" if missing else "complete")
+        speculative["acceptance_rate"] = totals["accepted"] / totals["proposed"] if totals["proposed"] else None
+    result["speculative"] = speculative
+    return result
+
+
+async def measure_case(engine, sampling, sessions, case_id, timeout, *, concurrency=None, offsets_s=None,
+                       clock=time.perf_counter):
+    if (concurrency is None) == (offsets_s is None) or not sessions:
+        raise ValueError("Supply requests and exactly one closed-loop or open-loop load plan")
+    if offsets_s is not None and len(offsets_s) != len(sessions):
+        raise ValueError("An open-loop load plan needs an offset for every request")
+
+    origin = clock()
+    pending, rows = set(), []
+    try:
+        for index, session in enumerate(sessions):
+            if concurrency is not None and len(pending) == concurrency:
+                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                rows.extend(task.result() for task in done)
+            offered_s = clock() - origin if offsets_s is None else offsets_s[index]
+            if offsets_s is not None and (delay := origin + offered_s - clock()) > 0:
+                await asyncio.sleep(delay)
+            pending.add(asyncio.create_task(measure_request(
+                engine, sampling, session, f"{case_id}-{index:06d}", offered_s, origin, timeout, clock,
+            )))
+        rows.extend(await asyncio.gather(*pending))
+    finally:
+        unfinished = [task for task in pending if not task.done()]
+        for task in unfinished:
+            task.cancel()
+        if unfinished:
+            await asyncio.gather(*unfinished, return_exceptions=True)
+    rows.sort(key=lambda row: row["id"])
+    return {"requests": rows, "summary": summarize(rows)}
+
+
+def server_snapshot(engine):
+    try:
+        info = engine.get_server_info()
+        states = [{key: state[key] for key in SERVER_METRICS if key in state} for state in info["internal_states"]]
+        snapshot = {key: info.get(key) for key in ("max_total_num_tokens", "max_req_input_len", "startup_time")}
+        return {"status": "available", "scheduler_states": states, **snapshot}, info
+    except Exception as error:  # noqa: BLE001 - Native server info is optional telemetry.
+        return {"status": "unavailable", "error": common.describe_error(error)}, {}
+
+
+def run_sweep(args, report, sessions):
+    distribution = metadata.distribution("sglang")
+    if distribution.version.split("+", 1)[0] != SGLANG_VERSION:
+        raise ValueError(f"This native benchmark pins SGLang {SGLANG_VERSION}")
+    plugin_active = args.arm == "borrowed" or report["environment"][CAPTURE_ENV] == "1"
+    if plugin_active and not metadata.entry_points(group="sglang.srt.plugins", name="velaserve"):
+        raise RuntimeError("Install vlm-dflash in the native SGLang environment to register the VelaServe plugin")
+    import sglang
+    import torch
+
+    report["sglang"] = distribution.version
+    report["sglang_source_sha256"] = {
+        name: digest(Path(sglang.__file__).parent / name) for name in SGLANG_SOURCES
+    }
+    inputs = prepare_visual_requests(args.target, sessions)
+    report["session_prompts_sha256"] = {
+        session["id"]: hashlib.sha256(request["prompt"].encode()).hexdigest()
+        for session, request in zip(sessions, inputs, strict=True)
+    }
+    order = list(zip((session["id"] for session in sessions), inputs, strict=True))
+    random.Random(args.seed).shuffle(order)
+    measured_inputs = [order[index % len(order)] for index in range(args.requests)]
+    engine = sglang.Engine(**deepcopy(report["configuration"]))
+    try:
+        device = torch.cuda.get_device_properties(0)
+        report["device"] = {"name": device.name, "uuid": str(device.uuid), "total_memory_bytes": device.total_memory}
+        report["torch"] = torch.__version__
+        report["cuda"] = torch.version.cuda
+        before, info = server_snapshot(engine)
+        effective_keys = report["configuration"].keys() | {
+            "attention_backend", "prefill_attention_backend", "decode_attention_backend", "page_size",
+            "kv_cache_dtype", "chunked_prefill_size", "max_prefill_tokens", "cuda_graph_config",
+            "speculative_num_draft_tokens", "speculative_draft_attention_backend",
+        }
+        report["effective_configuration"] = {key: info[key] for key in sorted(effective_keys) if key in info}
+        report["startup_server_info"] = before
+
+        def measure(requests, case_id, *, concurrency=None, offsets_s=None):
+            return engine.loop.run_until_complete(measure_case(
+                engine, report["sampling"], requests, case_id, args.timeout,
+                concurrency=concurrency, offsets_s=offsets_s,
+            ))
+
+        if args.warmup:
+            warmup_inputs = [order[index % len(order)] for index in range(args.warmup)]
+            warmup = measure(warmup_inputs, "warmup", concurrency=min(args.max_num_seqs, args.warmup))
+            report["warmup"] = warmup
+            save(args.output, report)
+            before, _ = server_snapshot(engine)
+            warmup["server_info_after"] = before
+            if warmup["summary"]["completed"] != args.warmup:
+                raise RuntimeError("Native warmup failed. See the recorded outcomes in the warmup report.")
+
+        for repeat in range(args.repeats):
+            for case in report["workloads"]:
+                result = measure(measured_inputs, f"{case['id']}-r{repeat}",
+                                 concurrency=case.get("concurrency"), offsets_s=case.get("offsets_s"))
+                result.update(workload=case, repeat=repeat, server_info_before=before)
+                report["cases"].append(result)
+                save(args.output, report)
+                before, _ = server_snapshot(engine)
+                result["server_info_after"] = before
+                save(args.output, report)
+                if any("abort_error" in row for row in result["requests"]):
+                    raise RuntimeError("Native abort cleanup failed during the recorded case")
+    finally:
+        engine.shutdown()
+
+
+def run(args):
+    if args.output.exists():
+        raise FileExistsError(args.output)
+    options, environment = engine_configuration(args)
+    sessions = load_sessions(args.source, args.images_dir, args.limit)
+    stop_ids = target_stop_token_ids(args.target)
+    sampling = {"temperature": 0.0, "top_k": 1, "top_p": 1.0, "min_p": 0.0, "max_new_tokens": args.new_tokens,
+                "stop_token_ids": stop_ids, "ignore_eos": False, "sampling_seed": args.seed}
+    draft = args.draft
+    draft_weights = draft / "model.safetensors" if draft is not None else None
+    target_metadata = ("preprocessor_config.json", "processor_config.json", "tokenizer_config.json", "tokenizer.json",
+                       "chat_template.jinja")
+    report = {
+        "format": FORMAT, "status": "running", "definitions": DEFINITIONS, "arm": ARM_NAMES[args.arm],
+        "configuration": options, "environment": environment, "sampling": sampling,
+        "workload_seed": args.seed, "timeout_seconds": args.timeout, "repeats": args.repeats,
+        "requests_per_case": args.requests, "warmup_requests": args.warmup, "workloads": list(workload_cases(args)),
+        "harness_sha256": digest(Path(__file__)), "shared_load_harness_sha256": digest(common.__file__),
+        "source_sha256": digest(args.source), "target_config_sha256": digest(args.target / "config.json"),
+        "target_generation_config_sha256": digest(args.target / "generation_config.json"),
+        "target_processor_files_sha256": {
+            name: digest(args.target / name) for name in target_metadata if (args.target / name).is_file()
+        },
+        "draft_config_sha256": digest(draft / "config.json") if draft is not None else None,
+        "draft_checkpoint_sha256": digest(draft_weights) if draft_weights is not None and draft_weights.is_file() else None,
+        "engine_options_sha256": digest(args.engine_options) if args.engine_options is not None else None,
+        "session_images": {session["id"]: session["image_sha256"] for session in sessions}, "cases": [],
+    }
+    if args.arm == "borrowed" or environment[CAPTURE_ENV] == "1":
+        worker = Path(__file__).resolve().parents[1] / "vlm_dflash/serving/sglang_worker.py"
+        report["plugin_source_sha256"] = digest(worker)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    with args.output.open("x") as output:
+        json.dump(report, output, indent=2, allow_nan=False)
+        output.write("\n")
+
+    saved_environment = {key: os.environ.get(key) for key in environment}
+    try:
+        for key, value in environment.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        run_sweep(args, report, sessions)
+    except (Exception, KeyboardInterrupt) as error:
+        report.update(status="failed", error=common.describe_error(error))
+        save(args.output, report)
+        raise
+    finally:
+        for key, value in saved_environment.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+    report["status"] = "complete"
+    save(args.output, report)
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    for flag in ("target", "source", "images-dir", "output"):
+        parser.add_argument("--" + flag, type=Path, required=True)
+    parser.add_argument("--arm", choices=tuple(ARM_NAMES), help="Inference arm. Omit for AR with no draft.")
+    parser.add_argument("--draft", type=Path, help="Local SGLang DFlash checkpoint directory.")
+    parser.add_argument("--visual-target-layers", help="Borrowed visual target layers in draft-layer order.")
+    parser.add_argument("--engine-options", type=Path, help="Local JSON file with additional SGLang Engine options.")
+    parser.add_argument("--limit", type=int, default=16, help="Number of prepared sessions to cycle through.")
+    parser.add_argument("--requests", type=int, default=128, help="Number of offered requests per workload.")
+    parser.add_argument("--concurrency", type=int, nargs="*", default=[1, 8, 16, 32, 64],
+                        help="Closed-loop client counts. Pass without values to skip closed-loop cases.")
+    parser.add_argument("--poisson-rps", type=float, nargs="*", default=[], help="Open-loop request rates.")
+    parser.add_argument("--burst-size", type=int, default=0, help="Simultaneous arrivals per burst. Zero skips bursts.")
+    parser.add_argument("--burst-interval", type=float, default=1.0, help="Seconds between bursts.")
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--timeout", type=float, default=180.0, help="Per-request timeout from submission in seconds.")
+    parser.add_argument("--repeats", type=int, default=1)
+    parser.add_argument("--warmup", type=int, default=8, help="Number of untimed requests for the whole arm.")
+    parser.add_argument("--new-tokens", type=int, default=32)
+    parser.add_argument("--speculative-tokens", type=int, help="Proposal width excluding the anchor. Defaults to the draft width.")
+    parser.add_argument("--max-model-len", type=int, default=2048)
+    parser.add_argument("--max-num-seqs", type=int, default=64, help="Native scheduler limit held fixed across cases.")
+    parser.add_argument("--min-pixels", type=int, default=3136)
+    parser.add_argument("--max-pixels", type=int, default=501760)
+    parser.add_argument("--gpu-memory-utilization", type=float, default=0.6, help="SGLang static memory fraction.")
+    parser.add_argument("--target-graph", action="store_true", help="Allow native CUDA graphs. Defaults to eager.")
+    args = parser.parse_args(argv)
+    if args.arm is None:
+        args.arm = "ar" if args.draft is None else "projected"
+        if args.draft is not None and (args.visual_target_layers or os.environ.get(LAYER_ENV)):
+            args.arm = "borrowed"
+    if (args.arm == "ar") != (args.draft is None):
+        parser.error("AR uses no draft. Projected and borrowed arms require --draft.")
+    if args.visual_target_layers and args.arm != "borrowed":
+        parser.error("--visual-target-layers requires the borrowed arm")
+    if min(args.limit, args.requests, args.repeats, args.new_tokens, args.max_model_len, args.max_num_seqs,
+           args.min_pixels) < 1 or not 0 < args.gpu_memory_utilization <= 1:
+        parser.error("Request, model, worker and image sizes must be positive, with GPU utilization in (0, 1].")
+    if args.speculative_tokens is not None and args.speculative_tokens < 1:
+        parser.error("--speculative-tokens must be positive")
+    if not 0 <= args.seed < 2**32:
+        parser.error("--seed must fit SGLang's unsigned 32-bit engine seed")
+    if args.warmup < 0 or args.burst_size < 0 or args.max_pixels < args.min_pixels:
+        parser.error("Warmup and burst sizes must be nonnegative and the image pixel range must be ordered.")
+    if args.new_tokens >= args.max_model_len:
+        parser.error("--max-model-len must exceed --new-tokens")
+    if any(value < 1 or value > args.requests for value in args.concurrency):
+        parser.error("Each closed-loop concurrency must fit within --requests.")
+    if not all(math.isfinite(value) and value > 0 for value in (*args.poisson_rps, args.timeout, args.burst_interval)):
+        parser.error("Rates, timeouts and burst intervals must be finite and positive.")
+    if not (args.concurrency or args.poisson_rps or args.burst_size):
+        parser.error("Select at least one workload.")
+    if len(set(args.concurrency)) != len(args.concurrency) or len(set(args.poisson_rps)) != len(args.poisson_rps):
+        parser.error("Workload values must be unique.")
+    return args
+
+
+def main(argv=None):
+    run(parse_args(argv))
+
+
+if __name__ == "__main__":
+    main()

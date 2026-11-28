@@ -1,6 +1,10 @@
-# Serving bridge — first build (vLLM 0.22.1), strict gate not passed
+# Serving bridge
 
-## Status at a glance (2026-10-14, unchanged since)
+## Native Qwen3-VL-8B runs (2026-11-28)
+
+The 4090 runs exercise native AR, projected draft K/V and borrowed visual K/V under concurrency in vLLM 0.22.1 and SGLang 0.5.23. Both reports record actual token differences from the same engine's AR arm, throughput and native cache observations. [vLLM results](../research/vela_v2_runtime_4090/REPORT.md) · [SGLang results](../research/vela_v2_sglang_4090/REPORT.md)
+
+## Original vLLM 0.22.1 bridge status (2026-10-14)
 
 - **What you can export today:** `export` (and `export --format hf`) writes an
   HF-style *weights + metadata bundle* — `config.json`, `draft_config.json`,
@@ -176,7 +180,7 @@ hidden = draft(
 )
 ```
 
-Use a single full-attention target cache group on vLLM and direct, unquantized pools on SGLang. The proposer supplies its local text and noise and aligns its queries with the target cache's positional coordinates. For a padded local batch, bind Boolean `local_visibility` with shape `[batch, query_rows, local_kv_rows]`. Set it for real local context and the permitted positions of each noise block. Keep the scheduler's pages resident through the last read and bind again after the row order or mapping changes. Tests cover ragged DFlash forwards, pointer identity, shared prefixes, and CUDA Graph replay with updated metadata on representative layouts. Stock-engine registration, accepted-prefix handoff, and page lifetime under preemption or concurrent requests still require native-engine validation. [Binding tests](../tests/test_native_visual_kv.py)
+Use a single full-attention target cache group on vLLM and direct, unquantized pools on SGLang. The proposer supplies its local text and noise and aligns its queries with the target cache's positional coordinates. For a padded local batch, bind Boolean `local_visibility` with shape `[batch, query_rows, local_kv_rows]`. Set it for real local context and the permitted positions of each noise block. Keep the scheduler's pages resident through the last read and bind again after the row order or mapping changes. Tests cover ragged DFlash forwards, pointer identity, shared prefixes and CUDA Graph replay with updated metadata on representative layouts. The native reports above cover concurrent requests. Shared-prefix reuse and forced native preemption remain follow-up cases. [Binding tests](../tests/test_native_visual_kv.py)
 
 ### SGLang 0.5.23 VelaServe worker
 
@@ -195,7 +199,9 @@ SGLANG_PLUGINS=velaserve VELA_SGLANG_TARGET_LAYERS="$VISUAL_LAYERS" \
   --disable-radix-cache --disable-overlap-schedule
 ```
 
-Use greedy requests with `temperature=0`. This stage covers one NVIDIA CUDA replica, dense Qwen3-VL and resident unquantized attention pools. It uses eager proposals with request-sized text allocations. Disabling reusable radix prefixes ensures SGLang captures the text needed for each request. The first visual proposal logs the borrowed slot count, live draft text tensor bytes and zero stock draft pool bytes. Engine admission and transient attention memory require separate measurement. The tests cover the worker handoff and page reads on CPU. End-to-end SGLang GPU correctness and throughput remain unmeasured. [Worker tests](../tests/test_sglang_worker.py) · [Conversion tests](../tests/test_export_sglang_bridge.py)
+Use greedy requests with `temperature=0`. This stage covers one NVIDIA CUDA replica, dense Qwen3-VL and resident unquantized attention pools. It uses eager proposals with request-sized text allocations. Disabling reusable radix prefixes ensures SGLang captures the text needed for each request. The worker checks storage identity on the first proposal that resolves visual slots. Scheduler snapshots expose valid visual rows, the native draft-pool status and request-owned text K/V. Freeing a native request row also releases its owned text K/V. For the projected control, set `VELA_SGLANG_CAPTURE_ONLY=1` with the visual layer variable unset. This attaches the capture callback and runs native DFlash proposal and verification.
+
+The paired 4090 runs cover concurrency 1/8/16/32/64, Poisson and burst loads with real images. All arms completed the offers. The 64-concurrency window observed 64 requests in one borrowed proposal and measured lower throughput than AR. The report also records greedy output differences and a separate target-verification CUDA Graph smoke. [GPU results](../research/vela_v2_sglang_4090/REPORT.md) · [Worker tests](../tests/test_sglang_worker.py) · [Conversion tests](../tests/test_export_sglang_bridge.py)
 
 ### vLLM V1 0.22.1 visual DFlash worker
 

@@ -23,6 +23,17 @@ class _Request:
         self.multimodal_inputs = multimodal_inputs
 
 
+class _RequestPool:
+    def __init__(self, table):
+        self.req_to_token = table
+        self.free_slots = []
+
+    def free(self, req):
+        assert req.kv.req_pool_idx is not None
+        self.free_slots.append(req.kv.req_pool_idx)
+        req.kv.req_pool_idx = None
+
+
 def _vision_request(row):
     mrope = torch.tensor([[0, 1, 1, 3, 4, 5], [0, 1, 2, 3, 4, 5], [0, 2, 1, 3, 4, 5]])
     media = NS(is_image=lambda: True, is_video=lambda: False, offsets=[(1, 2)])
@@ -107,7 +118,7 @@ def _target_runner(*, device="cpu", dtype=torch.float64):
     return NS(
         dtype=dtype,
         is_draft_worker=False,
-        req_to_token_pool=NS(req_to_token=table),
+        req_to_token_pool=_RequestPool(table),
         kv_index_translator=NS(req_to_token=table, needs_read_translate=False),
         token_to_kv_pool=NS(
             page_size=4,
@@ -211,7 +222,8 @@ def test_request_reorder_prefix_checks_and_reuse_after_retraction():
     assert cache.usage()["text_tokens"] == 2
 
 
-def test_native_worker_handoff_uses_proposal_and_stock_verify_result(monkeypatch):
+@pytest.fixture
+def native_worker(monkeypatch):
     import vlm_dflash.serving.sglang_worker as bridge
 
     monkeypatch.setattr(
@@ -262,6 +274,13 @@ def test_native_worker_handoff_uses_proposal_and_stock_verify_result(monkeypatch
 
     worker = Worker()
     worker.alloc_memory_pool(req_to_token_pool=worker.model_runner.req_to_token_pool)
+    return worker
+
+
+def test_native_worker_handoff_uses_proposal_and_stock_verify_result(native_worker):
+    import vlm_dflash.serving.sglang_worker as bridge
+
+    worker = native_worker
     assert worker.draft_model_runner.token_to_kv_pool is None
     assert (
         worker.draft_model_runner.kv_index_translator
@@ -283,8 +302,60 @@ def test_native_worker_handoff_uses_proposal_and_stock_verify_result(monkeypatch
     assert worker.vela_cache_usage["text_tokens"] == 5
     assert worker.vela_cache_usage["text_kv_bytes"] == 5 * 2 * 2 * 8
     assert worker.vela_cache_usage["stock_draft_kv_pool_bytes"] == 0
+
+    def internal_state(scheduler, request):
+        return NS(internal_state={"native_value": 42})
+
+    scheduler = NS(model_worker=worker)
+    data = bridge._runtime_state(internal_state, scheduler, None).internal_state
+    assert data["native_value"] == 42
+    stats = data["velaserve"]
+    assert stats["proposal_calls"] == stats["max_proposal_batch"] == 1
+    assert stats["peak_proposal_borrowed_visual_tokens"] == 2
+    assert stats["peak_proposal_text_tokens"] == 4
+    assert stats["borrowed_pages_alias_target_storage"] is True
+    assert stats["stock_draft_kv_pool_allocated"] is False
+    assert stats["live_requests"] == 1
+
     worker.note_request_finished(rid=vision.rid, natural_stop=True)
     assert worker.vela_cache_usage["text_kv_bytes"] == 0
+    released = bridge._runtime_state(internal_state, scheduler, None).internal_state["velaserve"]
+    assert released["live_requests"] == 0 and released["text_kv_bytes"] == 0
+    assert released["peak_proposal_borrowed_visual_tokens"] == 2
+    scheduler.model_worker = object()
+    assert bridge._runtime_state(internal_state, scheduler, None).internal_state == {"native_value": 42}
+
+
+def test_native_request_pool_release_drops_text_before_another_forward(native_worker):
+    worker = native_worker
+    pool = worker.model_runner.req_to_token_pool
+    free = pool.free
+    worker.alloc_memory_pool(req_to_token_pool=pool)
+    finished, live = _vision_request(3), _vision_request(1)
+    for request in (finished, live):
+        worker.forward_batch_generation(_batch([request], [6], prefixes=[0], extends=True))
+    assert worker.vela_runtime_stats["live_requests"] == 2
+
+    # Native SGLang prefill can return this row without a decode finish callback.
+    pool.free(finished)
+    assert finished.kv.req_pool_idx is None and pool.free_slots == [3]
+    stats = worker.vela_runtime_stats
+    assert stats["live_requests"] == 1 and stats["text_tokens"] == 4
+    assert pool.free is free
+
+
+def test_visual_stats_count_resolved_slots_before_reporting_storage_alias(native_worker):
+    worker = native_worker
+    vision = _vision_request(3)
+    worker.forward_batch_generation(_batch([vision], [6], prefixes=[0], extends=True))
+    visual_slots = worker.model_runner.req_to_token_pool.req_to_token[3, 1:3]
+    rounds = [([0, 0], 0, None), ([9, 9], 1, True), ([9, 13], 2, True), ([0, 0], 2, True)]
+    for prefix_len, (slots, peak, alias) in enumerate(rounds, start=6):
+        visual_slots[:] = torch.tensor(slots)
+        worker.forward_batch_generation(_batch([vision], [prefix_len]))
+        stats = worker.vela_runtime_stats
+        assert stats["peak_proposal_borrowed_visual_tokens"] == peak
+        assert stats["borrowed_pages_alias_target_storage"] is alias
 
 
 def test_opt_in_mapping_is_explicit_and_has_one_layer_per_entry():
@@ -323,6 +394,7 @@ def test_registered_factory_delegates_other_algorithms_and_checks_sglang_pin(
     ]
     assert around == "around"
     assert "sglang.srt.managers.scheduler.validate_dflash_request" in hooks
+    assert "sglang.srt.managers.scheduler.Scheduler.get_internal_state" in hooks
 
     dflash = NS(is_dflash=lambda: True)
     other = NS(is_dflash=lambda: False)
@@ -363,3 +435,48 @@ def test_qwen3_vl_capture_uses_native_before_layer_coordinates():
         _wire_qwen3_vl_capture(target, [4, 1])
     with pytest.raises(ValueError, match="capture"):
         _wire_qwen3_vl_capture(target, [4, 5])
+
+
+def test_capture_only_control_keeps_the_native_proposal_worker(monkeypatch):
+    import vlm_dflash.serving.sglang_worker as bridge
+
+    hooks = {}
+    registry = ModuleType("sglang.srt.plugins.hook_registry")
+    registry.HookRegistry = NS(register=lambda target, fn, kind: hooks.update({target: fn}))
+    registry.HookType = NS(AROUND="around")
+    monkeypatch.setitem(sys.modules, registry.__name__, registry)
+    monkeypatch.delenv("VELA_SGLANG_TARGET_LAYERS", raising=False)
+    monkeypatch.setenv("VELA_SGLANG_CAPTURE_ONLY", "1")
+    monkeypatch.setattr(bridge, "version", lambda _: "0.5.23")
+
+    class Target:
+        def __init__(self):
+            self.model = NS(layers=[None] * 6)
+
+    class Stock:
+        def __init__(self, server_args, gpu_id, nccl_port, target_worker):
+            self.model_runner = target_worker.model_runner
+
+        def forward_batch_generation(self, batch):
+            return batch
+
+    native = ModuleType("sglang.srt.speculative.dflash_worker_v2")
+    native.DFlashWorkerV2 = Stock
+    qwen = ModuleType("sglang.srt.models.qwen3_vl")
+    qwen.Qwen3VLForConditionalGeneration = Target
+    monkeypatch.setitem(sys.modules, native.__name__, native)
+    monkeypatch.setitem(sys.modules, qwen.__name__, qwen)
+    bridge.register_sglang_worker()
+    select = hooks["sglang.srt.speculative.spec_info.SpeculativeAlgorithm.create_worker"]
+    assert "sglang.srt.managers.scheduler.validate_dflash_request" not in hooks
+    selected = select(lambda *_: Stock, NS(is_dflash=lambda: True), None)
+    assert issubclass(selected, Stock) and not issubclass(selected, _VelaWorker)
+    target = Target()
+    base = NS(model_runner=NS(model=target, spec_aux_config=NS(dflash_target_layer_ids=[1, 4])))
+    worker = selected(None, 0, 0, base)
+    target.model.set_dflash_layers_to_capture([2, 5])
+    assert target.model.layers_to_capture == [2, 5]
+    assert worker.forward_batch_generation("native proposal") == "native proposal"
+    monkeypatch.setenv("VELA_SGLANG_TARGET_LAYERS", "1")
+    with pytest.raises(ValueError, match="either VELA_SGLANG_TARGET_LAYERS"):
+        bridge.register_sglang_worker()

@@ -1,0 +1,402 @@
+import asyncio
+import json
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from scripts import benchmark_native_visual_sglang as bench
+
+
+def required_args(tmp_path):
+    return [
+        "--target", str(tmp_path / "target"), "--source", str(tmp_path / "rows.jsonl"),
+        "--images-dir", str(tmp_path / "images"), "--output", str(tmp_path / "out.json"),
+    ]
+
+
+def test_parser_builds_matching_load_plans_and_rejects_missing_draft(tmp_path):
+    required = required_args(tmp_path)
+    args = bench.parse_args(required)
+    assert args.arm == "ar"
+    assert [case["concurrency"] for case in bench.workload_cases(args)] == [1, 8, 16, 32, 64]
+    args = bench.parse_args(required + [
+        "--requests", "4", "--concurrency", "1", "4", "--poisson-rps", "9",
+        "--burst-size", "2", "--burst-interval", "0.25",
+    ])
+    cases = list(bench.workload_cases(args))
+    assert [case["mode"] for case in cases] == ["closed", "closed", "poisson", "burst"]
+    assert cases[-1]["offsets_s"] == [0.0, 0.0, 0.25, 0.25]
+    assert sorted(cases[-2]["offsets_s"]) == cases[-2]["offsets_s"]
+    with pytest.raises(SystemExit):
+        bench.parse_args(required + ["--arm", "projected"])
+    with pytest.raises(SystemExit):
+        bench.parse_args(required + ["--seed", "-1"])
+
+
+def test_local_arms_pin_stream_mode_and_use_same_native_draft(tmp_path, monkeypatch):
+    required = required_args(tmp_path)
+    (tmp_path / "target").mkdir()
+    draft = tmp_path / "draft"
+    draft.mkdir()
+    (draft / "config.json").write_text(json.dumps({
+        "block_size": 8, "vela_serve": {"visual_target_layer_ids": [1, 17, 33]},
+    }))
+    options_path = tmp_path / "engine-options.json"
+    options_path.write_text('{"attention_backend": "flashinfer", "page_size": 16}')
+    extra = ["--draft", str(draft), "--engine-options", str(options_path)]
+    monkeypatch.setenv("VELA_SGLANG_TARGET_LAYERS", "1,17,33")
+    monkeypatch.setenv("VELA_SGLANG_CAPTURE_ONLY", "1")
+    ar = bench.parse_args(required)
+    projected = bench.parse_args(required + extra + ["--arm", "projected"])
+    borrowed = bench.parse_args(required + extra + ["--arm", "borrowed"])
+    ar_options, ar_environment = bench.engine_configuration(ar)
+    projected_options, projected_environment = bench.engine_configuration(projected)
+    borrowed_options, borrowed_environment = bench.engine_configuration(borrowed)
+
+    assert "speculative_algorithm" not in ar_options
+    assert ar_environment["VELA_SGLANG_TARGET_LAYERS"] is None
+    assert projected_environment["VELA_SGLANG_TARGET_LAYERS"] is None
+    assert borrowed_environment["VELA_SGLANG_TARGET_LAYERS"] == "1,17,33"
+    assert ar_environment["VELA_SGLANG_CAPTURE_ONLY"] is None
+    assert projected_environment["VELA_SGLANG_CAPTURE_ONLY"] == "1"
+    assert borrowed_environment["VELA_SGLANG_CAPTURE_ONLY"] is None
+    assert projected_options == borrowed_options
+    assert projected_options["incremental_streaming_output"] is True
+    assert projected_options["stream_interval"] == 1
+    assert projected_options["disable_decode_cuda_graph"] is True
+    assert projected_options["disable_prefill_cuda_graph"] is True
+    assert projected_options["speculative_algorithm"] == "DFLASH"
+    assert projected_options["speculative_dflash_block_size"] == 8
+    assert projected_options["speculative_draft_model_path"] == str(draft)
+    assert projected_options["attention_backend"] == "flashinfer"
+    assert projected_options["page_size"] == 16
+
+    monkeypatch.delenv("VELA_SGLANG_CAPTURE_ONLY")
+    assert bench.engine_configuration(projected)[1]["VELA_SGLANG_CAPTURE_ONLY"] == "1"
+    monkeypatch.setenv("VELA_SGLANG_CAPTURE_ONLY", "0")
+    assert bench.engine_configuration(projected)[1]["VELA_SGLANG_CAPTURE_ONLY"] == "0"
+
+    options_path.write_text('{"incremental_streaming_output": false}')
+    with pytest.raises(ValueError, match="incremental_streaming_output"):
+        bench.engine_configuration(projected)
+
+
+class Clock:
+    now = 100.0
+
+    def __call__(self):
+        return self.now
+
+
+def output(rid, ids, completion_tokens, *, finish=None, **meta):
+    return {"output_ids": ids, "meta_info": {
+        "id": rid, "finish_reason": finish, "completion_tokens": completion_tokens, **meta,
+    }}
+
+
+def test_native_incremental_tokens_and_metrics_use_frontend_reception_times():
+    clock = Clock()
+    image = object()
+    sampling = {"temperature": 0.0, "max_new_tokens": 4, "stop_token_ids": [13]}
+
+    class Engine:
+        async def async_generate(self, **kwargs):
+            assert kwargs == {
+                "prompt": "prompt", "image_data": image, "sampling_params": sampling,
+                "rid": "closed-000000", "stream": True,
+            }
+            rid = kwargs["rid"]
+
+            async def stream():
+                clock.now = 100.01
+                yield output(rid, [], 0, prompt_tokens=80, cached_tokens=0)
+                clock.now = 100.04
+                yield output(rid, [9], 1, forward_entry_time=250.0)
+                clock.now = 100.07
+                yield output(rid, [9, 11, 13], 4)
+                clock.now = 100.09
+                yield output(rid, [], 4, finish={"type": "stop", "matched": 13},
+                             spec_verify_ct=1, spec_num_proposed_drafts=3,
+                             spec_num_correct_drafts=2, e2e_latency=0.081)
+
+            return stream()
+
+    session = ("prepared-session", {"prompt": "prompt", "multi_modal_data": {"image": image}})
+    case = asyncio.run(bench.measure_case(
+        Engine(), sampling, [session], "closed", 1.0, concurrency=1, clock=clock,
+    ))
+    row, = case["requests"]
+    assert row["tokens"] == [9, 9, 11, 13]
+    assert [chunk["token_count"] for chunk in row["chunks"]] == [0, 1, 3, 0]
+    assert row["finish_reason"] == "stop" and row["stop_reason"] == 13
+    assert row["prompt_token_count"] == 80 and row["num_cached_tokens"] == 0
+    assert row["native_meta"]["e2e_latency"] == 0.081
+    assert row["status"] == "completed"
+    assert case["summary"]["engine_scheduled_observed"] == 1
+    assert case["summary"]["engine_queued_observed"] == 0
+    assert case["summary"]["ttft_ms"]["p99"] == pytest.approx(40)
+    assert case["summary"]["e2e_ms"]["p99"] == pytest.approx(90)
+    assert case["summary"]["tpot_ms"]["p99"] == pytest.approx((90 - 40) / 3)
+    assert case["summary"]["output_tokens_per_second"] == pytest.approx(4 / 0.09)
+    assert case["summary"]["speculative"]["accepted"] == 2
+
+
+def test_native_failures_keep_partial_tokens_and_flag_counter_mismatch():
+    class Engine:
+        async def async_generate(self, *, rid, prompt, **kwargs):
+            if prompt == "bad-input":
+                raise ValueError("invalid input")
+
+            async def stream():
+                yield output(rid, [2], 1)
+                if prompt == "cumulative":
+                    yield output(rid, [2, 3], 2, finish={"type": "length", "length": 2})
+                elif prompt == "abort":
+                    yield output(rid, [], 1, finish={"type": "abort", "status_code": 500})
+
+            return stream()
+
+    def session(prompt):
+        return prompt, {"prompt": prompt, "multi_modal_data": {"image": None}}
+
+    case = asyncio.run(bench.measure_case(
+        Engine(), {}, [session(value) for value in ("missing", "cumulative", "bad-input", "abort")],
+        "burst", 1, offsets_s=[0] * 4,
+    ))
+    missing, cumulative, rejected, aborted = case["requests"]
+    assert missing["status"] == "failed" and missing["tokens"] == [2]
+    assert "finished" in missing["error"]["message"]
+    assert cumulative["status"] == "failed" and cumulative["tokens"] == [2]
+    assert "completion_tokens" in cumulative["error"]["message"]
+    assert rejected["status"] == "rejected" and "prompt_tokens" in rejected["missing_native_meta"]
+    assert aborted["status"] == "failed" and aborted["finish_reason"] == "abort"
+    assert case["summary"]["completed"] == 0 and case["summary"]["observed_output_tokens"] == 3
+
+
+@pytest.mark.parametrize(("prior", "raw_ids", "completion_tokens", "accepted"), [
+    ([5, 9], [9], 2, [5, 9]),
+    ([5, 9], [9, 11, 11], 4, [5, 9, 9, 11]),
+    ([], [11, 11], 1, [11]),
+])
+def test_native_abort_replay_keeps_only_reconciled_tokens(prior, raw_ids, completion_tokens, accepted):
+    reason = {"type": "abort", "status_code": 503, "message": "native abort"}
+
+    class Engine:
+        async def async_generate(self, *, rid, **kwargs):
+            async def stream():
+                if prior:
+                    yield output(rid, prior, len(prior))
+                yield output(rid, raw_ids, completion_tokens, finish=reason)
+
+            return stream()
+
+    session = ("abort", {"prompt": "prompt", "multi_modal_data": {"image": None}})
+    case = asyncio.run(bench.measure_case(Engine(), {}, [session], "case", 1, concurrency=1))
+    row, = case["requests"]
+    assert row["tokens"] == accepted
+    assert row["status"] == "failed" and row["finish_reason"] == "abort"
+    assert row["error"] == {"type": "NativeFinishReason", "message": "native abort"}
+    assert row["native_meta"]["finish_reason"] == reason
+    assert row["chunks"][-1]["replayed_output_ids"] == [raw_ids[-1]]
+    assert row["chunks"][-1]["token_count"] == len(raw_ids) - 1
+    assert row["terminal_s"] == row["chunks"][-1]["received_s"]
+    assert case["summary"]["observed_output_tokens"] == len(accepted)
+    assert case["summary"]["completed_output_tokens"] == 0
+
+
+@pytest.mark.parametrize(("raw_ids", "completion_tokens", "reason"), [
+    ([9], 1, {"type": "length", "length": 1}),
+    ([10], 1, {"type": "abort"}),
+    ([9, 9], 1, {"type": "abort"}),
+    (None, 1, {"type": "abort"}),
+])
+def test_invalid_native_terminal_retains_raw_reason_and_receipt_time(raw_ids, completion_tokens, reason):
+    clock = Clock()
+
+    class Engine:
+        async def async_generate(self, *, rid, **kwargs):
+            async def stream():
+                clock.now = 100.01
+                yield output(rid, [9], 1)
+                try:
+                    clock.now = 100.04
+                    yield output(rid, raw_ids, completion_tokens, finish=reason)
+                finally:
+                    clock.now = 100.08
+
+            return stream()
+
+    session = ("invalid", {"prompt": "prompt", "multi_modal_data": {"image": None}})
+    case = asyncio.run(bench.measure_case(Engine(), {}, [session], "case", 1, concurrency=1, clock=clock))
+    row, = case["requests"]
+    assert row["tokens"] == [9]
+    assert row["status"] == "failed" and row["finish_reason"] == reason["type"]
+    assert row["error"]["type"] == "RuntimeError"
+    assert row["native_meta"]["finish_reason"] == reason
+    assert row["chunks"][-1]["unreconciled_output_ids"] == raw_ids
+    assert row["chunks"][-1]["token_count"] == 0
+    assert row["terminal_s"] == pytest.approx(0.04)
+    assert case["summary"]["observed_output_tokens"] == 1
+
+
+def test_post_deadline_terminal_is_archived_outside_benchmark_timing():
+    clock = Clock()
+    reason = {"type": "stop", "matched": 13}
+
+    class Engine:
+        async def async_generate(self, *, rid, **kwargs):
+            async def stream():
+                clock.now = 100.04
+                yield output(rid, [5], 1)
+                clock.now = 100.18
+                yield output(rid, [13], 2, finish=reason)
+
+            return stream()
+
+    session = ("late", {"prompt": "prompt", "multi_modal_data": {"image": None}})
+    case = asyncio.run(bench.measure_case(Engine(), {}, [session], "case", 0.1, concurrency=1, clock=clock))
+    row, = case["requests"]
+    assert row["status"] == "timed_out" and row["finish_reason"] is None
+    assert row["tokens"] == [5] and len(row["chunks"]) == 1
+    assert row["post_deadline_chunk"] == {
+        "received_s": pytest.approx(0.18), "output": output(row["id"], [13], 2, finish=reason),
+    }
+    assert row["terminal_s"] == pytest.approx(0.1)
+    assert "abort_error" not in row
+    assert case["summary"]["seconds"] == pytest.approx(0.1)
+    assert case["summary"]["ttft_ms"]["n"] == case["summary"]["e2e_ms"]["n"] == 0
+
+
+def test_exception_drains_tracked_request_before_reusing_client_slot():
+    events = []
+
+    class Engine:
+        def __init__(self):
+            self.tokenizer_manager = SimpleNamespace(rid_to_state={}, abort_request=self.abort)
+
+        def abort(self, rid):
+            events.append("abort")
+
+            def complete_abort():
+                events.append("drained")
+                del self.tokenizer_manager.rid_to_state[rid]
+
+            asyncio.get_running_loop().call_soon(complete_abort)
+
+        async def async_generate(self, *, rid, prompt, **kwargs):
+            async def stream():
+                events.append(prompt)
+                if prompt == "first":
+                    self.tokenizer_manager.rid_to_state[rid] = object()
+                    yield output(rid, [5], 1)
+                    raise RuntimeError("native stream failed")
+                yield output(rid, [7], 1, finish={"type": "length", "length": 1})
+
+            return stream()
+
+    engine = Engine()
+    sessions = [(value, {"prompt": value, "multi_modal_data": {"image": None}}) for value in ("first", "second")]
+    case = asyncio.run(bench.measure_case(engine, {}, sessions, "case", 1, concurrency=1))
+    failed, completed = case["requests"]
+    assert [failed["status"], completed["status"]] == ["failed", "completed"]
+    assert failed["tokens"] == [5] and failed["error"]["message"] == "native stream failed"
+    assert events == ["first", "abort", "drained", "second"]
+    assert not engine.tokenizer_manager.rid_to_state
+
+
+def test_timeout_cancels_stream_and_drains_native_request():
+    closed = []
+
+    class Engine:
+        def __init__(self):
+            self.tokenizer_manager = SimpleNamespace(rid_to_state={}, abort_request=self.abort)
+
+        def abort(self, rid):
+            del self.tokenizer_manager.rid_to_state[rid]
+
+        async def async_generate(self, *, rid, **kwargs):
+            async def stream():
+                self.tokenizer_manager.rid_to_state[rid] = object()
+                try:
+                    yield output(rid, [5], 1)
+                    await asyncio.Event().wait()
+                finally:
+                    closed.append(rid)
+
+            return stream()
+
+    engine = Engine()
+    session = ("timed", {"prompt": "prompt", "multi_modal_data": {"image": None}})
+    case = asyncio.run(bench.measure_case(engine, {}, [session], "case", 0.01, concurrency=1))
+    row, = case["requests"]
+    assert row["status"] == "timed_out" and row["tokens"] == [5]
+    assert row["id"] in closed and not engine.tokenizer_manager.rid_to_state
+    assert "abort_error" not in row
+    assert case["summary"]["timed_out"] == 1 and case["summary"]["completed_output_tokens"] == 0
+
+
+def test_cli_archives_warmup_native_evidence_and_case_boundaries(tmp_path, monkeypatch):
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "config.json").write_text("{}")
+    (target / "generation_config.json").write_text('{"eos_token_id": [13]}')
+    (tmp_path / "rows.jsonl").write_text("{}\n")
+    draft = tmp_path / "draft"
+    draft.mkdir()
+    (draft / "config.json").write_text('{"block_size": 8, "vela_serve": {"visual_target_layer_ids": [5]}}')
+    (draft / "model.safetensors").write_bytes(b"fake draft")
+    sglang_dir = tmp_path / "sglang"
+    for name in bench.SGLANG_SOURCES:
+        file = sglang_dir / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(name)
+    monkeypatch.setattr(bench.metadata, "distribution", lambda _: SimpleNamespace(version="0.5.23"))
+    monkeypatch.setattr(bench.metadata, "entry_points", lambda **kwargs: ["test plugin"])
+    monkeypatch.setattr(bench, "load_sessions", lambda *args: [{"id": "panel-1", "image_sha256": "image-sha"}])
+    monkeypatch.setattr(bench, "prepare_visual_requests", lambda *args: [
+        {"prompt": "ready", "multi_modal_data": {"image": "decoded"}},
+    ])
+    device = SimpleNamespace(name="fake GPU", uuid="GPU-01", total_memory=8_000_000)
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(
+        __version__="test-torch", cuda=SimpleNamespace(get_device_properties=lambda _: device),
+        version=SimpleNamespace(cuda="test-cuda"),
+    ))
+    calls = []
+
+    class Engine:
+        def __init__(self, **options):
+            self.loop = asyncio.new_event_loop()
+            self.options = options
+
+        def get_server_info(self):
+            return {**self.options, "page_size": 16, "max_total_num_tokens": 1024, "internal_states": [
+                {"velaserve": {"proposal_calls": len(calls)}, "effective_max_running_requests_per_dp": 1},
+            ]}
+
+        async def async_generate(self, *, prompt, image_data, sampling_params, rid, stream):
+            calls.append((rid, prompt, image_data, sampling_params["stop_token_ids"], stream))
+
+            async def stream_output():
+                yield output(rid, [13], 1, finish={"type": "stop", "matched": 13})
+
+            return stream_output()
+
+        def shutdown(self):
+            self.loop.close()
+
+    monkeypatch.setitem(sys.modules, "sglang", SimpleNamespace(__file__=str(sglang_dir / "__init__.py"), Engine=Engine))
+    monkeypatch.delenv("VELA_SGLANG_TARGET_LAYERS", raising=False)
+    bench.main(required_args(tmp_path) + [
+        "--arm", "borrowed", "--draft", str(draft), "--limit", "1", "--requests", "1",
+        "--concurrency", "1", "--warmup", "1", "--new-tokens", "2",
+    ])
+    report = json.loads((tmp_path / "out.json").read_text())
+    assert report["status"] == "complete" and report["arm"] == "vela_native_borrowed"
+    assert report["effective_configuration"]["page_size"] == 16
+    assert report["environment"]["VELA_SGLANG_TARGET_LAYERS"] == "5"
+    assert report["warmup"]["requests"][0]["tokens"] == [13]
+    measured, = report["cases"]
+    assert measured["server_info_before"]["scheduler_states"][0]["velaserve"]["proposal_calls"] == 1
+    assert measured["server_info_after"]["scheduler_states"][0]["velaserve"]["proposal_calls"] == 2
+    assert calls == [(rid, "ready", "decoded", [13], True) for rid in ("warmup-000000", "concurrency-1-r0-000000")]

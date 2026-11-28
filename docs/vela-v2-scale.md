@@ -8,7 +8,7 @@ V2 现在可用同一份 DFlash checkpoint 启动整步吞吐对照、EDR 到分
 | M1 | 精确或路由 VelaAttn、GQA 前向打包、连续地址快路径、KV owner 反向、视觉优先级 EDR、Qwen3-VL 树打分、Qwen3.5 dense/MoE 索引回放、DFlare 全词表 EDR/TV、DFlash2 条件 selector、DSpark 全词表 Markov 及置信度蒸馏 | 同目标、相同视觉预算和数据划分，比较全量、均匀和 Top‑K。按实际累计 GPU 时间比较 CE、TV、EDR 与续训，追踪高视觉依赖首拒槽位。 |
 | M2 | HF 多轮借用视觉 KV、接受路径实时路由、树与线性模式选择、vLLM/SGLang opt-in worker、原生布局的 CUDA Graph 重放、torchrun 视觉分片和异步查询交换 | 原生进程的端到端等价、页生命周期、H20/H200 并发和容量，多卡 NCCL 长视频训练。 |
 
-[训练配置和入口](vela-training.md) · [原生 KV 绑定与 worker](serving-bridge.md) · [4090 训练实测](../research/vela_v2_scale_4090/REPORT.md) · [4090 运行时实测](../research/vela_v2_runtime_4090/REPORT.md)
+[训练配置和入口](vela-training.md) · [原生 KV 绑定与 worker](serving-bridge.md) · [4090 训练实测](../research/vela_v2_scale_4090/REPORT.md) · [vLLM 实测](../research/vela_v2_runtime_4090/REPORT.md) · [SGLang 实测](../research/vela_v2_sglang_4090/REPORT.md)
 
 ## 训练资源分配
 

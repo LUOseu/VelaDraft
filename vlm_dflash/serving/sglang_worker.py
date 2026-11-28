@@ -7,7 +7,7 @@ import os
 from dataclasses import dataclass, field
 from functools import partial
 from importlib.metadata import version
-from weakref import WeakKeyDictionary
+from weakref import WeakKeyDictionary, WeakMethod, WeakSet, ref
 
 import torch
 
@@ -15,6 +15,7 @@ from .native_visual_kv import NativeVisualRound, borrow_sglang_visual_round
 
 SGLANG_PIN = "0.5.23"
 _LAYER_ENV = "VELA_SGLANG_TARGET_LAYERS"
+_CAPTURE_ENV = "VELA_SGLANG_CAPTURE_ONLY"
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -129,6 +130,22 @@ class _AcceptedTextKV:
     def __init__(self, draft_model):
         self.draft = draft_model
         self.requests = WeakKeyDictionary()
+        self._request_pools = WeakSet()
+
+    def attach_request_pool(self, pool):
+        if pool in self._request_pools:
+            return
+        native_free = WeakMethod(pool.free)
+        requests = ref(self.requests)
+
+        def free(req):
+            result = native_free()(req)
+            if (entries := requests()) is not None:
+                entries.pop(req, None)
+            return result
+
+        pool.free = free
+        self._request_pools.add(pool)
 
     def release_inactive(self):
         # The same Req can be queued for re-prefill after the scheduler frees
@@ -508,7 +525,11 @@ class _VelaWorker:
         self._vela_text = _AcceptedTextKV(self.draft_model)
         self._vela_batch = None
         self._vela_round = None
-        self._vela_logged_visual = False
+        self._vela_proposals = 0
+        self._vela_max_batch = 0
+        self._vela_peak_visual = None
+        self._vela_peak_text = 0
+        self._vela_target_alias = None
         self.draft_model_runner.forward = self._vela_forward
         for idx, layer in enumerate(self.draft_model.layers):
             layer.self_attn.attn.forward = partial(
@@ -539,6 +560,9 @@ class _VelaWorker:
             )
         self.draft_model_runner.kv_index_translator = translator
         self.draft_model_runner.token_to_kv_pool = None
+        # SGLang also frees request rows for prefill finishes and retractions,
+        # which can bypass the draft worker's decode finish callback.
+        self._vela_text.attach_request_pool(req_to_token_pool)
 
     def _draft_model_runners(self):
         # No stock draft pool to export or finalize during post-graph KV sizing.
@@ -572,6 +596,21 @@ class _VelaWorker:
     @property
     def vela_cache_usage(self):
         return {**self._vela_text.usage(), "stock_draft_kv_pool_bytes": 0}
+
+    @property
+    def vela_runtime_stats(self):
+        # SGLang serves this readback on the same non-overlapping scheduler stream.
+        peak_visual = self._vela_peak_visual
+        return {
+            **self.vela_cache_usage,
+            "live_requests": len(self._vela_text.requests),
+            "proposal_calls": self._vela_proposals,
+            "max_proposal_batch": self._vela_max_batch,
+            "peak_proposal_borrowed_visual_tokens": 0 if peak_visual is None else int(peak_visual),
+            "peak_proposal_text_tokens": self._vela_peak_text,
+            "borrowed_pages_alias_target_storage": self._vela_target_alias,
+            "stock_draft_kv_pool_allocated": self.draft_model_runner.token_to_kv_pool is not None,
+        }
 
     def forward_batch_generation(
         self, batch, on_publish=None, grammar_barrier=None, pp_proxy_tensors=None
@@ -630,19 +669,47 @@ class _VelaWorker:
             forward_batch=forward_batch,
             input_embeds=forward_batch.input_embeds,
         )
-        if not self._vela_logged_visual and any(
-            request.visual_positions for request in round_.requests
-        ):
-            _LOGGER.info(
-                "VelaServe proposed with %d borrowed visual rows, draft allocation %s",
-                int((round_.borrowed.slots >= 0).sum()),
-                self.vela_cache_usage,
-            )
-            self._vela_logged_visual = True
+        text_count = sum(request.text_tokens for request in round_.requests)
+        self._vela_proposals += 1
+        self._vela_max_batch = max(self._vela_max_batch, len(round_.requests))
+        self._vela_peak_text = max(self._vela_peak_text, text_count)
+        if any(request.visual_positions for request in round_.requests):
+            visual_count = (round_.borrowed.slots >= 0).sum()
+            peak_visual = self._vela_peak_visual
+            if peak_visual is None:
+                self._vela_peak_visual = visual_count
+            else:
+                torch.maximum(peak_visual, visual_count, out=peak_visual)
+            # Check storage identity on the first round that uses visual slots.
+            if self._vela_target_alias is None and (observed_visual := int(visual_count)):
+                pool = self.model_runner.token_to_kv_pool
+                self._vela_target_alias = all(
+                    view.untyped_storage().data_ptr() == source.untyped_storage().data_ptr()
+                    for pages, layer in zip(round_.borrowed.pages, self._vela_layers, strict=True)
+                    for view, source in zip(pages, pool.get_kv_buffer(layer), strict=True)
+                )
+                _LOGGER.info(
+                    "VelaServe proposed with %d borrowed visual rows, target storage alias %s, draft allocation %s",
+                    observed_visual,
+                    self._vela_target_alias,
+                    self.vela_cache_usage,
+                )
         return _runner_output(logits_output)
 
     def _vela_attention(self, layer_index, attention, q, k, v, forward_batch):
         return self._vela_round.attend(layer_index, q, k, v, attention)
+
+
+class _Qwen3VLCaptureOnly:
+    """Wire the missing callback while keeping the native draft and verifier."""
+
+    def __init__(self, server_args, gpu_id, nccl_port, target_worker):
+        from sglang.srt.models.qwen3_vl import Qwen3VLForConditionalGeneration
+
+        super().__init__(server_args, gpu_id, nccl_port, target_worker)
+        runner = target_worker.model_runner
+        if type(runner.model) is Qwen3VLForConditionalGeneration:
+            _wire_qwen3_vl_capture(runner.model, runner.spec_aux_config.dflash_target_layer_ids)
 
 
 def _select_worker(original, algorithm, server_args):
@@ -654,6 +721,12 @@ def _select_worker(original, algorithm, server_args):
 
     if original(algorithm, server_args) is not DFlashWorkerV2:
         raise ValueError("VelaServe requires SGLang's native DFlashWorkerV2.")
+
+    if _LAYER_ENV not in os.environ:
+        class Qwen3VLCaptureDFlashWorker(_Qwen3VLCaptureOnly, DFlashWorkerV2):
+            pass
+
+        return Qwen3VLCaptureDFlashWorker
 
     class VelaServeDFlashWorker(_VelaWorker, DFlashWorkerV2):
         pass
@@ -674,10 +747,22 @@ def _validate_request(original, request, enable_overlap):
     return None
 
 
+def _runtime_state(original, scheduler, request):
+    output = original(scheduler, request)
+    worker = scheduler.model_worker
+    if isinstance(worker, _VelaWorker):
+        output.internal_state["velaserve"] = worker.vela_runtime_stats
+    return output
+
+
 def register_sglang_worker():
-    """SGLang entry point. The mapping environment variable opts in per process."""
-    if _LAYER_ENV not in os.environ:
+    """Install borrowed-page execution or the native capture-only control."""
+    borrowed = _LAYER_ENV in os.environ
+    capture_only = os.environ.get(_CAPTURE_ENV) == "1"
+    if not borrowed and not capture_only:
         return
+    if borrowed and capture_only:
+        raise ValueError(f"Set either {_LAYER_ENV} or {_CAPTURE_ENV}=1 for a SGLang process.")
     from sglang.srt.plugins.hook_registry import HookRegistry, HookType
 
     HookRegistry.register(
@@ -685,8 +770,15 @@ def register_sglang_worker():
         _select_worker,
         HookType.AROUND,
     )
+    if not borrowed:
+        return
     HookRegistry.register(
         "sglang.srt.managers.scheduler.validate_dflash_request",
         _validate_request,
+        HookType.AROUND,
+    )
+    HookRegistry.register(
+        "sglang.srt.managers.scheduler.Scheduler.get_internal_state",
+        _runtime_state,
         HookType.AROUND,
     )
