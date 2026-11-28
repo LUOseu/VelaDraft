@@ -36,6 +36,10 @@ bench_update opt_mmap_ce512 --set train.optimizer_fused=true --set drafter.ce_ch
 
 Use fresh processes for independent repeats. The two baseline windows and the two worker windows are pooled by the sum of effective positions divided by the sum of synchronized seconds. CUDA optimizer events start before gradient transfer and end after weight copy.
 
+The subsequent execution review keeps fused AdamW, mmap, compact anchors and in-place CE 512 in every arm. Use the same `bench_update` command with `--updates 12` in place of `--updates 8`. Run the baseline and the two switches in all four combinations with a forward and a reverse pass across configurations. The optional flags are `--set train.offline_anchor_counts=true` and `--set train.check_loss_at_update=true`. The matched I/O group compares mmap alone with `--set train.num_workers=2 --set train.pin_memory=true --set train.non_blocking=true`, twice each. The original run groups carry their own source digest and the summarizer checks matching digests within each group. [Execution review summary](summary.json)
+
+For the per-layer comparison, use the same 12-update command and replace `python scripts/benchmark_v2_training.py` with `TORCH_LOGS=recompiles python research/vela_v2_scale_4090/compiler_probe.py MODE`. Compare `eager`, `compile`, and `compile_stats_eager`, then repeat `compile_stats_eager` and `eager` in reverse order. Use fresh processes, unique output paths and the same default Inductor cache. The last mode places attention statistics outside the compiled graph. To exercise the normal training factory, use the original benchmark command with `--set train.compile_draft_layers=true`.
+
 ## Probe and GQA packing
 
 The long-answer probe panel is the same `probe_regen.jsonl` as in the earlier pilot. Its SHA, sample order, image hashes, timing pairs and per-token results are included in the compressed artifacts. The original arrays of ranked indices and scores have digest entries in this archive.

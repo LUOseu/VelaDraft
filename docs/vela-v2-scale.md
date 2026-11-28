@@ -32,7 +32,7 @@ python scripts/train_vela_v2_stages.py --config "$CONFIG" --dataset-run "$PREPAR
 
 这条命令的层号适用于 Qwen3-VL-8B。Qwen3.5 以目标 `text_config.layer_types` 中的全注意力层号替换，并可显式指定 `--teacher-mode indexed`。原生线性注意力实现名称随运行摘要归档。需要复现参考面的随机采样行为时，同时保存样本顺序、预处理和生成协议。
 
-两阶段入口也接受固定锚点 DFlare，保留 checkpoint 中的层融合布局及目标采集层。DFlare 层融合、全词表配方和视觉稀疏化应分别做消融。借用 KV 的续训和视觉分片 launcher 使用固定锚点 DFlash。SwiGLU 等层编译、连续地址专用核与混合模型的原生回滚还需要对应配置验证。
+两阶段入口也接受固定锚点 DFlare，保留 checkpoint 中的层融合布局及目标采集层。DFlare 层融合、全词表配方和视觉稀疏化应分别做消融。借用 KV 的续训和视觉分片 launcher 使用固定锚点 DFlash。CUDA FlexAttention 的 DFlash 可用 `train.compile_draft_layers=true` 复测动态层编译，编译计时和稳态分开。连续地址专用核与混合模型的原生回滚需要对应配置验证。 [编译对照](../research/vela_v2_scale_4090/REPORT.md#草稿器层编译)
 
 ## 服务资源分配
 
@@ -61,9 +61,13 @@ python scripts/benchmark_proposal_tree.py --config "$CONFIG" --dataset-run "$PRE
 
 长视频先对每 rank 的原始视觉行、文本和整块 anchor 所有权做检查。跑通两 rank 的最小数据回放后，在同节点 NCCL 扫描 32K、64K、128K，记录设备、dtype、互连拓扑、传输计数、峰值与端到端更新时长。参考 launcher 以一个上下文组执行一个样本，设备数由 `torchrun` 设置。本文链接的单卡测试确认真实特征的训练通路，跨卡通信测量由多卡运行提供。 [视觉分片启动方式](vela-training.md#visual-context-parallel-training)
 
+原生 vLLM 负载入口为 `scripts/benchmark_native_visual_vllm_load.py`。用同一组请求与到达种子独立启动 AR、标准投影和借用三个进程。闭环扫 B1/8/16/32/64，开环输入支持泊松流和周期突发，结果包含请求的输出 token 时间戳、首次实际调度、显存页、抢占和完成状态。 [负载入口](../scripts/benchmark_native_visual_vllm_load.py)
+
 ## 论文对照
 
 Qwen3-VL-8B 用 ChartQA、OCR 和通用图文作为密集目标对照。在 Qwen3.5 dense 与 Qwen3.6 MoE 上分别建立同目标的重复评估，再加入 16K–40K 视频。比较 MMFlash 的视觉 KL 加权、Uni-LaSpec 的条件视觉选择、VisHead-Spec 的头路由与 V2 的同图多锚点执行。对服务报告吞吐、TPOT、P99 与最大持续并发。对训练报告实际有效位置、每轮接受 token、首拒槽位和达到同质量所需累计 GPU 时间。 [MMFlash](https://arxiv.org/abs/2611.18482) · [Uni-LaSpec](https://arxiv.org/abs/2611.01617) · [VisHead-Spec](https://arxiv.org/abs/2611.21839)
+
+逐槽入口 `scripts/diagnose_slot_oracle.py` 接受多个 `--checkpoint 阶段=路径`，在同一锚点分别报告教师前缀与草稿前缀的全词表 `1−TV`、trunk Top‑K、selector 命中和严格串行贪婪 MAL。`scripts/benchmark_sampling.py` 按图和种子配对比较 T=0 与 T=1 输出。需要任务得分时传入真实参考答案。 [逐槽与采样复现](../research/vela_v2_validation_4090/REPRODUCE.md)
 
 ## 路线图验收状态
 
@@ -71,8 +75,8 @@ Qwen3-VL-8B 用 ChartQA、OCR 和通用图文作为密集目标对照。在 Qwen
 |---|---|---|
 | Roofline 与训练强基线 | 4090 上有长视觉核逐配置时间、峰值和 Speculators v0.8.1 对照，真实 Qwen3-VL-8B 有等有效批量训练记录 | 取得支持 Nsight Compute 计数器的机器，补 DRAM 字节、有效 Tensor Core 利用率及原路线图要求的逐长度 sweep |
 | Time-to-Quality 与两级控制变量 | 已有固定预算短程对照、视觉 EDR 和共享主干 TV，较小模型已验证 DFlare 两阶段融合更新 | 匹配在线捕获、MMFlash 双遍开销和实际总 GPU 小时，记录达到同 MAL 和高视觉依赖接受率的时间，复测控制变量及梯度裁剪 |
-| 逐槽 Oracle | 有固定预算 Top‑K、分支教师一致性、贪婪接受、打包树离主干成功与失败记录 | 在 ALLaVA 和 OCRBench 收集阶段 1/2 的 1−TV、trunk-top-K 和 selector 命中、首拒槽位及部署 MAL |
-| H20/H200 推理 Pareto | 单卡有 HF 逐 token 对照、原生 worker 接口及测量程序、页表 CUDA 回放 | 两硬件的实际 runtime profile、B1/8/16/32/64 和突发负载的 native 吞吐、TPOT、P99、可接纳请求与页占用 |
-| 精确性和组件消融 | 有明确的 T=0 等价结果，也保留了 BF16 打包验证分歧，单设备 NCCL 和双 CPU rank 已跑分片更新 | 同目标的 Qwen3.5-9B、Qwen3.6-35B-A3B、多种子 T=1、四 drafter 的端到端七模块消融及 8 卡 32K–128K 真视频 |
+| 逐槽 Oracle | 16 张图与 64 个固定锚点已有 off-policy TV → on-policy TV 对照，报告两种历史的 1−TV、trunk Top‑16、首拒槽位和严格贪婪 MAL | 在 ALLaVA 和 OCRBench 跑多种子、DFlash2 selector 和真实部署 MAL |
+| H20/H200 推理 Pareto | 单卡有 HF 逐 token 对照、原生 worker 接口、vLLM 并发与开环测量程序、页表 CUDA 回放 | 两硬件的实际 runtime profile、B1/8/16/32/64 和突发负载的 native 吞吐、TPOT、P99、可接纳请求与页占用 |
+| 精确性和组件消融 | 串行 HF 的 T=0 和 T=1 单卡五种子各 80/80 一致，保留 BF16 打包验证分歧，单设备 NCCL 和双 CPU rank 已跑分片更新 | 同目标的 Qwen3.5-9B、Qwen3.6-35B-A3B、完整任务打分、四 drafter 的端到端七模块消融及 8 卡 32K–128K 真视频 |
 
 开发期以可复算的模块读数推进。路线图中的性能目标随各自对照记录，逐 token、梯度与缓存所有权用各自的正确性检查报告。

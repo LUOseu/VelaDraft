@@ -41,9 +41,7 @@ def _rho(x, y):
 def _train_arm(raw, name):
     result = _read(raw, name)
     window = result["window"]
-    with gzip.open(raw / f"{name}_updates.jsonl.gz", "rt") as inp:
-        updates = [json.loads(line) for line in inp if line.strip()]
-    included = [row for row in updates if window["start_step"] < row["step"] <= window["stop_step"]]
+    included = _window_updates(raw, name, window)
     peak = next(iter(window["peak"].values()))
     out = {
         "samples": window["samples"],
@@ -59,6 +57,95 @@ def _train_arm(raw, name):
     if "optimizer_cuda_ms" in result:
         out["median_optimizer_cuda_ms"] = median(result["optimizer_cuda_ms"])
     return out
+
+
+def _window_updates(raw, name, window):
+    with gzip.open(raw / f"{name}_updates.jsonl.gz", "rt") as inp:
+        updates = [json.loads(line) for line in inp if line.strip()]
+    return [row for row in updates if window["start_step"] < row["step"] <= window["stop_step"]]
+
+
+def _sync_review(raw):
+    series = {
+        "microbatch_reads": {
+            "baseline": ("base", "base_repeat"), "anchor_counts": ("counts", "counts_repeat"),
+            "loss_check_at_update": ("loss", "loss_repeat"), "both": ("both", "both_repeat"),
+        },
+        "mmap_io": {"mmap": ("mmap_base_final", "mmap_base_final_repeat"),
+                    "mmap_workers2_pinned": ("mmap_workers", "mmap_workers_repeat")},
+    }
+    varying_train_keys = {"offline_anchor_counts", "check_loss_at_update", "num_workers", "pin_memory", "non_blocking"}
+    result = {}
+    for experiment, arms in series.items():
+        identity = None
+        results = result[experiment] = {}
+        for arm, names in arms.items():
+            windows, waits, optimizer_times = [], [], []
+            for name in names:
+                name = f"sync_{name}"
+                source = _read(raw, name)
+                window = source["window"]
+                config = dict(source["config"])
+                config["train"] = {k: v for k, v in config["train"].items() if k not in varying_train_keys}
+                observed = tuple(source[k] for k in (
+                    "worktree_source_sha256", "feature_digest", "checkpoint_sha256", "torch", "device_name", "seed"
+                )) + (config, window["samples"], window["workload"])
+                if identity is None:
+                    identity = observed
+                assert observed == identity, f"Configuration or workload mismatch in {name}"
+                updates = _window_updates(raw, name, window)
+                assert len(updates) == window["updates"] == len(source["optimizer_cuda_ms"])
+                waits.extend(row["data_s"] for row in updates)
+                optimizer_times.extend(source["optimizer_cuda_ms"])
+                windows.append(window)
+            positions = sum(window["workload"]["effective_positions"] for window in windows)
+            results[arm] = {
+                "effective_positions": positions,
+                "pooled_positions_per_s": positions / sum(w["wall_s"] for w in windows),
+                "positions_per_s_by_window": [w["effective_positions_per_s"] for w in windows],
+                "median_loader_wait_ms": 1e3 * median(waits),
+                "median_optimizer_cuda_ms": median(optimizer_times),
+                "max_allocated_gib": max(max(v["allocated_gib"] for v in w["peak"].values()) for w in windows),
+            }
+    return result
+
+
+def _layer_compile_review(raw, training):
+    result = {}
+    reference = None
+    eager_updates = None
+    for mode in ("eager", "compile", "compile_stats_eager", "compile_stats_eager_repeat", "eager_repeat"):
+        name = f"layers_{mode}"
+        if name not in training:
+            continue
+        source = _read(raw, name)
+        window = source["window"]
+        identity = tuple(source[key] for key in (
+            "worktree_source_sha256", "feature_digest", "checkpoint_sha256", "torch", "seed", "config"
+        )) + (window["samples"], window["workload"])
+        updates = _window_updates(raw, name, window)
+        if reference is None:
+            reference = identity
+            eager_updates = updates
+        assert identity == reference, f"Configuration or workload mismatch in {name}"
+        with gzip.open(raw / f"{name}.log.gz", "rt") as fh:
+            log = fh.read()
+        compile_info = source["draft_layer_compile"]
+        result[mode] = {
+            **training[name],
+            "benchmark_wall_seconds": compile_info["benchmark_wall_seconds"],
+            "dynamo_unique_graphs": compile_info["counters"]["stats"]["unique_graphs"],
+            "dynamo_hits_recompile_limit": "hit config.recompile_limit" in log,
+            "max_abs_logged_delta_vs_eager": {
+                key: max(abs(a[key] - b[key]) for a, b in zip(updates, eager_updates, strict=True))
+                for key in ("loss", "accuracy", "accept_len", "grad_norm")
+            },
+        }
+    pooled = {}
+    for mode in ("eager", "compile_stats_eager"):
+        windows = [result[name] for name in (mode, f"{mode}_repeat") if name in result]
+        pooled[mode] = sum(window["effective_positions"] for window in windows) / sum(w["seconds"] for w in windows)
+    return {"windows": result, "pooled_positions_per_s": pooled}
 
 
 def _probe(raw, name):
@@ -126,6 +213,12 @@ def summarize(raw):
         out["smoke"][name] = _read(raw, name)
     out["allocator_cpu"] = _read(raw, "allocator_cpu")["runs"]
     out["qa"] = {name: _junit(raw, name) for name in ("final_cuda", "extended_cuda", "extended_cpu", "grouped_cuda")}
+    if "sync_base" in out["training"]:
+        out["execution_sync_review"] = _sync_review(raw)
+    if "layers_eager" in out["training"]:
+        out["draft_layer_compile_review"] = _layer_compile_review(raw, out["training"])
+    if (raw / "sync_final_cuda.xml.gz").is_file():
+        out["qa"]["sync_final_cuda"] = _junit(raw, "sync_final_cuda")
     return out
 
 

@@ -33,6 +33,33 @@ RTX 4090、Qwen3-VL-8B 第 75,000 步发布 DFlash，训练特征来自 64 张�
 
 Fused 模式把该阶段时间缩短约 39.6%，foreach 拷贝相对 fused 单独开启的变化在单窗波动范围内。开启 mmap 后，取数据的主线程中位等待从 167.14 降到 57.72 ms。双 worker 和 pinned H2D 组合将该等待降为 0.49 ms，其两次整步合计吞吐为 11,877。mmap 组合为一个窗口，规模化复测应保留重复。合并了重复的锚点计数读取，动态形状仍有计数同步。层编译和 GQA autotune 没有本轮整步证据。[Fused 窗口](raw/opt_fused.json.gz) · [mmap 逐步日志](raw/opt_mmap_ce512_updates.jsonl.gz) · [双 worker 重复](raw/opt_worker2_ce512_repeat.json.gz)
 
+### 训练循环复测
+
+两组对照都固定微批 8、累积 2、fused AdamW、mmap、原地分块 CE 512 和 4 个 CPU 线程。每臂有两个新的 12 步窗口，每窗 192 个样本、71,726 个有效位置。同步组按正序和反序测试，每个组独立核对权重、特征、代码摘要和监督工作量。 [复算汇总](summary.json)
+
+| 对照组 | 组合 | 合计位置/s | 主线程取数据中位等待 ms |
+|---|---|---:|---:|
+| 微批同步 | 基线 | 13,392 | 58.17 |
+| 微批同步 | CPU 锚点计数 | 13,359 | 57.69 |
+| 微批同步 | 更新前集中检查 loss | 13,382 | 56.85 |
+| 微批同步 | 两项同时开启 | 13,410 | 57.38 |
+| mmap 数据路径 | mmap，零 worker | 13,403 | 57.88 |
+| mmap 数据路径 | mmap，双 worker，pinned H2D | 12,178 | 0.45 |
+
+同步组的吞吐变化都在 0.3% 以内，峰值 allocated 均约 14.67 GiB。收集逐步 loss 和 grad norm 时仍会读取设备，评分区仍有依赖监督 mask 的动态索引。两项同步开关保持按需启用。双 worker 将取数据等待压到 0.45 ms，整步吞吐下降 9.1%。在此特征存储与短图面板上选用 mmap 和零 worker。CPU 和 CUDA 回归覆盖随机序列、尾批、权重、工作量和非有限 loss 拒绝更新。 [同步基线](raw/sync_base.json.gz) · [两项同时开启](raw/sync_both.json.gz) · [配对 I/O 基线](raw/sync_mmap_base_final.json.gz) · [组合复测](raw/sync_mmap_workers_repeat.json.gz) · [CUDA 回归](raw/sync_final_cuda.xml.gz)
+
+### 草稿器层编译
+
+使用相同的微批 8、累积 2 组合，固定 BF16 草稿权重，预热 4 步并计时 12 步。直接按层做 `compile(dynamic=True)` 会对注意力调用计数特化，触发 Dynamo 的 8 次重编译限制。用 `torch.compiler.disable` 让计数在图外执行，两个反序窗口均完成编译和持续更新。 [重编译日志](raw/layers_compile.log.gz) · [复算汇总](summary.json)
+
+| 草稿层执行 | 合计位置/s | 峰值 allocated GiB | 全进程用时 s |
+|---|---:|---:|---:|
+| 基线 | 13,353 | 14.673 | 46.39 / 46.88 |
+| 直接编译 | 13,331 | 14.677 | 98.48 |
+| 编译，计数留在图外 | 14,486 | 13.845 | 60.60 / 52.34 |
+
+计数留在图外的方案将合计整步吞吐提高 8.5%，峰值降低约 0.83 GiB。全进程用时包含模型与 checkpoint 加载、预热、编译、计时与最终状态收集。逐步记录的 loss 相同，最后一个微批的 accuracy 最大差为 0.00221，grad norm 最大差为 0.00273。正式入口 `train.compile_draft_layers=true` 单独完成 14,421 位置/s 的窗口，保留了注意力调用计数。该开关计入精确恢复计划。计时用 `lr=0`，收敛和接受长度由相同预算的训练续跑评价。 [首轮](raw/layers_compile_stats_eager.json.gz) · [重复](raw/layers_compile_stats_eager_repeat.json.gz) · [训练入口](raw/layers_training_flag.json.gz)
+
 ## 单遍视觉探针与 GQA 核
 
 四臂都用同一组 32 张 COCO、ChartQA 长答案图，共 1,825 个监督 token。每图一对预热、三对交替计时，关闭和开启各执行一次图文 target forward。无图 KL 对照在计时外。
@@ -45,6 +72,8 @@ Fused 模式把该阶段时间缩短约 39.6%，foreach 拷贝相对 fused 单�
 | 64 | 256 | 5.66% | 0.5924 |
 
 8/8 到 64/256 的视觉质量最大绝对差为 2.98×10⁻⁸，熵为 2.38×10⁻⁷，1,825 个 Top‑K 索引序列逐一相同。该面板上，仅质量和仅熵的相关性分别为 0.3575 和 0.5637。探针分块改善执行代价，代理排序的统计表现与上一配方一致。归档压缩版保留每个 token 的值和 Top‑K 序列摘要，完整数组仍在运行输出。[逐图配对计时和 token](raw/q64-e256.json.gz)
+
+全层逐头诊断按图像划分校准和留出，各 16 张。校准集选出的第 29 层第 11 个查询头乘熵在留出集的 Spearman 为 0.6685，固定两层乘熵为 0.6500，仅熵为 0.6240。后续训练与路由对照仍以 64/256 的两层配方为起点。 [逐头诊断和图像级区间](../vela_v2_validation_4090/REPORT.md#逐头视觉探针)
 
 同一 Triton tile 配置下，按共享 KV 头打包 Q。合成 16K 视觉位置的 exact 前向从 2.170 到 2.004 ms，固定 Top‑256 的前向从 0.316 到 0.271 ms。原子反向的 16K exact 前反向分别为 18.90 和 18.54 ms，KV owner 反向组合为 5.47 ms。同一短图训练窗口的 KV owner 组合用 scalar/grouped 前向为 13,697/13,669 位置/s。算子窗口记录核时间，未测得物理 DRAM 读字节。[16K exact](raw/grouped_v16384.json.gz) · [16K 路由](raw/grouped_routed_v16384.json.gz) · [训练入口](raw/main-attention-grouped.json.gz)
 
