@@ -102,6 +102,8 @@ torchrun --standalone --nproc-per-node=8 scripts/train_visual_sharded.py --backe
   --anchors 64 --steps 8 --out "$OUTPUT"
 ```
 
+Set `--context-parallel-size 4` in the eight-rank example to run two four-rank context groups. Each group advances a different eligible captured record per update, so the store needs at least two eligible records. The launcher selects records in the store's order and records the mapping when capturing phase timings. `--cpu-threads` controls the PyTorch compute threads per rank in the Gloo launcher. [Training mesh validation](../research/vela_v2_training_mesh_4090/REPORT.md)
+
 For a custom loader, choose one unpadded reference per step and replicate its token IDs, loss mask and text features. Include the `position3` coordinates for spatial RoPE. Assign each visual row and whole anchor block to one rank. Empty visual or anchor assignments are valid. Select and order features by `draft.target_layer_ids` and supply the matching frozen embedding and vocabulary head from `target_head.pt`. [Capture-layer selection](../vlm_dflash/dflash/features.py)
 
 After initializing the default process group, call the step on every rank with its shard. [Rank-local training API](../vlm_dflash/dflash/visual_sharded_training.py)
@@ -118,6 +120,6 @@ batch = VisualShardedBatch(
 step = visual_sharded_train_step(draft, batch, optimizer, embed_tokens=embed_tokens, lm_head=lm_head)
 ```
 
-Each rank projects its visual shard, shared text and private noise through the existing DFlash layers. Attention exchanges draft queries, partial softmax states and their gradients. The loss uses the group's total supervised weight as its denominator. The update sums replicated draft gradients after backward, so ranks must start from identical draft parameters, optimizer states and frozen target weights. The API covers plain bidirectional fixed-anchor DFlash with static RoPE frequencies and one reference in the default process group. Combining context parallelism with DDP or FSDP requires separate process groups and changes to the training loop. [Distributed attention](../vlm_dflash/dflash/visual_sharded_attention.py)
+Each rank projects its visual shard, shared text and private noise through the existing DFlash layers. Attention exchanges queries, partial softmax states and their gradients within the context group. Pass `context_group` to scope these exchanges to a subgroup. Every reference contributes to one supervised-weight denominator and the default group sums the replicated parameter gradients once. Ranks must start from identical draft parameters, optimizer states and frozen target weights. The API covers plain bidirectional fixed-anchor DFlash with static RoPE frequencies. [Distributed attention](../vlm_dflash/dflash/visual_sharded_attention.py)
 
 Two CPU Gloo ranks match the dense trainer's hidden states, owned visual-feature gradients, replicated parameter gradients and AdamW updates. A single NCCL rank ran two updates on captured Qwen3-VL-8B features. Multi-GPU NCCL throughput and captured long-video behavior require device validation. [Model parity test](../tests/test_visual_sharded_training.py)

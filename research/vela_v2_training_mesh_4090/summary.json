@@ -1,0 +1,360 @@
+{
+  "captured_gloo": {
+    "feature_digest": "1fe60e6776907416b67cb23de686b77a9c34cbd328ec255b575a62f93df43927",
+    "loss": 3.25862193107605,
+    "update": {
+      "anchor_blocks": 4,
+      "input_seconds": 0.3563164137303829,
+      "loss_weight": 18.993709564208984,
+      "peak_allocated_bytes_per_rank": [
+        null,
+        null
+      ],
+      "peak_reserved_bytes_per_rank": [
+        null,
+        null
+      ],
+      "samples": [
+        {
+          "sample_id": "Video-MME/625",
+          "sequence_tokens": 35203
+        },
+        {
+          "sample_id": "sa-v/sav_000001",
+          "sequence_tokens": 34952
+        }
+      ],
+      "step": 1,
+      "supervised_slots": 28,
+      "train_step_seconds": 29.5555515922606,
+      "update_seconds": 29.911069402471185,
+      "visual_rows": 67584
+    }
+  },
+  "captured_nccl": {
+    "feature_digest": "07a6843be09450d38a809269f7ff2dc9cfe17b7e7b170d92a9e118bf6469a014",
+    "loss": 5.175690174102783,
+    "update": {
+      "anchor_blocks": 4,
+      "input_seconds": 8.584019210189581,
+      "loss_weight": 18.99370765686035,
+      "peak_allocated_bytes_per_rank": [
+        41259237376
+      ],
+      "peak_reserved_bytes_per_rank": [
+        43723522048
+      ],
+      "sample_id": "Video-MME/625",
+      "sequence_tokens": 140597,
+      "step": 1,
+      "supervised_slots": 28,
+      "train_step_seconds": 2.781909476965666,
+      "update_seconds": 11.365928687155247,
+      "visual_rows": 135168
+    }
+  },
+  "distributed_runtime_tests": 8,
+  "initial_checkpoint_sha256": "86b40b550dae022d8f8669302022c50aaf36441c6f36c1f0adde6628f5c6135c",
+  "synthetic_gloo": {
+    "33792": {
+      "losses": [
+        4.445032119750977,
+        4.442821025848389
+      ],
+      "rank_profiles": [
+        {
+          "anchor_blocks": 16,
+          "input_seconds": 1.0808929800987244e-05,
+          "loss_weight": 41.893680572509766,
+          "peak_allocated_bytes_per_rank": [
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          "peak_reserved_bytes_per_rank": [
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          "samples": [
+            {
+              "sample_id": "synthetic-0",
+              "sequence_tokens": 33824
+            },
+            {
+              "sample_id": "synthetic-1",
+              "sequence_tokens": 33824
+            }
+          ],
+          "step": 1,
+          "supervised_slots": 48,
+          "train_step_seconds": 0.23244448006153107,
+          "update_seconds": 0.23244857601821423,
+          "visual_rows": 67584
+        },
+        {
+          "anchor_blocks": 16,
+          "input_seconds": 5.710870027542114e-06,
+          "loss_weight": 41.893680572509766,
+          "peak_allocated_bytes_per_rank": [
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          "peak_reserved_bytes_per_rank": [
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          "samples": [
+            {
+              "sample_id": "synthetic-0",
+              "sequence_tokens": 33824
+            },
+            {
+              "sample_id": "synthetic-1",
+              "sequence_tokens": 33824
+            }
+          ],
+          "step": 2,
+          "supervised_slots": 48,
+          "train_step_seconds": 0.19366921111941338,
+          "update_seconds": 0.1936707478016615,
+          "visual_rows": 67584
+        }
+      ],
+      "update_seconds_median": 0.21305966190993786,
+      "visual_rows_per_rank": [
+        8448,
+        8448,
+        8448,
+        8448,
+        8448,
+        8448,
+        8448,
+        8448
+      ],
+      "visual_rows_per_update": 67584
+    },
+    "67584": {
+      "losses": [
+        4.4449310302734375,
+        4.442931652069092
+      ],
+      "rank_profiles": [
+        {
+          "anchor_blocks": 16,
+          "input_seconds": 1.0875985026359558e-05,
+          "loss_weight": 41.893680572509766,
+          "peak_allocated_bytes_per_rank": [
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          "peak_reserved_bytes_per_rank": [
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          "samples": [
+            {
+              "sample_id": "synthetic-0",
+              "sequence_tokens": 67616
+            },
+            {
+              "sample_id": "synthetic-1",
+              "sequence_tokens": 67616
+            }
+          ],
+          "step": 1,
+          "supervised_slots": 48,
+          "train_step_seconds": 0.30408171750605106,
+          "update_seconds": 0.3040885664522648,
+          "visual_rows": 135168
+        },
+        {
+          "anchor_blocks": 16,
+          "input_seconds": 3.6098062992095947e-06,
+          "loss_weight": 41.893680572509766,
+          "peak_allocated_bytes_per_rank": [
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          "peak_reserved_bytes_per_rank": [
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          "samples": [
+            {
+              "sample_id": "synthetic-0",
+              "sequence_tokens": 67616
+            },
+            {
+              "sample_id": "synthetic-1",
+              "sequence_tokens": 67616
+            }
+          ],
+          "step": 2,
+          "supervised_slots": 48,
+          "train_step_seconds": 0.2645746674388647,
+          "update_seconds": 0.26457743160426617,
+          "visual_rows": 135168
+        }
+      ],
+      "update_seconds_median": 0.2843329990282655,
+      "visual_rows_per_rank": [
+        16896,
+        16896,
+        16896,
+        16896,
+        16896,
+        16896,
+        16896,
+        16896
+      ],
+      "visual_rows_per_update": 135168
+    },
+    "135168": {
+      "losses": [
+        4.445061206817627,
+        4.443408012390137
+      ],
+      "rank_profiles": [
+        {
+          "anchor_blocks": 16,
+          "input_seconds": 1.0931864380836487e-05,
+          "loss_weight": 41.893680572509766,
+          "peak_allocated_bytes_per_rank": [
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          "peak_reserved_bytes_per_rank": [
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          "samples": [
+            {
+              "sample_id": "synthetic-0",
+              "sequence_tokens": 135200
+            },
+            {
+              "sample_id": "synthetic-1",
+              "sequence_tokens": 135200
+            }
+          ],
+          "step": 1,
+          "supervised_slots": 48,
+          "train_step_seconds": 0.57875812985003,
+          "update_seconds": 0.5787662789225578,
+          "visual_rows": 270336
+        },
+        {
+          "anchor_blocks": 16,
+          "input_seconds": 3.1907111406326294e-06,
+          "loss_weight": 41.893680572509766,
+          "peak_allocated_bytes_per_rank": [
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          "peak_reserved_bytes_per_rank": [
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          "samples": [
+            {
+              "sample_id": "synthetic-0",
+              "sequence_tokens": 135200
+            },
+            {
+              "sample_id": "synthetic-1",
+              "sequence_tokens": 135200
+            }
+          ],
+          "step": 2,
+          "supervised_slots": 48,
+          "train_step_seconds": 0.480941291898489,
+          "update_seconds": 0.48094308748841286,
+          "visual_rows": 270336
+        }
+      ],
+      "update_seconds_median": 0.5298546832054853,
+      "visual_rows_per_rank": [
+        33792,
+        33792,
+        33792,
+        33792,
+        33792,
+        33792,
+        33792,
+        33792
+      ],
+      "visual_rows_per_update": 270336
+    }
+  }
+}

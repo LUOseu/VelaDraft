@@ -63,7 +63,7 @@ python scripts/benchmark_proposal_tree.py --config "$CONFIG" --dataset-run "$PRE
 
 原生 Qwen3-VL 视频先用 `scripts/sample_video_frames.py` 保留实际帧时间戳，再用 `scripts/capture_video_features.py` 写入带视频 token ID 和三轴 MRoPE 的离线 FeatureStore。取特征时默认按需保留目标层，可用 `--hidden-capture all` 跑 HF 全层对照。单卡 NCCL 已用原生视频完成 16,896、33,792、67,584 和 135,168 位置的训练更新。128K 捕获采用视觉 RoPE 行分块与 CUDA expandable segments。HF 服务入口可对照全量投影、固定 stride 和同视觉预算的实时 Top‑K 借用。 [4090 视频实测](../research/vela_v2_video_4090/REPORT.md) · [长视频按需捕获](../research/vela_v2_long_capture_4090/REPORT.md)
 
-多卡试验先检查每 rank 的视觉行、文本和整块 anchor 所有权，再在同节点 NCCL 扫描 32K、64K、128K，记录 dtype、互连拓扑、传输计数、峰值与端到端更新时长。参考 launcher 以一个上下文组执行一个样本，设备数由 `torchrun` 设置。 [视觉分片启动方式](vela-training.md#visual-context-parallel-training)
+多卡试验先检查每 rank 的视觉行、文本和整块 anchor 所有权，再在同节点 NCCL 扫描 32K、64K、128K，记录 dtype、互连拓扑、传输计数、峰值与端到端更新时长。参考 launcher 用 `--context-parallel-size` 调整每条序列的 rank 数，其余 rank 可组成处理不同参考的上下文组。 [视觉分片启动方式](vela-training.md#visual-context-parallel-training)
 
 原生 vLLM 负载入口为 `scripts/benchmark_native_visual_vllm_load.py`。用同一组请求与到达种子独立启动 AR、标准投影和借用三个进程。闭环扫 B1/8/16/32/64，开环输入支持泊松流和周期突发，结果包含请求的输出 token 时间戳、首次实际调度、显存页、抢占和完成状态。 [负载入口](../scripts/benchmark_native_visual_vllm_load.py)
 
@@ -87,7 +87,7 @@ Qwen3-VL-8B 用 ChartQA、OCR 和通用图文作为密集目标对照。在 Qwen
 | 原生长视频视觉路由 | SGLang 4090 用相同 1/32 草稿行预算比较固定 stride 和最后已提交查询选位。实时路由已接通原生目标 CUDA Graph。页上批量打分在 37,632 视频 token 双请求选位快 2.39×，真实图像并发 32 吞吐提高 11.7% | 更多视频和多轮任务，补 H20/H200 路由核与高并发扫描，以及跨引擎验证 |
 | 逐请求原生验证预算 | SGLang 4090 的 eager FlashInfer 已接入实测成本与实时特征。图感知 Triton 分配器在短图并发 4/8 比校准 eager 吞吐高 6.1%/3.8%，完整宽度吞吐最高。18,816 和 37,632 视频 token 上已实测冷图、热图和 eager 成本。留出长视频未触发图捕获，较长桶用紧凑 eager 少验 32 行。18,816 桶的冷缓存快路径跳过 53/53 次预算特征采集，保持逐 token 输出一致。 [图感知预算](../research/vela_v2_sglang_graph_budget_4090/REPORT.md) · [长视频校准与快路径](../research/vela_v2_sglang_video_graph_budget_4090/REPORT.md) | 混合长度、长输出和高并发画像、跨硬件和跨引擎的结果一致性 |
 | 原生视频推理与问答 | SGLang 4090 用原始 MP4 完成 18,816 和 37,632 视频 token 的三臂对照，覆盖并发 1 和 2、12 道官方问答和同提示多轮描述。并发 2 观测到同批借用 75,264 行视觉 KV | 多视频、多帧长度、更高并发与完整 Video-MME，补同目标的长输出接受率和吞吐 |
-| 原生视频视觉分片 | 4090 已实测原生 MRoPE 特征捕获、单卡 NCCL 16,896 到 135,168 行更新，以及同预算的 HF 视频路由对照。32K 按需捕获和 HF 全层捕获的特征与位置逐字节一致 | 真视频 8 卡 32K–128K 的通信、显存和规模化端到端结果 |
+| 原生视频视觉分片 | 已实测原生 MRoPE、单卡 NCCL 135,168 行更新、双 Gloo 数据组各读取一段真实 33,792 行视频，以及 8 rank Gloo 的两个上下文组合成 32K–128K 更新。四 rank 已对照稠密 loss、梯度与 AdamW。 [训练分组与实测](../research/vela_v2_training_mesh_4090/REPORT.md) | 真视频 8 卡 32K–128K 的 NCCL 组、链路字节、显存和端到端结果 |
 | 精确性和组件消融 | HF 严格串行五种子在原面板各 80/80 一致，OCRBench 子集三种子各 48/48 一致并有作者评分。原生大并发保存了实际分歧 | 同目标的 Qwen3.5-9B、Qwen3.6-35B-A3B、完整任务打分及四 drafter 的端到端七模块消融 |
 
 开发期以可复算的模块读数推进。路线图中的性能目标随各自对照记录，逐 token、梯度与缓存所有权用各自的正确性检查报告。
