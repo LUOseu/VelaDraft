@@ -74,9 +74,11 @@ Qwen3-VL-8B 用 ChartQA、OCR 和通用图文作为密集目标对照。在 Qwen
 | 验证组 | 现有证据 | 完整验收所需证据 |
 |---|---|---|
 | Roofline 与训练强基线 | 4090 已覆盖 512、1K、4K、8K、16K 视觉长度的 exact 和 Top‑256 延迟、显存及 Speculators v0.8.1 对照，真实 Qwen3-VL-8B 有等有效批量训练记录 | 取得带 Nsight Compute 计数器权限的机器，补同五个长度的实际 DRAM 字节与有效 Tensor Core 利用率 |
-| Time-to-Quality 与两级控制变量 | 已有固定预算短程对照、视觉 EDR 和共享主干 TV，较小模型已验证 DFlare 两阶段融合更新 | 匹配在线捕获、MMFlash 双遍开销和实际总 GPU 小时，记录达到同 MAL 和高视觉依赖接受率的时间，复测控制变量及梯度裁剪 |
+| Time-to-Quality 与两级控制变量 | 4090 已有 8/16 s 的 TV、EDR 和两阶段权重曲线、Q4 已抵达槽位验收、带图/去图一次性准备计费的 MMFlash 图像损失以及三臂多保真真实学习 | 扩到多种子和更大数据，计量共同再生及完整训练流水线，复测 Qwen3.5-9B 官方和长视频配方 |
 | 逐槽 Oracle | ALLaVA 和 OCRBench 各 16 图已有 DFlash Stage 1/2 的 1−TV、Top‑16 和 MAL，对照了发布版 DFlash2 的实际 selector | 扩大面板和种子，补同源 DFlash2 两阶段权重、各 drafter 与真实部署 MAL |
-| H20/H200 推理 Pareto | 4090 已有 vLLM 三臂、并发 1/8/16/32/64、泊松和突发到达，以及逐 token 分歧和 logprob 回放 | 两硬件的实际 runtime profile、可持续接纳容量、CUDA Graph 生产模式及 SGLang 原生进程 |
+| H20/H200 推理 Pareto | 4090 已有 vLLM 三臂、并发 1/8/16/32/64、泊松和突发到达、head 与 ragged 主干批处理、目标 KV 块及并发 64 逐 token 分歧回放 | 两硬件的实际 runtime profile、可持续接纳容量、CUDA Graph 生产模式及 SGLang 原生进程 |
 | 精确性和组件消融 | HF 严格串行五种子在原面板各 80/80 一致，OCRBench 子集三种子各 48/48 一致并有作者评分。原生大并发保存了实际分歧 | 同目标的 Qwen3.5-9B、Qwen3.6-35B-A3B、完整任务打分、四 drafter 的端到端七模块消融及 8 卡 32K–128K 真视频 |
 
 开发期以可复算的模块读数推进。路线图中的性能目标随各自对照记录，逐 token、梯度与缓存所有权用各自的正确性检查报告。
+
+[等时续训及控制实测](../research/vela_v2_time_frontier_4090/REPORT.md) · [原生并发和主干批处理](../research/vela_v2_runtime_4090/REPORT.md)
