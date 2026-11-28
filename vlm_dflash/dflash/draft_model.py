@@ -55,6 +55,7 @@ from ..rope_layout import mrope_section_error, partial_rotary_dim
 from .. import runtime
 from .chunked_attention import AttentionRuntimeStats, npu_fusion_chunked_attention, sdpa_chunked_attention
 from .mask import DFlashMaskSpec
+from .tri_attention import TriAttentionSpec, tri_attention, tri_attention_backend
 
 
 # --- vlm-dflash local modification -------------------------------------
@@ -311,6 +312,17 @@ def _merge_multiaxis_rotary_embeddings(
     return cos, sin
 
 
+def training_flex_kernel_options(device: torch.device, head_dim: int) -> dict:
+    """Select a buildable block kernel for large-head Ada training workloads."""
+    options = {"FORCE_USE_FLEX_ATTENTION": True}
+    if device.type == "cuda" and head_dim >= 128 and torch.cuda.get_device_capability(device) == (8, 9):
+        # The 128x64 default exceeds Ada's per-block shared memory on ragged
+        # 8B geometries under PyTorch 2.8. Forward and backward tile independently.
+        options.update(fwd_BLOCK_M=64, fwd_BLOCK_N=32, bwd_BLOCK_M1=32, bwd_BLOCK_N1=32,
+                       bwd_BLOCK_M2=32, bwd_BLOCK_N2=32, num_stages=1)
+    return options
+
+
 class Qwen3DFlashAttention(nn.Module):
     """Non-causal attention whose keys/values are ``[context | noise-block]``.
 
@@ -409,7 +421,20 @@ class Qwen3DFlashAttention(nn.Module):
             cache_kwargs = {"sin": sin, "cos": cos, "cache_position": cache_position}
             k, v = past_key_values.update(k, v, self.layer_idx, cache_kwargs)
         dropout = 0.0 if not self.training else self.attention_dropout
-        if isinstance(attention_mask, DFlashMaskSpec):
+        if isinstance(attention_mask, TriAttentionSpec):
+            if past_key_values is not None or dropout:
+                raise ValueError("vela_attn training requires zero attention dropout and no KV cache")
+            attn_output = tri_attention(q, k, v, attention_mask, scale=self.scaling)
+            attn_output = attn_output.transpose(1, 2).contiguous()
+            attn_weights = None
+            backend_info = {
+                "requested_backend": "vela_attn",
+                "effective_backend": f"vela_attn_{tri_attention_backend(q)}",
+                "chunks": 0,
+                "activation_checkpointing": False,
+                "fallback_reason": None,
+            }
+        elif isinstance(attention_mask, DFlashMaskSpec):
             if past_key_values is not None:
                 raise RuntimeError(
                     "Query-chunked DFlash attention is a training path and does not accept a KV cache."
@@ -442,7 +467,7 @@ class Qwen3DFlashAttention(nn.Module):
                 # candidate is filtered out (NoValidChoicesError). The main flex
                 # kernel handles the same block-sparse mask, so pin it here;
                 # explicit caller-provided kernel options still win.
-                attn_kwargs.setdefault("kernel_options", {"FORCE_USE_FLEX_ATTENTION": True})
+                attn_kwargs.setdefault("kernel_options", training_flex_kernel_options(q.device, self.head_dim))
             backend_context = nullcontext()
             if not self.training and q.device.type == "cuda" and self.config._attn_implementation == "sdpa":
                 # DFlash changes the cached context length after nearly every block.

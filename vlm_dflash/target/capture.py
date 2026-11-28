@@ -19,6 +19,7 @@ from ..data.sharegpt import load_sharegpt
 from ..provenance import identity_from_contract, record_stage
 from ..utils import ensure_dir, log, write_json, write_jsonl
 from .load import load_target
+from .visual_probe import visual_probe_from_config
 from .sample_capture import (
     build_sample_record,
     compute_multimodal_positions,
@@ -88,6 +89,7 @@ def run_capture(cfg: dict, run_dir: str | Path, contract: dict, limit: int | Non
     image_token_id = int(contract["tokens"]["image_token_id"])
     merge_size = contract["image"].get("merge_size")
     store_final_hidden = bool(cap_cfg.get("store_final_hidden", False))
+    visual_probe = visual_probe_from_config(cfg, contract)
 
     model, processor = load_target(cfg, contract)
     features_dir = ensure_dir(run_dir / "features")
@@ -134,6 +136,7 @@ def run_capture(cfg: dict, run_dir: str | Path, contract: dict, limit: int | Non
             dtype=dtype,
             seq_length=seq_length,
             store_final_hidden=store_final_hidden,
+            **({"visual_probe": visual_probe} if visual_probe is not None else {}),
         )
         if record["truncated"]:
             truncated += 1
@@ -173,6 +176,7 @@ def run_capture(cfg: dict, run_dir: str | Path, contract: dict, limit: int | Non
         "hidden_size": hidden_size,
         "hidden_layout": "concat_capture_layers",
         "stores_final_hidden": store_final_hidden,
+        **({"visual_probe": visual_probe.manifest()} if visual_probe is not None else {}),
         "tie_word_embeddings": not lm_head_saved,
         "lm_head_saved": lm_head_saved,
         "seq_len_stats": {

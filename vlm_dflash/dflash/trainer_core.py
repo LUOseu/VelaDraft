@@ -65,7 +65,10 @@ from .mask import (
     estimate_dflash_attention_memory,
 )
 from .chunked_attention import AttentionRuntimeStats
+from .anchor_execution import run_anchor_backbone
+from .tri_attention import build_tri_attention_spec
 from .decay_loss import DFlashDecayLoss
+from .visual_objective import slot_visual_quantiles, validate_visual_objective, visual_block_ce
 from .draft_model import Qwen3DFlashDraftModel
 from ..objectives import CONFIDENCE_LOGITS_AUX_KEY, TeacherLogitsStream, recipe_loss
 from .. import runtime
@@ -183,7 +186,7 @@ def compute_acceptance_stats(
 
 
 _DFLASH_LOSS_TYPES = ("dflash", "variable_prefix")
-SUPPORTED_ATTENTION_BACKENDS = ("flex_attention", "sdpa", "sdpa_chunked", "npu_fusion")
+SUPPORTED_ATTENTION_BACKENDS = ("flex_attention", "sdpa", "sdpa_chunked", "npu_fusion", "vela_attn")
 
 
 class DFlashTrainerModule(nn.Module):
@@ -228,6 +231,12 @@ class DFlashTrainerModule(nn.Module):
         attention_chunk_size: int = 128,
         attention_memory_budget_gb: float | None = None,
         npu_fusion_fallback: bool = False,
+        anchor_layout: str = "padded",
+        vela_backward: str = "atomic",
+        visual_top_k: int = 0,
+        visual_sink_tokens: int | None = None,
+        visual_loss_lambda: float = 0.0,
+        visual_proxy_quantiles=None,
     ):
         super().__init__()
         if loss_type not in _DFLASH_LOSS_TYPES:
@@ -259,6 +268,25 @@ class DFlashTrainerModule(nn.Module):
         )
         if self.attention_memory_budget_gb is not None and self.attention_memory_budget_gb <= 0:
             raise ValueError("attention_memory_budget_gb must be positive when set.")
+        self.vela_backward = vela_backward
+        if vela_backward not in ("atomic", "kv_owner") or (
+            vela_backward == "kv_owner" and (self.attention_backend != "vela_attn" or visual_top_k)
+        ):
+            raise ValueError("vela_backward=kv_owner requires exact vela_attn")
+        self.anchor_layout = anchor_layout
+        self.visual_top_k = int(visual_top_k)
+        self.visual_sink_tokens = min(4, self.visual_top_k) if visual_sink_tokens is None else int(visual_sink_tokens)
+        if anchor_layout not in ("padded", "compact"):
+            raise ValueError("anchor_layout must be padded or compact")
+        if not 0 <= self.visual_sink_tokens <= self.visual_top_k:
+            raise ValueError("invalid visual_sink_tokens or visual_top_k")
+        if self.visual_top_k and self.attention_backend != "vela_attn":
+            raise ValueError("visual_top_k requires vela_attn")
+        if anchor_layout == "compact" and (
+            loss_type != "dflash" or sample_from_anchor or draft_model.visual_conditioning_enabled
+            or float(getattr(draft_model.config, "attention_dropout", 0.0))
+        ):
+            raise ValueError("compact anchors support deterministic fixed-anchor training without visual pooling")
         self.npu_fusion_fallback = bool(npu_fusion_fallback)
         self.last_attention_memory_plan: dict | None = None
         self.num_anchors = num_anchors
@@ -280,12 +308,18 @@ class DFlashTrainerModule(nn.Module):
         # ``None`` keeps the historical decayed block-CE path byte-identical;
         # a recipe swaps the objective (and its position weighting) per stage.
         self.train_recipe = train_recipe
+        self.visual_proxy_quantiles = validate_visual_objective(visual_loss_lambda, visual_proxy_quantiles)
+        self.visual_loss_lambda = float(visual_loss_lambda)
+        if (self.visual_loss_lambda or self.visual_top_k or self.anchor_layout == "compact") and (
+            type(self) is not DFlashTrainerModule or self._recipe_active() or loss_type != "dflash" or sample_from_anchor
+        ):
+            raise ValueError("compact layout, visual_top_k and visual_loss_lambda require fixed-anchor DFlash controlled CE.")
         self.ce_chunk_size = int(ce_chunk_size)
         self.ce_backward = str(ce_backward)
-        if self.ce_backward not in {"checkpoint", "precompute"}:
-            raise ValueError("ce_backward must be 'checkpoint' or 'precompute'.")
-        if self.ce_backward == "precompute" and not self.ce_chunk_size:
-            raise ValueError("ce_backward='precompute' requires ce_chunk_size > 0.")
+        if self.ce_backward not in {"checkpoint", "precompute", "inplace"}:
+            raise ValueError("ce_backward must be 'checkpoint', 'precompute' or 'inplace'.")
+        if self.ce_backward in {"precompute", "inplace"} and not self.ce_chunk_size:
+            raise ValueError(f"ce_backward={self.ce_backward!r} requires ce_chunk_size > 0.")
         if self.ce_chunk_size < 0:
             raise ValueError("ce_chunk_size must be nonnegative (0 keeps dense scoring).")
         if self.ce_chunk_size and (
@@ -359,11 +393,16 @@ class DFlashTrainerModule(nn.Module):
         return False
 
     def execution_switches(self) -> dict:
-        """Execution-only switches in effect (they never change the objective)."""
+        """Resolved execution switches and opt-in visual objective settings."""
         return {
             "recipe_row_compaction": bool(self.recipe_row_compaction),
             "recipe_compile_tv_kl": bool(self.recipe_compile_tv_kl),
             "teacher_projection_dedup": bool(self.teacher_projection_dedup),
+            "anchor_layout": self.anchor_layout,
+            "vela_backward": self.vela_backward,
+            "visual_loss_lambda": self.visual_loss_lambda,
+            "visual_top_k": self.visual_top_k,
+            "visual_sink_tokens": self.visual_sink_tokens,
             "ce_chunk_size": self.ce_chunk_size,
             "ce_backward": self.ce_backward,
         }
@@ -529,28 +568,19 @@ class DFlashTrainerModule(nn.Module):
         pos_ids = base + offsets
         return pos_ids.view(bsz, -1)
 
+    def _create_noise_ids(self, input_ids, anchor_positions, block_keep_mask):
+        tokens = input_ids.gather(1, anchor_positions.clamp(0, input_ids.size(1) - 1))
+        ids = anchor_positions.new_full((*anchor_positions.shape, self.block_size), self.mask_token_id)
+        ids[..., 0] = tokens.masked_fill(~block_keep_mask, self.mask_token_id)
+        return ids.flatten(1)
+
+    def _embed_noise(self, ids):
+        # A vocabulary-sharded frozen target may return a DTensor.
+        return _to_full_tensor(self.embed_tokens(ids))
+
     def _create_noise_embed(self, input_ids, anchor_positions, block_keep_mask):
-        """Embed each block as ``[anchor_token, MASK, MASK, ...]`` (invalid blocks all MASK)."""
-        bsz, seq_len = input_ids.shape
-        n = anchor_positions.shape[1]
-        bs = self.block_size
-        device = input_ids.device
-
-        noise_ids = torch.full((bsz, n * bs), self.mask_token_id, dtype=torch.long, device=device)
-        block_starts = (torch.arange(n, device=device) * bs).unsqueeze(0).expand(bsz, -1)
-
-        valid_anchor_positions = anchor_positions.clamp(0, seq_len - 1)
-        anchor_tokens = torch.gather(input_ids, 1, valid_anchor_positions)
-
-        flat_batch_idx = torch.arange(bsz, device=device).unsqueeze(1).expand(bsz, n)
-        noise_ids[flat_batch_idx, block_starts] = torch.where(
-            block_keep_mask,
-            anchor_tokens,
-            torch.tensor(self.mask_token_id, dtype=torch.long, device=device),
-        )
-        # A tensor-parallel target's embed_tokens is vocab-parallel and returns a
-        # DTensor; gather it so the (plain) draft can consume the noise embedding.
-        return _to_full_tensor(self.embed_tokens(noise_ids))
+        """Embed each clean anchor followed by its mask tokens."""
+        return self._embed_noise(self._create_noise_ids(input_ids, anchor_positions, block_keep_mask))
 
     def _create_vp_noise_embed(self, input_ids, anchor_positions, block_keep_mask, prefix_lengths):
         """Embed the draft blocks with a visible prefix of real tokens, then ``MASK``.
@@ -630,6 +660,7 @@ class DFlashTrainerModule(nn.Module):
         doc_remaining: torch.Tensor | None = None,
         causal: bool = False,
         anchor_table: Optional[tuple[torch.Tensor, torch.Tensor]] = None,
+        defer_mask: bool = False,
     ) -> Tuple[
         torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, "torch.Tensor | BlockMask", Optional[torch.Tensor]
     ]:
@@ -706,7 +737,10 @@ class DFlashTrainerModule(nn.Module):
             noise_embedding = self._create_vp_noise_embed(input_ids, anchor_positions, block_keep_mask, prefix_lengths)
         else:
             prefix_lengths = None
-            noise_embedding = self._create_noise_embed(input_ids, anchor_positions, block_keep_mask)
+            # Keep only integer ids until the compact layout has selected its blocks.
+            noise_embedding = (self._create_noise_ids(input_ids, anchor_positions, block_keep_mask)
+                               if defer_mask and self.anchor_layout == "compact"
+                               else self._create_noise_embed(input_ids, anchor_positions, block_keep_mask))
 
         if packed:
             context_position_ids = position_ids
@@ -719,6 +753,15 @@ class DFlashTrainerModule(nn.Module):
         draft_position_ids = self._create_position_ids(anchor_positions, context_position_ids if packed else None)
         full_position_ids = torch.cat([context_position_ids, draft_position_ids], dim=1)
 
+        attn_mask = None if defer_mask else self._make_attention_mask(
+            anchor_positions, block_keep_mask, seq_len, noise_embedding, causal, ctx_doc_id, anchor_doc_id
+        )
+        return anchor_positions, block_keep_mask, noise_embedding, full_position_ids, attn_mask, prefix_lengths
+
+    def _make_attention_mask(self, anchor_positions, block_keep_mask, seq_len, noise_embedding,
+                             causal, ctx_doc_id, anchor_doc_id, *, image_mask=None, routed_visual_indices=None):
+        bsz = anchor_positions.size(0)
+        device = anchor_positions.device
         config = getattr(self.draft_model, "config", None)
         heads = int(getattr(config, "num_attention_heads", 1))
         head_dim = int(
@@ -741,6 +784,8 @@ class DFlashTrainerModule(nn.Module):
         )
         plan["requested_backend"] = self.attention_backend
         budget = self.attention_memory_budget_gb
+        if budget is not None and self.attention_backend == "vela_attn":
+            raise ValueError("attention_memory_budget_gb cannot use a dense estimate for vela_attn")
         if budget is not None:
             # Compare raw bytes: the JSON-facing GB fields are rounded to four
             # decimals, which would make a sub-0.0001 GB budget look satisfied.
@@ -763,7 +808,11 @@ class DFlashTrainerModule(nn.Module):
                 )
         self.last_attention_memory_plan = plan
 
-        if self.attention_backend == "flex_attention":
+        if self.attention_backend == "vela_attn":
+            attn_mask = build_tri_attention_spec(anchor_positions, block_keep_mask, image_mask, self.block_size,
+                causal=causal, ctx_doc_id=ctx_doc_id, anchor_doc_id=anchor_doc_id,
+                routed_visual_indices=routed_visual_indices, backward_mode=self.vela_backward)
+        elif self.attention_backend == "flex_attention":
             if device.type == "npu":
                 raise RuntimeError(
                     "attention_backend=flex_attention is not enabled on Ascend NPU; "
@@ -809,7 +858,7 @@ class DFlashTrainerModule(nn.Module):
                 backend=self.attention_backend,
                 npu_fusion_fallback=self.npu_fusion_fallback,
             )
-        return anchor_positions, block_keep_mask, noise_embedding, full_position_ids, attn_mask, prefix_lengths
+        return attn_mask
 
     def reset_attention_runtime_stats(self) -> None:
         """Start a local measurement window after warmup; never changes model state."""
@@ -946,6 +995,8 @@ class DFlashTrainerModule(nn.Module):
         teacher_hidden: torch.Tensor | None = None,
         anchor_table: Optional[tuple[torch.Tensor, torch.Tensor]] = None,
         sample_weights: torch.Tensor | None = None,
+        visual_probe: dict | None = None,
+        context_indices: torch.Tensor | None = None,
     ) -> DFlashStepMetrics:
         """Parallel block-wise training forward pass.
 
@@ -1015,6 +1066,7 @@ class DFlashTrainerModule(nn.Module):
                     "in its sample; later images would leak future visual information into the cached context."
                 )
 
+        custom_layout = self.anchor_layout == "compact" or self.attention_backend == "vela_attn" or context_indices is not None
         anchor_positions, block_keep_mask, noise_embedding, full_position_ids, dflash_attn_mask, prefix_lengths = (
             self._prepare_block_inputs(
                 input_ids,
@@ -1024,6 +1076,7 @@ class DFlashTrainerModule(nn.Module):
                 doc_remaining=doc_remaining,
                 causal=self.causal_in_block,
                 anchor_table=anchor_table,
+                defer_mask=custom_layout,
             )
         )
 
@@ -1075,18 +1128,27 @@ class DFlashTrainerModule(nn.Module):
             "kept_blocks": int(blocks_per_sample.sum()),
             "max_sample_blocks": int(blocks_per_sample.max()),
             "allocated_rows": bsz * n * bs,
+            "backbone_rows": bsz * n * bs,
             "kept_rows": int(blocks_per_sample.sum()) * bs,
             "effective_positions": int((block_mask[:, :, self.first_supervised_slot :] > 0).sum()),
         }
 
-        output_hidden = self.draft_model(
-            position_ids=full_position_ids,
-            multimodal_position_ids=full_multimodal_position_ids,
-            noise_embedding=noise_embedding,
-            target_hidden=self._select_context_layers(hidden_states),
-            attention_mask=dflash_attn_mask,
-            image_mask=image_mask,
-        )
+        if custom_layout:
+            docs = _context_doc_ids(seq_lens, seq_len, input_ids.device) if seq_lens is not None else None
+            output_hidden = run_anchor_backbone(
+                self, self._select_context_layers(hidden_states), image_mask, noise_embedding,
+                full_position_ids, full_multimodal_position_ids, anchor_positions, block_keep_mask,
+                context_indices=context_indices, visual_probe=visual_probe, document_ids=docs,
+            )
+        else:
+            output_hidden = self.draft_model(
+                position_ids=full_position_ids,
+                multimodal_position_ids=full_multimodal_position_ids,
+                noise_embedding=noise_embedding,
+                target_hidden=self._select_context_layers(hidden_states),
+                attention_mask=dflash_attn_mask,
+                image_mask=image_mask,
+            )
         # Pre-head hidden-state hook (identity for DFlash/DSpark/Domino; DFly
         # applies its optional TreeFlash correction here, before the LM head).
         # The previous token of each slot is teacher-forced from the context:
@@ -1102,13 +1164,21 @@ class DFlashTrainerModule(nn.Module):
             n=n,
             bs=bs,
         )
-        if self.ce_chunk_size:
+        if self.ce_chunk_size or self.visual_loss_lambda or self.anchor_layout == "compact":
             _, aux_loss, aux_metrics = self._apply_algorithm_terms(
                 logits=None, output_hidden=output_hidden, input_ids=input_ids,
                 label_indices=label_indices, target_ids=target_ids, block_mask=block_mask,
                 bsz=bsz, n=n, bs=bs, seq_len=seq_len, teacher_hidden=teacher_hidden,
             )
-            return self._chunked_ce_step(output_hidden, target_ids, block_mask, aux_loss, aux_metrics)
+            strength = None
+            if self.visual_loss_lambda:
+                first = self.first_supervised_slot
+                strength = self.visual_loss_lambda * slot_visual_quantiles(
+                    visual_probe, label_indices[:, :, first:], block_mask[:, :, first:],
+                    cutpoints=torch.tensor(self.visual_proxy_quantiles, device=input_ids.device, dtype=torch.float32),
+                    vocab_size=self.lm_head.weight.shape[0],
+                )
+            return self._chunked_ce_step(output_hidden, target_ids, block_mask, aux_loss, aux_metrics, strength)
         # Recipe runs may compact zero-masked padding blocks out of the
         # scoring tail: the frozen LM head and every loss chunk then see kept
         # rows only. Blocks are independent units (each attends only its own
@@ -1193,8 +1263,8 @@ class DFlashTrainerModule(nn.Module):
         recipe = self.train_recipe
         return recipe is not None and recipe.name != "controlled_ce"
 
-    def _chunked_ce_step(self, hidden, targets, mask, aux_loss, aux_metrics) -> DFlashStepMetrics:
-        from .chunked_ce import chunked_block_ce, precomputed_block_ce
+    def _chunked_ce_step(self, hidden, targets, mask, aux_loss, aux_metrics, visual_strength=None) -> DFlashStepMetrics:
+        from .chunked_ce import chunked_block_ce, inplace_block_ce, precomputed_block_ce
 
         bsz, n, bs = targets.shape
         first = self.first_supervised_slot
@@ -1202,23 +1272,34 @@ class DFlashTrainerModule(nn.Module):
         target = targets[:, :, first:].reshape(bsz, -1)
         pred_mask = mask[:, :, first:].reshape(bsz, -1)
         predicted_hidden = hidden.view(bsz, n, bs, -1)[:, :, first:].reshape(bsz, n * slots, -1)
-        score = precomputed_block_ce if self.ce_backward == "precompute" else chunked_block_ce
-        out, pred_ids = score(
-            predicted_hidden, self.lm_head, target, pred_mask, loss_fn=self.loss_fn,
-            block_size=bs, chunk_size=self.ce_chunk_size, counter=self._count,
-        )
-        count, correct = out.draft_count_per_pos, out.draft_correct_per_pos
+        if visual_strength is None:
+            score = {"checkpoint": chunked_block_ce, "precompute": precomputed_block_ce,
+                     "inplace": inplace_block_ce}[self.ce_backward]
+            out, pred_ids = score(
+                predicted_hidden, self.lm_head, target, pred_mask, loss_fn=self.loss_fn,
+                block_size=bs, chunk_size=self.ce_chunk_size, counter=self._count,
+            )
+            loss = out.total_loss
+            count, correct = out.draft_count_per_pos, out.draft_correct_per_pos
+            weights = pred_mask.view(bsz, n, slots)
+            if self.loss_decay_gamma is not None:
+                weights = weights * torch.exp(-torch.arange(slots, device=weights.device, dtype=weights.dtype)
+                                              / self.loss_decay_gamma)
+            loss_weight = weights.sum().detach()
+        else:
+            loss, loss_weight, pred_ids = visual_block_ce(
+                predicted_hidden, self.lm_head, target, pred_mask, strength=visual_strength,
+                loss_fn=self.loss_fn, block_size=bs, chunk_size=self.ce_chunk_size,
+                backward=self.ce_backward, counter=self._count,
+            )
+            correct, count = self.loss_fn._draft_acc_per_pos(pred_ids.eq(target), pred_mask, bs)
         valid, right = count.sum(), correct.sum()
         accept, accept_sum, blocks = compute_acceptance_stats(
             pred_ids.view(bsz, n, slots), target.view(bsz, n, slots), pred_mask.view(bsz, n, slots).bool(),
         )
-        weights = pred_mask.view(bsz, n, slots)
-        if self.loss_decay_gamma is not None:
-            weights = weights * torch.exp(-torch.arange(slots, device=weights.device, dtype=weights.dtype)
-                                          / self.loss_decay_gamma)
         return DFlashStepMetrics(
-            loss=out.total_loss if aux_loss is None else out.total_loss + aux_loss,
-            loss_weight=weights.sum().detach(), accuracy=(right / valid.clamp_min(1)).detach(),
+            loss=loss if aux_loss is None else loss + aux_loss,
+            loss_weight=loss_weight, accuracy=(right / valid.clamp_min(1)).detach(),
             valid_tokens=valid.detach(), correct_tokens=right.detach(), accept_len=accept.detach(),
             accept_len_sum=accept_sum.detach(), valid_blocks=blocks.detach(),
             pos_correct=correct, pos_count=count, extra_metrics=self._public_extra_metrics(aux_metrics),

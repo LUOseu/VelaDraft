@@ -98,3 +98,11 @@ def test_flex_attention_respects_caller_kernel_options(monkeypatch):
 def test_non_flex_backends_receive_no_kernel_options(monkeypatch):
     kwargs = _run_attention(monkeypatch, "sdpa")
     assert "kernel_options" not in kwargs
+
+
+def test_sm89_head128_uses_tiles_that_fit_sm_shared_memory(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: (8, 9))
+    opt = draft_model_mod.training_flex_kernel_options(torch.device("cuda:0"), 128)
+    assert opt["FORCE_USE_FLEX_ATTENTION"] and opt["fwd_BLOCK_M"] == 64
+    assert opt["fwd_BLOCK_N"] == 32 and opt["num_stages"] == 1
+    assert draft_model_mod.training_flex_kernel_options(torch.device("cpu"), 128) == {"FORCE_USE_FLEX_ATTENTION": True}

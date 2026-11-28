@@ -369,6 +369,9 @@ def export_run(run_dir: str | Path, *, checkpoint: str = "ckpt_final.pt", out_di
     if checkpoint_obj.get("format") != "vlm-dflash-ckpt-v1":
         raise ValueError(f"Unrecognized checkpoint format: {checkpoint_obj.get('format')!r}")
 
+    from ..dflash.factory import require_standard_visual_context
+    require_standard_visual_context(checkpoint_obj)
+
     export_dir = ensure_dir(Path(out_dir) if out_dir is not None else run_dir / "export")
     from safetensors.torch import save_file
 

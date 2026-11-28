@@ -39,6 +39,7 @@ from ..training_plan import (
 from ..utils import ensure_dir, log, read_json, set_seed, write_json
 from .decay_loss import DFlashDecayLoss
 from .features import FeatureDataset, collate_features, offline_feature_digest
+from .visual_routing import visual_probe_kwargs
 from .regroup import COST_ANCHOR_WEIGHT, SampleStat, plan_groups, row_weights, sample_z_rows
 
 
@@ -293,6 +294,7 @@ def _regrouped_forward(module, batch, batch_lengths, regroup, *, accumulation, s
                 multimodal_position_ids=position3,
                 teacher_hidden=teacher_hidden,
                 anchor_table=anchor_table,
+                **visual_probe_kwargs(module, batch),
             )
         finally:
             module.loss_fn = regroup["weighted_loss_fn"]
@@ -343,6 +345,7 @@ def _regrouped_forward(module, batch, batch_lengths, regroup, *, accumulation, s
                 "accept_len_sum": None, "valid_blocks": None}
     pos_correct = None
     pos_count = None
+    workload = {"microbatches": 1, "samples": bsz, "physical_groups": 0}
     for group in groups:
         n_g = min(module.num_anchors, max(int(keep_cpu[i].sum().item()) for i in group))
         if n_g <= 0:
@@ -356,7 +359,7 @@ def _regrouped_forward(module, batch, batch_lengths, regroup, *, accumulation, s
         s_g = min(s_g, seq_len)
         index = torch.tensor(group, dtype=torch.long, device=device)
         group_weights = torch.tensor([weights[str(pos)] for pos in group], dtype=torch.float32, device=device)
-        group_kwargs = {}
+        group_kwargs = visual_probe_kwargs(module, batch, index)
         if image_mask is not None:
             group_kwargs["image_mask"] = image_mask[index][:, :s_g]
         if position3 is not None:
@@ -376,6 +379,12 @@ def _regrouped_forward(module, batch, batch_lengths, regroup, *, accumulation, s
         if not torch.isfinite(metrics.loss):
             raise RuntimeError(f"Non-finite training loss (train.regroup group {group}): {float(metrics.loss)}")
         (metrics.loss / accumulation).backward()
+        workload["physical_groups"] += 1
+        for key, value in module.last_workload.items():
+            if key == "max_sample_blocks":
+                workload[key] = max(workload.get(key, 0), value)
+            elif key not in {"microbatches", "samples", "physical_groups"}:
+                workload[key] = workload.get(key, 0) + value
         group_loss = metrics.loss.detach()
         total_loss = group_loss if total_loss is None else total_loss + group_loss
         for key in counters:
@@ -386,6 +395,7 @@ def _regrouped_forward(module, batch, batch_lengths, regroup, *, accumulation, s
             pos_count = metrics.pos_count if pos_count is None else pos_count + metrics.pos_count
     if total_loss is None:
         raise RuntimeError("train.regroup produced no executable groups for this batch.")
+    module.last_workload = workload
     valid_tokens = counters["valid_tokens"]
     correct_tokens = counters["correct_tokens"]
     accept_len_sum = counters["accept_len_sum"]
@@ -773,6 +783,7 @@ def run_training_loop(
                         # states for distillation objectives (JetSpec); older stores
                         # do not have the key and pass None.
                         teacher_hidden=batch.get("final_hidden"),
+                        **visual_probe_kwargs(module, batch),
                     )
                 else:
                     metrics = _regrouped_forward(
@@ -1473,6 +1484,10 @@ def train_dflash(
             "training_plan_version": plan_version,
             "training_plan_digest": plan_digest,
         }
+        if checkpoint_common.get("visual_routing"):
+            if not manifest.get("visual_probe"):
+                raise ValueError("routed training requires single-pass probe metadata in the feature source")
+            checkpoint_common["visual_routing"]["probe"] = manifest["visual_probe"]
         if online_source is not None:
             checkpoint_common["target_device"] = str(online_source.target_device)
 

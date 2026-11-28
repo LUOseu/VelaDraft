@@ -6,7 +6,9 @@ from pathlib import Path
 
 import torch
 from torch.utils.data import Dataset
+from torch.nn.utils.rnn import pad_sequence
 
+from ..target.visual_probe import PROBE_TENSORS
 from ..utils import read_json, read_jsonl, sha256_file, sha256_json
 
 #: Content digest version for feature stores. Bumping this refuses exact
@@ -153,6 +155,12 @@ class FeatureDataset(Dataset):
             item["n_turns"] = int(record.get("n_turns", 1))
         if record.get("turn_spans") is not None:
             item["turn_spans"] = [tuple(span) for span in record["turn_spans"]]
+        probe = self.store.manifest.get("visual_probe")
+        if probe is not None or "visual_probe_fingerprint" in record:
+            if not probe or record.get("visual_probe_fingerprint") != probe["fingerprint"]:
+                raise ValueError("Visual probe fingerprint differs between feature record and store manifest.")
+            item.update({key: record[key] for key in PROBE_TENSORS})
+            item["visual_probe_fingerprint"] = probe["fingerprint"]
         return item
 
 
@@ -192,4 +200,13 @@ def collate_features(batch: list[dict], image_token_id: int) -> dict:
     }
     if final_hidden is not None:
         collated["final_hidden"] = final_hidden
+    fingerprints = {item.get("visual_probe_fingerprint") for item in batch}
+    if fingerprints != {None}:
+        if len(fingerprints) != 1:
+            raise ValueError("Cannot collate feature records with different visual probe fingerprints.")
+        collated["visual_probe_fingerprint"] = fingerprints.pop()
+        for key in PROBE_TENSORS:
+            indexed = key in ("probe_positions", "visual_topk_indices")
+            values = [item[key].long() if indexed else item[key] for item in batch]
+            collated[key] = pad_sequence(values, batch_first=True, padding_value=-1 if indexed else 0)
     return collated

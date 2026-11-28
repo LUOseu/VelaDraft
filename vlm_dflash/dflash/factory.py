@@ -24,10 +24,10 @@ def model_attention_implementation(attention_backend: str | None) -> str:
     requested = str(attention_backend or "flex_attention")
     if requested == "flex_attention":
         return "flex_attention"
-    if requested in ("sdpa", "sdpa_chunked", "npu_fusion"):
+    if requested in ("sdpa", "sdpa_chunked", "npu_fusion", "vela_attn"):
         return "sdpa"
     raise ValueError(
-        "attention_backend must be one of flex_attention, sdpa, sdpa_chunked or npu_fusion; "
+        "attention_backend must be one of flex_attention, sdpa, sdpa_chunked, npu_fusion or vela_attn; "
         f"got {requested!r}."
     )
 
@@ -175,9 +175,23 @@ def build_trainer_module(
         attention_chunk_size=int(drafter.get("attention_chunk_size", 128)),
         attention_memory_budget_gb=drafter.get("attention_memory_budget_gb"),
         npu_fusion_fallback=bool(drafter.get("npu_fusion_fallback", False)),
+        anchor_layout=drafter.get("anchor_layout", "padded"),
+        vela_backward=drafter.get("vela_backward", "atomic"),
+        visual_top_k=int(drafter.get("visual_top_k", 0)),
+        visual_loss_lambda=drafter.get("visual_loss_lambda", 0.0),
+        visual_proxy_quantiles=drafter.get("visual_proxy_quantiles"),
+        visual_sink_tokens=drafter.get("visual_sink_tokens"),
         **(module_kwargs or {}),
     )
     return module
+
+
+def require_standard_visual_context(checkpoint):
+    if checkpoint.get("visual_routing"):
+        raise ValueError(
+            "This routed checkpoint requires a probe-aware serving adapter. "
+            "The standard full-context decoder/export cannot replay its visual token selection."
+        )
 
 
 def load_checkpoint(path, map_location="cpu", model_class=None):
@@ -190,6 +204,7 @@ def load_checkpoint(path, map_location="cpu", model_class=None):
     checkpoint = torch.load(path, map_location=map_location, weights_only=False)
     if checkpoint.get("format") != "vlm-dflash-ckpt-v1":
         raise ValueError(f"Unrecognized checkpoint format in {path}: {checkpoint.get('format')!r}")
+    require_standard_visual_context(checkpoint)
     config = Qwen3Config.from_dict(checkpoint["draft_config"])
     config._attn_implementation = model_attention_implementation(
         checkpoint.get("attention_backend", "flex_attention")

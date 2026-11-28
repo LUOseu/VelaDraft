@@ -37,6 +37,7 @@ import torch
 from ..data.sharegpt import load_sharegpt
 from ..utils import append_jsonl, log, read_jsonl
 from .features import collate_features
+from .visual_routing import visual_probe_kwargs
 from .instrument import participating_devices
 from .trainer_core import NoValidAnchorsError
 
@@ -136,6 +137,7 @@ class ObjectiveValidator:
                                 image_mask=batch["image_mask"],
                                 multimodal_position_ids=batch["position3"] if self.spatial else None,
                                 teacher_hidden=batch.get("final_hidden"),
+                                **visual_probe_kwargs(module, batch),
                             )
                         except NoValidAnchorsError:
                             acc[stage].skipped += 1

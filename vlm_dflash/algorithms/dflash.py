@@ -162,7 +162,7 @@ class DFlashAlgorithm(DrafterAlgorithm):
 
         drafter = cfg["drafter"]
         recipe = resolve_recipe(cfg, self.name)
-        return {
+        metadata = {
             "draft_config": draft_config.to_dict(),
             "attention_backend": str(drafter.get("attention_backend", "flex_attention")),
             "mask_token_id": int(drafter["mask_token_id"]),
@@ -172,6 +172,18 @@ class DFlashAlgorithm(DrafterAlgorithm):
             "target_layer_ids": [int(x) for x in contract["layers"]["draft_layer_ids"]],
             "train_recipe": None if recipe is None else recipe.as_dict(),
         }
+        if drafter.get("visual_top_k", 0):
+            top_k = int(drafter["visual_top_k"])
+            metadata["visual_routing"] = {
+                "top_k": top_k, "sink_tokens": int(drafter.get("visual_sink_tokens", min(4, top_k))),
+                "selection": "latest_strictly_prior_probe_then_original_positions",
+            }
+        if drafter.get("visual_loss_lambda", 0):
+            metadata["visual_objective"] = {
+                "lambda": float(drafter["visual_loss_lambda"]),
+                "quantiles": list(drafter["visual_proxy_quantiles"]),
+            }
+        return metadata
 
     # ------------------------------------------------------------------ #
     # inference side

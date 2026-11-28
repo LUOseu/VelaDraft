@@ -24,6 +24,7 @@ from PIL import Image
 
 from ..data.sharegpt import row_image_path, row_image_paths, row_is_multi_turn, row_question
 from .prompts import encode_conversation, encode_prompt, messages_from_row, multimodal_token_ids, same_text_render
+from .visual_probe import SinglePassVisualProbe, VisualProbeConfig, predecessor_positions
 
 
 def storage_dtype(name: str) -> torch.dtype:
@@ -120,6 +121,7 @@ def forward_and_capture_batch(
     merge_size: int | None = None,
     store_final_hidden: bool = False,
     tokenizer=None,
+    visual_probe: VisualProbeConfig | None = None,
 ) -> list[dict]:
     """Batched capture forward: one padded model call for several prepared rows.
 
@@ -176,7 +178,18 @@ def forward_and_capture_batch(
                 extended_mm[row_index] = extended
                 stacked[row_index, : lengths[row_index]] = extended[0]
             forward_kwargs["mm_token_type_ids"] = stacked
-    output = model(**forward_kwargs)
+    probe_records = None
+    if visual_probe is None:
+        output = model(**forward_kwargs)
+    else:
+        probe = SinglePassVisualProbe(
+            visual_probe, [predecessor_positions(item) for item in prepared_list],
+            [item["full_ids"].eq(image_token_id).nonzero().flatten() for item in prepared_list],
+            [attention_mask[row, :length].bool() for row, length in enumerate(lengths)],
+        )
+        with probe.observe(model):
+            output = model(**forward_kwargs)
+        probe_records = probe.records(model, output.hidden_states[-1])
     hidden_states = output.hidden_states
     # A device-mapped target leaves each layer's output on its own GPU.
     fuse_device = hidden_states[layer_ids[0] + 1].device
@@ -229,6 +242,8 @@ def forward_and_capture_batch(
             record["image_token_counts_expected"] = expected_per_image
         if final_hidden is not None:
             record["final_hidden"] = final_hidden
+        if probe_records is not None:
+            record.update(probe_records[row_index])
         records.append(record)
     return records
 
@@ -245,6 +260,8 @@ def forward_and_capture(
     store_final_hidden: bool = False,
     allow_multi_span: bool = False,
     tokenizer=None,
+    visual_probe: VisualProbeConfig | None = None,
+    probe_positions: torch.Tensor | None = None,
 ) -> dict:
     """One capture forward; returns the sample record consumed by training.
 
@@ -263,6 +280,8 @@ def forward_and_capture(
         "full_ids": full_ids,
         "allow_multi_span": bool(allow_multi_span),
     }
+    if probe_positions is not None:
+        prepared["probe_positions"] = probe_positions
     return forward_and_capture_batch(
         model,
         [prepared],
@@ -272,6 +291,7 @@ def forward_and_capture(
         merge_size=merge_size,
         store_final_hidden=store_final_hidden,
         tokenizer=tokenizer,
+        **({"visual_probe": visual_probe} if visual_probe is not None else {}),
     )[0]
 
 
@@ -541,9 +561,10 @@ def finalize_prepared_records(
     dtype: torch.dtype,
     store_final_hidden: bool,
     tokenizer=None,
+    visual_probe: VisualProbeConfig | None = None,
 ) -> list[dict]:
     """Run the (batched) capture forward for prepared rows and attach metadata."""
-    if len(prepared_list) == 1:
+    if len(prepared_list) == 1 and visual_probe is None:
         # Single-row capture keeps the original call shape (and monkeypatch
         # seam) used by the staged offline path.
         prepared = prepared_list[0]
@@ -572,6 +593,7 @@ def finalize_prepared_records(
             merge_size=merge_size,
             store_final_hidden=store_final_hidden,
             tokenizer=tokenizer,
+            **({"visual_probe": visual_probe} if visual_probe is not None else {}),
         )
     for prepared, record in zip(prepared_list, records):
         if prepared.get("check_image_token_count") and (
@@ -598,6 +620,7 @@ def build_sample_record(
     dtype: torch.dtype,
     seq_length: int,
     store_final_hidden: bool,
+    visual_probe: VisualProbeConfig | None = None,
 ) -> dict:
     """One regenerated row -> the training record (offline capture and online share this).
 
@@ -617,4 +640,5 @@ def build_sample_record(
         dtype=dtype,
         store_final_hidden=store_final_hidden,
         tokenizer=getattr(processor, "tokenizer", None),
+        **({"visual_probe": visual_probe} if visual_probe is not None else {}),
     )[0]

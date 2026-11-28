@@ -10,6 +10,8 @@ scaling can change numerical rounding. Existing defaults remain unchanged.
 | `drafter.ce_backward: precompute` with positive `ce_chunk_size` | Same controlled CE, frozen unsharded Linear head | Compute each chunk's weighted hidden gradient immediately; retain hidden-sized gradients | First-order only; upstream scalar scaling moves past a GEMM, so BF16 is not bitwise identical |
 | `drafter.teacher_projection_dedup: true` | DFlash / DFlare / DFly `upstream_two_stage`; DSpark `upstream_dspark` | Within each consumer chunk, project unique `(sample, predecessor position)` teacher rows and restore order | Index/gather overhead; can increase transient memory and can be slower |
 
+The single-GPU training guide also covers the optional in-place CE backward and compact anchor layouts. [Single-GPU multimodal block-drafter training](vela-training.md).
+
 ## Controlled CE
 
 Start with a small explicit chunk size when vocabulary activations limit batch

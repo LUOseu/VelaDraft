@@ -137,6 +137,23 @@ def training_plan_payload(
         },
         "algorithm_knobs": _resolved_algorithm_knobs(cfg, algorithm_name, contract=contract),
     }
+    # Keep legacy digests byte-identical when the new routes are disabled.
+    if drafter.get("anchor_layout", "padded") != "padded":
+        payload["drafter"]["anchor_layout"] = drafter["anchor_layout"]
+    if drafter.get("vela_backward", "atomic") != "atomic":
+        payload["drafter"]["vela_backward"] = drafter["vela_backward"]
+    if drafter.get("ce_backward") == "inplace":
+        payload["drafter"]["ce_backward"] = "inplace"
+        payload["drafter"]["ce_chunk_size"] = int(drafter["ce_chunk_size"])
+    if drafter.get("visual_top_k", 0):
+        payload["drafter"]["visual_top_k"] = int(drafter["visual_top_k"])
+        payload["drafter"]["visual_sink_tokens"] = int(drafter.get("visual_sink_tokens", min(4, int(drafter["visual_top_k"]))))
+    if drafter.get("visual_loss_lambda", 0):
+        payload["drafter"]["visual_loss_lambda"] = float(drafter["visual_loss_lambda"])
+        payload["drafter"]["visual_proxy_quantiles"] = [float(q) for q in drafter["visual_proxy_quantiles"]]
+    regroup = train.get("regroup") or {}
+    if regroup.get("mode") in ("anchor", "lpt"):
+        payload["regroup"] = {key: regroup[key] for key in ("mode", "sub_batch", "cost_weight", "fp32_weights", "identity_bypass") if key in regroup}
     if dataset_len is not None:
         payload["dataset_len"] = int(dataset_len)
     return payload

@@ -80,12 +80,41 @@ def validate_runtime_config(cfg: dict, *, require_devices: bool = False) -> None
     train = cfg.get("train") or {}
     target = cfg.get("target") or {}
     drafter = cfg.get("drafter") or {}
+    anchor_layout = drafter.get("anchor_layout", "padded")
+    if anchor_layout not in {"padded", "compact"}:
+        raise ValueError("drafter.anchor_layout must be padded or compact")
+    top_k = int(drafter.get("visual_top_k", 0))
+    sinks = int(drafter.get("visual_sink_tokens", min(4, top_k)))
+    if top_k < 0 or not 0 <= sinks <= top_k:
+        raise ValueError("visual_top_k and visual_sink_tokens require 0 <= sinks <= top_k")
+    vela_backward = drafter.get("vela_backward", "atomic")
+    if vela_backward not in ("atomic", "kv_owner") or (
+        vela_backward == "kv_owner" and (drafter.get("attention_backend") != "vela_attn" or top_k)
+    ):
+        raise ValueError("vela_backward=kv_owner requires exact vela_attn")
+    if top_k and drafter.get("attention_backend") != "vela_attn":
+        raise ValueError("visual_top_k requires drafter.attention_backend=vela_attn")
+    from .dflash.visual_objective import validate_visual_objective
+
+    strength = drafter.get("visual_loss_lambda", 0.)
+    validate_visual_objective(strength, drafter.get("visual_proxy_quantiles"))
+    if strength:
+        if (train.get("regroup") or {}).get("mode") not in (None, "", "none", "null", "off"):
+            raise ValueError("train.regroup requires a fixed loss denominator; disable it for visual_loss_lambda")
+    if anchor_layout == "compact" or top_k or strength:
+        from .algorithms.registry import algorithm_name
+        from .objectives import resolve_recipe
+
+        name = algorithm_name(cfg.get("algorithm"))
+        recipe = resolve_recipe(cfg, name)
+        if name != "dflash" or (recipe is not None and recipe.name != "controlled_ce"):
+            raise ValueError("compact layout and visual routing/weighting require DFlash controlled CE")
     ce_chunk_size = int(drafter.get("ce_chunk_size", 0))
     ce_backward = str(drafter.get("ce_backward", "checkpoint"))
-    if ce_backward not in {"checkpoint", "precompute"}:
-        raise ValueError("drafter.ce_backward must be 'checkpoint' or 'precompute'.")
-    if ce_backward == "precompute" and not ce_chunk_size:
-        raise ValueError("drafter.ce_backward=precompute requires drafter.ce_chunk_size > 0.")
+    if ce_backward not in {"checkpoint", "precompute", "inplace"}:
+        raise ValueError("drafter.ce_backward must be 'checkpoint', 'precompute' or 'inplace'.")
+    if ce_backward in {"precompute", "inplace"} and not ce_chunk_size:
+        raise ValueError(f"drafter.ce_backward={ce_backward} requires drafter.ce_chunk_size > 0.")
     if ce_chunk_size < 0:
         raise ValueError("drafter.ce_chunk_size must be nonnegative (0 keeps dense scoring).")
     if ce_chunk_size:
@@ -129,6 +158,10 @@ def validate_runtime_config(cfg: dict, *, require_devices: bool = False) -> None
     # Raises for an unknown backend before any expensive stage starts.
     model_attention_implementation(drafter.get("attention_backend", "flex_attention"))
     requested = str(drafter.get("attention_backend", "flex_attention"))
+    if requested == "vela_attn" and device_type(train_device) == "npu":
+        raise ValueError("vela_attn supports NVIDIA CUDA and a CPU correctness reference")
+    if requested == "vela_attn" and drafter.get("attention_memory_budget_gb") not in (None, "", 0, 0.):
+        raise ValueError("attention_memory_budget_gb models dense or chunked SDPA; measure vela_attn with allocator peaks instead")
     if requested == "flex_attention" and device_type(train_device) == "npu":
         raise ValueError(
             "drafter.attention_backend=flex_attention is not enabled on Ascend NPU; "

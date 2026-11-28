@@ -193,10 +193,6 @@ def run_case(args, stride, stage):
         "stride": stride, "stage": stage, "sequence": seq, "parity": parity, "raw": raw,
         "median_seconds": medians, "ratio_of_medians": medians["baseline"] / medians["reuse"],
     }
-    del module, draft, optimizer, masters, params, metrics
-    gc.collect()
-    if device.type == "cuda":
-        torch.cuda.empty_cache()
     return result
 
 
@@ -206,7 +202,7 @@ def main():
     p.add_argument("--dtype", choices=["float32", "bfloat16"], default="bfloat16")
     p.add_argument("--optimization", choices=["teacher", "ce"], default="teacher")
     p.add_argument("--ce-chunk-size", type=int, default=64)
-    p.add_argument("--ce-backward", choices=["checkpoint", "precompute"], default="checkpoint")
+    p.add_argument("--ce-backward", choices=["checkpoint", "precompute", "inplace"], default="checkpoint")
     p.add_argument("--compile-tv-kl", action="store_true")
     p.add_argument("--hidden", type=int, default=2048)
     p.add_argument("--vocab", type=int, default=151936)
@@ -251,6 +247,8 @@ def main():
     root = Path(__file__).resolve().parents[1]
     paths = [Path(__file__), root / "vlm_dflash/objectives.py", root / "vlm_dflash/dflash/trainer_core.py",
              root / "vlm_dflash/dflash/chunked_ce.py"]
+    if args.optimization == "ce" and args.ce_backward == "inplace":
+        paths = [*paths, root / "vlm_dflash/dflash/inplace_ce.py", root / "vlm_dflash/dflash/inplace_ce_cuda.py"]
     report = {
         "scope": "synthetic_shape_full_update_probe_not_convergence_or_pipeline_E2E",
         "measurement_context": ("shared_host; exclusive_GPU_checked_before_and_after_each_arm"
@@ -269,6 +267,10 @@ def main():
         for stride in args.strides:
             for stage in args.stages:
                 case = run_case(args, stride, stage)
+                # run_case has released its closures, model and optimizer by now.
+                gc.collect()
+                if device.type == "cuda":
+                    torch.cuda.empty_cache()
                 report["cases"].append(case)
                 write()
                 print(json.dumps({"stride": stride, "stage": stage, "ratio": case["ratio_of_medians"],
