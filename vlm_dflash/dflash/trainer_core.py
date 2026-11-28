@@ -233,6 +233,7 @@ class DFlashTrainerModule(nn.Module):
         npu_fusion_fallback: bool = False,
         anchor_layout: str = "padded",
         vela_backward: str = "atomic",
+        vela_contiguous_context: bool = False,
         visual_top_k: int = 0,
         visual_sink_tokens: int | None = None,
         visual_loss_lambda: float = 0.0,
@@ -273,6 +274,9 @@ class DFlashTrainerModule(nn.Module):
             vela_backward == "kv_owner" and (self.attention_backend != "vela_attn" or visual_top_k)
         ):
             raise ValueError("vela_backward=kv_owner requires exact vela_attn")
+        self.vela_contiguous_context = vela_contiguous_context
+        if vela_contiguous_context and self.attention_backend != "vela_attn":
+            raise ValueError("vela_contiguous_context requires vela_attn")
         self.anchor_layout = anchor_layout
         self.visual_top_k = int(visual_top_k)
         self.visual_sink_tokens = min(4, self.visual_top_k) if visual_sink_tokens is None else int(visual_sink_tokens)
@@ -400,6 +404,7 @@ class DFlashTrainerModule(nn.Module):
             "teacher_projection_dedup": bool(self.teacher_projection_dedup),
             "anchor_layout": self.anchor_layout,
             "vela_backward": self.vela_backward,
+            "vela_contiguous_context": self.vela_contiguous_context,
             "visual_loss_lambda": self.visual_loss_lambda,
             "visual_top_k": self.visual_top_k,
             "visual_sink_tokens": self.visual_sink_tokens,
@@ -817,7 +822,8 @@ class DFlashTrainerModule(nn.Module):
         if self.attention_backend == "vela_attn":
             attn_mask = build_tri_attention_spec(anchor_positions, block_keep_mask, image_mask, self.block_size,
                 causal=causal, ctx_doc_id=ctx_doc_id, anchor_doc_id=anchor_doc_id,
-                routed_visual_indices=routed_visual_indices, backward_mode=self.vela_backward)
+                routed_visual_indices=routed_visual_indices, backward_mode=self.vela_backward,
+                contiguous_context=self.vela_contiguous_context)
         elif self.attention_backend == "flex_attention":
             if device.type == "npu":
                 raise RuntimeError(

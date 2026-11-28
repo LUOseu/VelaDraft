@@ -181,6 +181,7 @@ def build_trainer_module(
         npu_fusion_fallback=bool(drafter.get("npu_fusion_fallback", False)),
         anchor_layout=drafter.get("anchor_layout", "padded"),
         vela_backward=drafter.get("vela_backward", "atomic"),
+        vela_contiguous_context=bool(drafter.get("vela_contiguous_context", False)),
         visual_top_k=int(drafter.get("visual_top_k", 0)),
         visual_loss_lambda=drafter.get("visual_loss_lambda", 0.0),
         visual_proxy_quantiles=drafter.get("visual_proxy_quantiles"),

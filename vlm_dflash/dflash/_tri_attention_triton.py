@@ -42,10 +42,13 @@ def _next_start(lo, hi, previous_end, stop):
 
 
 @triton.jit
-def _key_rows(Index, cols, lo, hi, SEG: tl.constexpr):
+def _key_rows(Index, cols, lo, hi, SEG: tl.constexpr,
+              DIRECT: tl.constexpr = False, split=0, first_shift=0, second_shift=0):
     visible = (cols[None, :] >= lo[:, None]) & (cols[None, :] < hi[:, None])
     needed = tl.max(visible.to(tl.int32), 0) != 0
-    if SEG < 2:
+    if DIRECT:
+        key_rows = cols + tl.where(cols < split, first_shift, second_shift)
+    elif SEG < 2:
         key_rows = tl.load(Index + cols, mask=needed, other=0)
     else:
         key_rows = cols
@@ -53,17 +56,16 @@ def _key_rows(Index, cols, lo, hi, SEG: tl.constexpr):
 
 
 @triton.jit
-def _segment_forward(q, K, V, Index, lo, hi, depth, scale,
+def _segment_forward(q, K, V, Index, lo, hi, start, stop, depth, scale,
                      KT, KD: tl.constexpr, VT, VD: tl.constexpr,
-                     D: tl.constexpr, SEG: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr, BD: tl.constexpr):
+                     D: tl.constexpr, SEG: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr, BD: tl.constexpr,
+                     DIRECT: tl.constexpr = False, split=0, first_shift=0, second_shift=0):
     maximum = tl.full((BM,), -float("inf"), tl.float32)
     mass = tl.full((BM,), 0., tl.float32)
     acc = tl.full((BM, BD), 0., tl.float32)
-    stop = tl.max(tl.where(hi > lo, hi, 0), 0)
-    start = _next_start(lo, hi, 0, stop)
     while start < stop:
         cols = start + tl.arange(0, BN)
-        kr, needed, visible = _key_rows(Index, cols, lo, hi, SEG)
+        kr, needed, visible = _key_rows(Index, cols, lo, hi, SEG, DIRECT, split, first_shift, second_shift)
         valid = needed[:, None] & (depth[None, :] < D)
         k = tl.load(K + kr[:, None].to(tl.int64) * KT + depth[None, :] * KD, mask=valid, other=0.)
         v = tl.load(V + kr[:, None].to(tl.int64) * VT + depth[None, :] * VD, mask=valid, other=0.)
@@ -81,14 +83,33 @@ def _segment_forward(q, K, V, Index, lo, hi, depth, scale,
     return acc / divisor[:, None], maximum + tl.log(divisor)
 
 
+@triton.jit
+def _context_forward(q, K, V, Index, RunEnds, lo, hi, start, stop, depth, scale,
+                     KT, KD: tl.constexpr, VT, VD: tl.constexpr,
+                     D: tl.constexpr, SEG: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr, BD: tl.constexpr):
+    # Prove the mapping for the whole query tile, including tiles that cross
+    # anchor or document boundaries. Keep its logical columns and visibility.
+    split = tl.load(RunEnds + start, mask=start < stop, other=stop)
+    end = tl.load(RunEnds + split, mask=split < stop, other=stop)
+    if end >= stop:
+        first_shift = tl.load(Index + start, mask=start < stop, other=0) - start
+        second_shift = tl.load(Index + split, mask=split < stop, other=0) - split
+        part, lse = _segment_forward(q, K, V, Index, lo, hi, start, stop, depth, scale,
+                                     KT, KD, VT, VD, D, SEG, BM, BN, BD, True, split, first_shift, second_shift)
+    else:
+        part, lse = _segment_forward(q, K, V, Index, lo, hi, start, stop, depth, scale,
+                                     KT, KD, VT, VD, D, SEG, BM, BN, BD)
+    return part, lse
+
+
 # Batch geometry varies between updates. Outer strides stay runtime values so
 # their alignment can inform memory access without specializing on the length.
 @triton.jit(do_not_specialize=("N", "S"), do_not_specialize_on_alignment=("N", "S"))
-def _forward(Q, K, V, Index, Routes, Bounds, Out, LSE, scale,
+def _forward(Q, K, V, Index, Routes, Bounds, RunEnds, Out, LSE, scale,
              QB, QH, QT, QD: tl.constexpr, KB, KH, KT, KD: tl.constexpr, VB, VH, VT, VD: tl.constexpr,
              N, L: tl.constexpr, S, H: tl.constexpr, HK: tl.constexpr, D: tl.constexpr,
              CAUSAL: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr, BD: tl.constexpr, RK: tl.constexpr,
-             GROUPED_Q: tl.constexpr):
+             GROUPED_Q: tl.constexpr, CONTIGUOUS_CONTEXT: tl.constexpr):
     tile = tl.program_id(0)
     bh = tl.program_id(1).to(tl.int64)
     group: tl.constexpr = H // HK
@@ -119,12 +140,18 @@ def _forward(Q, K, V, Index, Routes, Bounds, Out, LSE, scale,
     lse = tl.full((BM,), -float("inf"), tl.float32)
     for seg in tl.static_range(3):
         lo, hi = _bounds(Bounds, rows, seg, N, L, S, CAUSAL)
+        stop = tl.max(tl.where(hi > lo, hi, 0), 0)
+        start = _next_start(lo, hi, 0, stop)
         if RK >= 0 and seg == 0:
             index_table = Routes + b * N * RK
         else:
             index_table = Index
-        part, part_lse = _segment_forward(q, K, V, index_table, lo, hi, depth, scale,
-                                          KT, KD, VT, VD, D, seg, BM, BN, BD)
+        if CONTIGUOUS_CONTEXT and seg < 2:
+            part, part_lse = _context_forward(q, K, V, index_table, RunEnds + b * S, lo, hi, start, stop, depth,
+                                              scale, KT, KD, VT, VD, D, seg, BM, BN, BD)
+        else:
+            part, part_lse = _segment_forward(q, K, V, index_table, lo, hi, start, stop, depth, scale,
+                                              KT, KD, VT, VD, D, seg, BM, BN, BD)
         peak = tl.maximum(lse, part_lse)
         safe_peak = tl.where(peak == -float("inf"), 0., peak)
         old = tl.exp(lse - safe_peak)
@@ -210,13 +237,14 @@ def _launch_shape(q, k, bounds, block_size, causal, route_width, *, grouped_forw
 class _TriAttention(torch.autograd.Function):
     @staticmethod
     def forward(ctx, q, k, v, indices, routes, bounds, block_size, causal, scale, route_width,
-                prefix_bounds, context_docs, anchor_docs, grouped_forward):
+                prefix_bounds, context_docs, anchor_docs, grouped_forward, run_ends):
         out = torch.empty(q.shape, device=q.device, dtype=q.dtype)
         lse = torch.empty(q.shape[:-1], device=q.device, dtype=torch.float32)
         grid, meta = _launch_shape(q, k, bounds, block_size, causal, route_width, grouped_forward=grouped_forward)
         with torch.cuda.device(q.device):
-            _forward[grid](q, k, v, indices, routes, bounds, out, lse, scale,
-                           *q.stride(), *k.stride(), *v.stride(), GROUPED_Q=grouped_forward, **meta)
+            _forward[grid](q, k, v, indices, routes, bounds, indices if run_ends is None else run_ends,
+                           out, lse, scale, *q.stride(), *k.stride(), *v.stride(), GROUPED_Q=grouped_forward,
+                           CONTIGUOUS_CONTEXT=run_ends is not None, **meta)
         ctx.save_for_backward(q, k, v, indices, routes, bounds, out, lse, prefix_bounds, context_docs, anchor_docs)
         ctx.block_size, ctx.causal, ctx.scale, ctx.route_width = block_size, causal, scale, route_width
         return out
@@ -229,7 +257,7 @@ class _TriAttention(torch.autograd.Function):
 
             grads = owner_backward(q, k, v, out, lse, dy, prefix, docs, anchor_docs,
                                    ctx.block_size, ctx.causal, ctx.scale)
-            return grads + (None,) * 11
+            return grads + (None,) * 12
         dq = torch.empty(q.shape, device=q.device, dtype=q.dtype)
         dk = torch.zeros(k.shape, device=q.device, dtype=torch.float32)
         dv = torch.zeros(v.shape, device=q.device, dtype=torch.float32)
@@ -237,7 +265,7 @@ class _TriAttention(torch.autograd.Function):
         with torch.cuda.device(q.device):
             _backward[grid](q, k, v, indices, routes, bounds, out, lse, dy, dq, dk, dv, ctx.scale,
                             *q.stride(), *k.stride(), *v.stride(), *dy.stride(), **meta)
-        return (dq, dk.to(k.dtype), dv.to(v.dtype)) + (None,) * 11
+        return (dq, dk.to(k.dtype), dv.to(v.dtype)) + (None,) * 12
 
 
 def cuda_tri_attention(q, k, v, spec, scale, *, grouped_forward=False):
@@ -246,4 +274,5 @@ def cuda_tri_attention(q, k, v, spec, scale, *, grouped_forward=False):
     table = spec.context_indices if routes is None or routes.numel() == 0 else routes
     return _TriAttention.apply(q, k, v, spec.context_indices, table, spec.segment_bounds, spec.block_size,
                                spec.causal, scale, -1 if routes is None else routes.size(-1), spec.prefix_bounds,
-                               spec.context_docs, spec.anchor_docs, grouped_forward and q.size(1) != k.size(1))
+                               spec.context_docs, spec.anchor_docs, grouped_forward and q.size(1) != k.size(1),
+                               spec.context_run_ends if routes is None else None)

@@ -38,6 +38,84 @@ def visual_rows(layout, device, context_len):
     return torch.stack(((pos % 3 == 1) | (pos >= context_len - 2), (pos == 1) | (pos % 4 == 3)))
 
 
+def contiguous_context_metadata(device):
+    pos = torch.arange(96, device=device).unsqueeze(0)
+    image = ((pos >= 5) & (pos < 17)) | ((pos >= 48) & (pos < 58)) | ((pos >= 68) & (pos < 79))
+    anchors = torch.tensor([[0, 10, 24, 43, 54, 72, 85, 96]], device=device)
+    keep = torch.tensor([[True, True, True, False, True, True, True, True]], device=device)
+    return anchors, keep, image, torch.where(pos < 44, 7, -3), torch.where(anchors < 44, 7, -3)
+
+
+@pytest.mark.parametrize("packed", [False, True])
+def test_contiguous_context_proof_covers_split_text_and_rejects_three_runs(packed):
+    from vlm_dflash.dflash.tri_attention import build_tri_attention_spec
+
+    a, keep, image, docs, anchor_docs = contiguous_context_metadata("cpu")
+    kw = dict(causal=True, ctx_doc_id=docs if packed else None, anchor_doc_id=anchor_docs if packed else None)
+    indexed = build_tri_attention_spec(a, keep, image, 8, **kw)
+    direct = build_tri_attention_spec(a, keep, image, 8, contiguous_context=True, **kw)
+    assert indexed.context_run_ends is None
+    torch.testing.assert_close(direct.context_indices, indexed.context_indices)
+    torch.testing.assert_close(direct.segment_bounds, indexed.segment_bounds)
+    physical, ends = direct.context_indices[0].tolist(), direct.context_run_ends[0].tolist()
+    for start, end in enumerate(ends):
+        assert physical[start:end] == list(range(physical[start], physical[start] + end - start))
+        assert start < end <= len(physical)
+        if end < len(physical):
+            assert physical[end] != physical[end - 1] + 1
+
+    lo, hi = direct.segment_bounds[0, 2, 2:].tolist()
+    assert physical[lo:hi] == [*range(5), *range(17, 24)]
+    assert ends[lo] == lo + 5 and ends[ends[lo]] >= hi
+    lo, hi = direct.segment_bounds[0, -1, 2:].tolist()
+    assert ends[ends[lo]] < hi
+
+
+def test_contiguous_context_uses_indexed_metadata_for_routed_and_zero_context():
+    from vlm_dflash.dflash.tri_attention import build_tri_attention_spec
+
+    a, keep, image, docs, anchor_docs = contiguous_context_metadata("cpu")
+    routes = torch.full((*a.shape, 2), -1, dtype=torch.int64)
+    routes[..., 0] = 5
+    kw = dict(ctx_doc_id=docs, anchor_doc_id=anchor_docs, routed_visual_indices=routes)
+    routed = build_tri_attention_spec(a, keep, image, 8, contiguous_context=True, **kw)
+    indexed = build_tri_attention_spec(a, keep, image, 8, **kw)
+    assert routed.context_run_ends is None
+    torch.testing.assert_close(routed.routed_visual_indices, indexed.routed_visual_indices)
+    torch.testing.assert_close(routed.segment_bounds, indexed.segment_bounds)
+    empty = build_tri_attention_spec(a, keep, image[:, :0], 8, contiguous_context=True)
+    assert empty.context_run_ends is None
+
+
+def test_contiguous_context_opt_in_changes_training_plan_and_validates_backend():
+    from vlm_dflash.config import validate_runtime_config
+    from vlm_dflash.training_plan import training_plan_digest
+
+    base = {"drafter": {"attention_backend": "vela_attn"}}
+    enabled = {"drafter": {**base["drafter"], "vela_contiguous_context": True}}
+    disabled = {"drafter": {**base["drafter"], "vela_contiguous_context": False}}
+    validate_runtime_config(enabled)
+    assert training_plan_digest(base, "dflash") != training_plan_digest(enabled, "dflash")
+    assert training_plan_digest(base, "dflash") == training_plan_digest(disabled, "dflash")
+    with pytest.raises(ValueError, match="vela_contiguous_context"):
+        validate_runtime_config({"drafter": {"attention_backend": "sdpa", "vela_contiguous_context": True}})
+
+
+def test_contiguous_context_factory_forwards_switch_to_training_mask():
+    from tests.test_trainer_smoke import _tiny_module
+    from vlm_dflash.dflash.factory import build_trainer_module
+
+    original = _tiny_module()
+    cfg = {"drafter": {"attention_backend": "vela_attn", "vela_contiguous_context": True,
+                       "mask_token_id": 255, "block_size": 8}}
+    module = build_trainer_module(original.draft_model.config, {}, cfg, original.embed_tokens.weight.detach())
+    a, keep, image, docs, anchor_docs = contiguous_context_metadata("cpu")
+    noise = torch.empty(1, a.numel() * module.block_size, 64)
+    spec = module._make_attention_mask(a, keep, image.size(1), noise, True, docs, anchor_docs, image_mask=image)
+    assert module.execution_switches()["vela_contiguous_context"]
+    assert spec.context_run_ends is not None
+
+
 def run_parity(device, dtype, layout, causal, packed, context_len=11, block_size=3, dim=7, backward_mode="atomic",
                grouped_forward=False):
     from vlm_dflash.dflash.tri_attention import build_tri_attention_spec, tri_attention
@@ -134,6 +212,52 @@ def test_cuda_forward_backward_odd_tiles_and_gqa(dtype, causal, packed, grouped_
     pytest.importorskip("triton")
     run_parity(torch.device("cuda"), dtype, "multiple", causal, packed, context_len=89, block_size=11, dim=48,
                grouped_forward=grouped_forward)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA and Triton")
+@pytest.mark.parametrize("grouped_forward,backward_mode", [(False, "atomic"), (True, "atomic"), (True, "kv_owner")])
+def test_cuda_contiguous_context_matches_dense_after_graph_replay(grouped_forward, backward_mode):
+    pytest.importorskip("triton")
+    from vlm_dflash.dflash.tri_attention import build_tri_attention_spec, tri_attention
+
+    device = torch.device("cuda")
+    a, keep, image, docs, anchor_docs = contiguous_context_metadata(device)
+    seq, block, dim = image.size(1), 11, 32
+    rows = a.size(1) * block
+    gen = torch.Generator(device=device).manual_seed(691)
+
+    def projection(heads, tokens):
+        return torch.randn(1, tokens, heads, dim, device=device, generator=gen).transpose(1, 2).requires_grad_()
+
+    q, k, v = projection(6, rows), projection(2, seq + rows), projection(2, seq + rows)
+    dy = projection(6, rows).detach()
+
+    def op():
+        spec = build_tri_attention_spec(a, keep, image, block, causal=True, ctx_doc_id=docs,
+                                        anchor_doc_id=anchor_docs, backward_mode=backward_mode,
+                                        contiguous_context=True)
+        output = tri_attention(q, k, v, spec, grouped_forward=grouped_forward)
+        return (output, *torch.autograd.grad(output, (q, k, v), dy))
+
+    warmup = torch.cuda.Stream()
+    warmup.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(warmup):
+        op()
+    torch.cuda.current_stream().wait_stream(warmup)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        captured = op()
+
+    for replay in range(2):
+        if replay:
+            a.add_(1).clamp_(max=seq)
+            image.copy_(torch.arange(seq, device=device) % 3 == 0)
+        graph.replay()
+        ref = dense_reference(q, k, v, a, keep, image, block, causal=True, docs=docs,
+                              anchor_docs=anchor_docs, scale=dim ** -0.5)
+        grad_ref = torch.autograd.grad(ref, (q, k, v), dy)
+        for actual, expected in zip(captured, (ref, *grad_ref), strict=True):
+            torch.testing.assert_close(actual, expected, atol=4e-5, rtol=4e-5)
 
 
 def test_benchmark_cpu_paired_arms_record_actual_counts_and_unmeasured_gpu(tmp_path):
@@ -278,7 +402,8 @@ def test_cuda_kv_owner_all_gradients(dtype, causal, packed, grouped_forward):
                backward_mode="kv_owner", grouped_forward=grouped_forward)
 
 
-@pytest.mark.parametrize("arms", [("tri",), ("tri", "tri_owner"), ("tri", "tri_grouped")])
+@pytest.mark.parametrize("arms", [("tri",), ("tri", "tri_owner"), ("tri", "tri_grouped"),
+                                  ("tri", "tri_contiguous", "tri_grouped_contiguous")])
 def test_m1_timing_without_independent_reference(tmp_path, arms):
     import hashlib
     import json
@@ -306,6 +431,10 @@ def test_m1_timing_without_independent_reference(tmp_path, arms):
     if "tri_grouped" in arms:
         assert report["arms"]["tri_grouped"]["status"] == "unavailable"
         assert "CUDA" in report["arms"]["tri_grouped"]["reason"]
+    for arm in ("tri_contiguous", "tri_grouped_contiguous"):
+        if arm in arms:
+            assert report["arms"][arm]["status"] == "unavailable"
+            assert "CUDA" in report["arms"][arm]["reason"]
     for filename in ("scripts/benchmark_tri_attention.py", "vlm_dflash/dflash/mask.py", "vlm_dflash/dflash/tri_attention.py",
                      "vlm_dflash/dflash/_tri_attention_triton.py", "vlm_dflash/dflash/_tri_attention_owner.py"):
         assert report["source_sha256"][filename] == hashlib.sha256((root / filename).read_bytes()).hexdigest()
@@ -322,6 +451,13 @@ def test_m1_gpu_grouped_comparison_identifies_shared_mask_and_backward_without_g
     from scripts.benchmark_tri_attention import parity_components
 
     assert parity_components("tri", "tri_grouped", cuda=True) == {"mask": False, "forward": True, "backward": False}
+
+
+@pytest.mark.parametrize("arm,reference", [("tri_contiguous", "tri"), ("tri_grouped_contiguous", "tri_grouped")])
+def test_m1_gpu_contiguous_comparison_identifies_shared_mask_and_backward_without_gpu(arm, reference):
+    from scripts.benchmark_tri_attention import parity_components
+
+    assert parity_components(reference, arm, cuda=True) == {"mask": False, "forward": True, "backward": False}
 
 
 def test_ragged_kernel_parameters_are_runtime_on_cpu_ci():

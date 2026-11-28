@@ -49,8 +49,8 @@ def test_fresh_policy_sampling_is_reproducible_independent_for_each_anchor():
     assert torch.equal(a, b) and not torch.equal(a, c)
 
 
-@pytest.mark.parametrize("backend", ["sdpa", "vela_attn"])
-def test_drafter_blocks_match_gaussian_reference_and_do_not_see_future(backend):
+@pytest.mark.parametrize("backend,contiguous_context", [("sdpa", False), ("vela_attn", False), ("vela_attn", True)])
+def test_drafter_blocks_match_gaussian_reference_and_do_not_see_future(backend, contiguous_context):
     from vlm_dflash.dflash.on_policy import draft_anchor_states
     from tests.test_trainer_smoke import _tiny_module
 
@@ -66,7 +66,14 @@ def test_drafter_blocks_match_gaussian_reference_and_do_not_see_future(backend):
         config=SimpleNamespace(image_token_id=253), get_input_embeddings=lambda: module.embed_tokens
     )
     anchors = torch.tensor([6, 13])
-    selected = draft_anchor_states(draft, target, state, ids, anchors, horizon=3, backend=backend)
+    options = {"contiguous_context": True} if contiguous_context else {}
+    masks = []
+    capture = draft.register_forward_pre_hook(lambda _, args, kwargs: masks.append(kwargs["attention_mask"]),
+                                               with_kwargs=True)
+    selected = draft_anchor_states(draft, target, state, ids, anchors, horizon=3, backend=backend, **options)
+    capture.remove()
+    if backend == "vela_attn":
+        assert (masks[0].context_run_ends is not None) == contiguous_context
     reference = []
     for anchor in anchors:
         noise = ids.new_full((1, 8), draft.mask_token_id)
@@ -81,7 +88,7 @@ def test_drafter_blocks_match_gaussian_reference_and_do_not_see_future(backend):
     with torch.no_grad():
         for layer in hidden_states:
             layer[:, 7:, :] += 100
-    later = draft_anchor_states(draft, target, state, ids, anchors, horizon=3, backend=backend)
+    later = draft_anchor_states(draft, target, state, ids, anchors, horizon=3, backend=backend, **options)
     torch.testing.assert_close(later[0], selected[0])
     assert not torch.allclose(later[1], selected[1])
 

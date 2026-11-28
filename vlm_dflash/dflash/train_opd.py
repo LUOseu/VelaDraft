@@ -139,7 +139,7 @@ def _borrowed_anchor_states(draft, target, state, ids, anchors, *, horizon, opti
 
 
 def _objective(model, draft, model_inputs, candidates, args, generator, probe_config, teacher_mode, backend, backward,
-               *, borrowed_visual=None):
+               *, borrowed_visual=None, contiguous_context=False):
     ids = model_inputs["input_ids"]
     head = model.lm_head
     count = min(args.anchors, candidates.numel())
@@ -166,7 +166,8 @@ def _objective(model, draft, model_inputs, candidates, args, generator, probe_co
         if borrowed_visual is not None:
             return _borrowed_anchor_states(draft, model, state, ids, anchors, horizon=horizon, options=borrowed_visual)
         return draft_anchor_states(
-            draft, model, state, ids, anchors, horizon=horizon, backend=backend, backward_mode=backward
+            draft, model, state, ids, anchors, horizon=horizon, backend=backend, backward_mode=backward,
+            contiguous_context=contiguous_context,
         )
 
     if mode == "edr":
@@ -571,6 +572,7 @@ def _run_locked(args, *, borrowed_visual=None):
     seq_len = int((cfg.get("capture") or {}).get("seq_length", 2048))
     prepare = partial(prepare_sample_record, processor, media_dir=media, seq_length=seq_len)
     backward = drafter.get("vela_backward", "atomic")
+    contiguous_context = bool(drafter.get("vela_contiguous_context", False))
     print(
         f"OPD batches: one reference per microstep, {accumulation} reference(s) per optimizer update.", flush=True
     )
@@ -590,7 +592,7 @@ def _run_locked(args, *, borrowed_visual=None):
             inputs = build_target_inputs(model, prepared, device)
             loss, counts = _objective(
                 model, draft, inputs, candidates, args, rng, probe_config, teacher_mode, backend, backward,
-                borrowed_visual=borrowed_visual,
+                borrowed_visual=borrowed_visual, contiguous_context=contiguous_context,
             )
             (loss / accumulation).backward()
             batch_log.append(

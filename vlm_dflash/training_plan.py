@@ -144,6 +144,8 @@ def training_plan_payload(
         payload["drafter"]["vela_backward"] = drafter["vela_backward"]
     if drafter.get("vela_grouped_forward"):
         payload["drafter"]["vela_grouped_forward"] = True
+    if drafter.get("vela_contiguous_context"):
+        payload["drafter"]["vela_contiguous_context"] = True
     if train.get("compile_draft_layers"):
         payload["compile_draft_layers"] = True
     if drafter.get("ce_backward") == "inplace":

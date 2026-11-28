@@ -24,6 +24,7 @@ class TriAttentionSpec:
     prefix_bounds: torch.Tensor | None = None  # owner backward, [B,A,2] in original physical order
     context_docs: torch.Tensor | None = None
     anchor_docs: torch.Tensor | None = None
+    context_run_ends: torch.Tensor | None = None  # [B,S], exclusive end of each sorted offset's unit-stride run
 
     @property
     def batch_size(self) -> int:
@@ -53,6 +54,7 @@ def build_tri_attention_spec(
     anchor_doc_id: torch.Tensor | None = None,
     routed_visual_indices: torch.Tensor | None = None,
     backward_mode: str = "atomic",
+    contiguous_context: bool = False,
 ) -> TriAttentionSpec:
     """Use physical anchor cutoffs even when packed RoPE positions reset.
 
@@ -61,6 +63,7 @@ def build_tri_attention_spec(
     and still attend their own noise block, matching ``create_dflash_sdpa_mask``.
     Optional routes select an approximate *visual* subset only. Duplicate,
     future, nonvisual, wrong-document and out-of-range indices are discarded.
+    ``contiguous_context`` also records physical runs for the exact CUDA forward.
     """
     if anchor_positions.ndim != 2 or block_keep_mask.shape != anchor_positions.shape:
         raise ValueError("anchors and keep mask must have matching [B, A] shapes")
@@ -144,9 +147,16 @@ def build_tri_attention_spec(
         bounds[..., 0] = start
         bounds[..., 1] = start + count
     prefix = torch.stack((first, cutoff), -1).int().contiguous() if owner else None
-    return TriAttentionSpec(indices.int().contiguous(), bounds.int().contiguous(), block_size, causal, routes,
+    indices = indices.int().contiguous()
+    run_ends = None
+    if contiguous_context and seq and routes is None:
+        # Offset i+1 starts a new run if its physical row is not the successor of i.
+        run_ends = torch.full_like(indices, seq)
+        run_ends[:, :-1] = torch.where(indices[:, 1:] == indices[:, :-1] + 1, seq, pos[:, 1:].int())
+        run_ends = run_ends.flip((1,)).cummin(1).values.flip((1,))
+    return TriAttentionSpec(indices, bounds.int().contiguous(), block_size, causal, routes,
                             backward_mode, prefix, ctx_doc_id.contiguous() if owner and ctx_doc_id is not None else None,
-                            anchor_doc_id.contiguous() if owner and anchor_doc_id is not None else None)
+                            anchor_doc_id.contiguous() if owner and anchor_doc_id is not None else None, run_ends)
 
 
 def tri_attention_backend(query: torch.Tensor) -> str:

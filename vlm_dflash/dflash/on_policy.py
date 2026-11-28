@@ -12,7 +12,8 @@ from .mask import create_dflash_block_mask, create_dflash_sdpa_mask
 from .tri_attention import build_tri_attention_spec
 
 
-def draft_anchor_states(draft, target, state, ids, anchors, *, horizon, backend, backward_mode="atomic"):
+def draft_anchor_states(draft, target, state, ids, anchors, *, horizon, backend, backward_mode="atomic",
+                        contiguous_context=False):
     """Return [anchors, proposal_slots, hidden] for fixed-anchor DFlash."""
     block = draft.block_size
     if ids.ndim != 2 or ids.shape[0] != 1 or anchors.ndim != 1 or not anchors.numel():
@@ -40,7 +41,8 @@ def draft_anchor_states(draft, target, state, ids, anchors, *, horizon, backend,
         draft_mrope = state.position_ids.index_select(-1, anchors[0]).unsqueeze(-1) + offsets
         multimodal = torch.cat((state.position_ids, draft_mrope.flatten(2)), dim=-1)
     if backend == "vela_attn":
-        mask = build_tri_attention_spec(anchors, keep, image_mask, block, backward_mode=backward_mode)
+        mask = build_tri_attention_spec(anchors, keep, image_mask, block, backward_mode=backward_mode,
+                                        contiguous_context=contiguous_context)
     elif backend == "flex_attention":
         mask = create_dflash_block_mask(anchors, keep, seq, block, ids.device)
     elif backend == "sdpa":

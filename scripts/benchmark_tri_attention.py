@@ -7,6 +7,8 @@ identify measured launches. Optionally attach Nsight Compute raw CSV for an arm
 with --ncu-csv ARM=FILE, using ncu --csv --page raw --print-units base. Collect
 ``dram__bytes_read.sum,dram__bytes_write.sum,lts__t_sectors_op_read.sum``.
 Compare the scalar and grouped CUDA GQA forward paths with --arms tri tri_grouped.
+Compare context addressing with --arms tri tri_contiguous, or use
+--arms tri_grouped tri_grouped_contiguous to hold grouped query tiling fixed.
 """
 from __future__ import annotations
 
@@ -36,7 +38,9 @@ from vlm_dflash.dflash.tri_attention import build_tri_attention_spec, tri_attent
 
 COUNTERS = ("dram__bytes_read.sum", "dram__bytes_write.sum", "lts__t_sectors_op_read.sum",
             "lts__t_sectors_op_write.sum", "lts__t_sector_hit_rate.pct")
-TRI_ARMS = ("tri", "tri_owner", "tri_grouped")
+CONTIGUOUS_ARMS = ("tri_contiguous", "tri_grouped_contiguous")
+GROUPED_ARMS = ("tri_grouped", "tri_grouped_contiguous")
+TRI_ARMS = ("tri", "tri_owner", "tri_grouped", *CONTIGUOUS_ARMS)
 ARMS = ("dense", "flex", "speculators", *TRI_ARMS)
 LOCAL_SOURCES = ("scripts/benchmark_tri_attention.py", "vlm_dflash/dflash/mask.py", "vlm_dflash/dflash/tri_attention.py",
                  "vlm_dflash/dflash/_tri_attention_triton.py", "vlm_dflash/dflash/_tri_attention_owner.py")
@@ -177,8 +181,8 @@ def make_prepare(arm, args, data, qkv, upstream=None):
         def prepare():
             mode = "kv_owner" if arm == "tri_owner" else "atomic"
             spec = build_tri_attention_spec(a, keep, image, args.block_size, routed_visual_indices=data["routes"],
-                                            backward_mode=mode, **kw)
-            return lambda: tri_attention(q, k, v, spec, grouped_forward=arm == "tri_grouped")
+                                            backward_mode=mode, contiguous_context=arm in CONTIGUOUS_ARMS, **kw)
+            return lambda: tri_attention(q, k, v, spec, grouped_forward=arm in GROUPED_ARMS)
     elif arm == "speculators":
         from torch.nn.attention.flex_attention import create_block_mask, create_mask
         cuda = q.device.type == "cuda"
@@ -295,6 +299,8 @@ def parity_components(reference, arm, *, cuda, routed=False):
         "tri": ("tri_spec", tri_forward, tri_atomic),
         "tri_owner": ("tri_spec", tri_forward, "tri_owner" if cuda else "tri_autograd"),
         "tri_grouped": ("tri_spec", "tri_triton_grouped" if cuda else tri_forward, tri_atomic),
+        "tri_contiguous": ("tri_spec", "tri_triton_contiguous" if cuda else tri_forward, tri_atomic),
+        "tri_grouped_contiguous": ("tri_spec", "tri_triton_grouped_contiguous" if cuda else tri_forward, tri_atomic),
     }
     return {part: left != right for part, left, right in
             zip(("mask", "forward", "backward"), components[reference], components[arm], strict=True)}
@@ -377,7 +383,10 @@ def main():
         if arm == "tri_owner" and (args.routed_k is not None or args.block_size > 64):
             report["arms"][arm] = {"status": "unavailable", "reason": "KV owner supports exact layouts and L <= 64"}
             continue
-        if arm == "tri_grouped" and (gpu is None or args.heads == args.kv_heads):
+        if arm in CONTIGUOUS_ARMS and (gpu is None or args.routed_k is not None):
+            report["arms"][arm] = {"status": "unavailable", "reason": "contiguous context requires CUDA and exact layout"}
+            continue
+        if arm in GROUPED_ARMS and (gpu is None or args.heads == args.kv_heads):
             report["arms"][arm] = {"status": "unavailable", "reason": "grouped forward requires CUDA with Hq > Hkv"}
             continue
         gc.collect()
@@ -393,7 +402,8 @@ def main():
             else:
                 implementation = tri_attention_backend(qkv[0]) if arm in TRI_ARMS else arm
             if arm in TRI_ARMS:
-                result["forward_mode"] = ("grouped" if arm == "tri_grouped" else "scalar") if gpu else "torch"
+                result["forward_mode"] = ("grouped" if arm in GROUPED_ARMS else "scalar") if gpu else "torch"
+                result["context_addressing"] = "contiguous_with_indexed_fallback" if arm in CONTIGUOUS_ARMS else "indexed"
                 result["backward_mode"] = ("kv_owner" if arm == "tri_owner" else "atomic") if gpu else "torch_autograd"
             prepare = make_prepare(arm, args, data, qkv, upstream)
             cold, observed = observation(arm, prepare, qkv, dy, return_tensors=True, measured=False)
