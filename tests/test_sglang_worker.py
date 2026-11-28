@@ -433,6 +433,19 @@ def test_native_request_pool_release_drops_text_before_another_forward(native_wo
     assert pool.free is free
 
 
+def test_native_width_features_capture_first_slot_margin_across_head_chunks(native_worker):
+    worker = native_worker
+    worker.block_size = 4
+    worker._vela_verify_budget = NS(active_features=True, first_slot_margins=None)
+    hidden = torch.tensor([[1., 0.], [2., 1.], [2., 2.], [0., 1.], [3., 1.], [0., 4.], [1., 3.]])
+    head = NS(weight=torch.tensor([[1., 3.], [2., 2.], [0., 0.]]))
+    logits = hidden @ head.weight.T
+    got = worker._greedy_sample_from_vocab_parallel_head(hidden_states=hidden, lm_head=head, chunk_size=4)
+    assert torch.equal(got, logits.argmax(dim=-1))
+    best = logits[::3].topk(2).values
+    torch.testing.assert_close(worker._vela_verify_budget.first_slot_margins, best[:, 0] - best[:, 1])
+
+
 def test_native_attention_route_uses_committed_query_hook(native_worker):
     from vlm_dflash.serving._sglang_visual_route import NativeVisualRouter, VisualRoute
 

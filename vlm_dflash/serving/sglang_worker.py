@@ -12,7 +12,9 @@ from weakref import WeakKeyDictionary, WeakMethod, WeakSet, ref
 import torch
 
 from ._sglang_proposal_graph import ProposalGraph, ProposalGraphConfig, attend_packed_local, page_storage_signature
-from ._sglang_verify_budget import VERIFY_WIDTH_ENV, NativeVerifyBudget, VerificationWidths, accept_verified_prefix
+from ._sglang_verify_budget import (
+    VERIFY_CALIBRATION_ENV, VERIFY_WIDTH_ENV, NativeVerifyBudget, accept_verified_prefix, verification_policy,
+)
 from ._sglang_visual_route import BACKEND_ENV, ROUTE_ENV, NativeVisualRouter, VisualRoute
 from .native_visual_kv import NativeVisualRound, borrow_sglang_visual_round
 
@@ -518,9 +520,16 @@ class _VelaWorker:
             graph = get_exec().graph.cuda_graph_config
             if graph.decode.backend != "disabled" or graph.prefill.backend != "disabled":
                 raise ValueError("Native compact verification requires eager FlashInfer target execution.")
-            self._vela_verify_budget.policy.widths((), self.block_size)
+            self._vela_verify_budget.verify_block_size(self.block_size)
+            self._vela_verify_budget.validate_runtime(
+                server_args, target_runner.dtype, os.environ.get(ROUTE_ENV), self._vela_route_backend,
+            )
+            self._vela_verify_budget.hardware = torch.cuda.get_device_name(target_worker.device)
             self._vela_verify_budget.install(self, target_runner)
         route = self._vela_route
+        if (self._vela_verify_budget is not None and self._vela_verify_budget.capture_features
+                and (route is None or route.mode != "attention" or self._vela_route_backend != "triton")):
+            raise ValueError("Native calibrated verification requires live Triton attention routing.")
         if route is not None and route.mode == "attention":
             graph = get_exec().graph.cuda_graph_config
             if graph.decode.backend not in ("disabled", "full") or graph.prefill.backend != "disabled":
@@ -541,7 +550,7 @@ class _VelaWorker:
 
     def _vela_configure(self, layers):
         self._vela_layers = layers
-        widths = VerificationWidths.parse(os.environ.get(VERIFY_WIDTH_ENV))
+        widths = verification_policy(os.environ.get(VERIFY_WIDTH_ENV), os.environ.get(VERIFY_CALIBRATION_ENV))
         self._vela_verify_budget = None if widths is None else NativeVerifyBudget(widths)
         self._vela_route = VisualRoute.parse(os.environ.get(ROUTE_ENV))
         self._vela_route_backend = os.environ.get(BACKEND_ENV, "torch")
@@ -709,6 +718,32 @@ class _VelaWorker:
         tokens, committed = _commit_accept(candidates, accepted, bonus)
         return accepted, committed, bonus, tokens, prefix_lens + committed.to(prefix_lens.dtype)
 
+    def _greedy_sample_from_vocab_parallel_head(self, *, hidden_states, lm_head, chunk_size=256):
+        budget = self._vela_verify_budget
+        weight = getattr(lm_head, "weight", None)
+        shard = getattr(lm_head, "shard_indices", None)
+        if (budget is None or not budget.active_features or not isinstance(weight, torch.Tensor)
+                or weight.ndim != 2 or (shard is not None and shard.num_added_elements)):
+            return super()._greedy_sample_from_vocab_parallel_head(
+                hidden_states=hidden_states, lm_head=lm_head, chunk_size=chunk_size,
+            )
+        base = weight if shard is None else weight[:shard.num_org_elements]
+        offset = 0 if shard is None else shard.org_vocab_start_index
+        if base.size(0) < 2:
+            return super()._greedy_sample_from_vocab_parallel_head(
+                hidden_states=hidden_states, lm_head=lm_head, chunk_size=chunk_size,
+            )
+        offered = self.block_size - 1
+        chunk_size = max(int(chunk_size), 1024) if shard is not None else int(chunk_size)
+        tokens, margins = [], []
+        for start in range(0, hidden_states.size(0), chunk_size):
+            logits = hidden_states[start:start + chunk_size].to(base.dtype) @ base.T
+            tokens.append(logits.argmax(-1) + offset)
+            top = logits[(-start) % offered::offered].topk(2, dim=1).values.float()
+            margins.append(top[:, 0] - top[:, 1])
+        budget.first_slot_margins = torch.cat(margins)
+        return torch.cat(tokens)
+
     def _append_target_hidden_to_draft_kv_by_loc(
         self,
         *,
@@ -743,6 +778,9 @@ class _VelaWorker:
                 "VelaServe requires the current SGLang request and page row order."
             )
         block_size = self.block_size
+        if self._vela_router is not None and self._vela_verify_budget is not None:
+            lengths = [self._vela_text.requests[request].prefix_len for request in batch.reqs]
+            self._vela_router.measure_mass = self._vela_verify_budget.begin_proposal(lengths)
         round_ = self._vela_text.proposal(
             self.model_runner, batch, self._vela_layers, block_size, self._vela_route, self._vela_router,
         )

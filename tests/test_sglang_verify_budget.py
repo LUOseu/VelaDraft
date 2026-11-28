@@ -44,3 +44,80 @@ def test_visual_router_reads_last_committed_query_in_packed_coordinates():
     got = router.take(torch.tensor([1, 3, 2]), 4, 3, packed=layout)
     assert torch.equal(got, packed_queries[[0, 3, 5]])
     assert router.pending is None
+
+
+def test_calibrated_native_widths_require_exact_profile_and_use_current_features(tmp_path):
+    from types import SimpleNamespace
+
+    from vlm_dflash.utils import sha256_file
+    from vlm_dflash.serving._sglang_verify_budget import NativeCalibratedWidths
+    from vlm_dflash.serving.calibrated_verification import (
+        VerificationObservation, VerifierCostProfile, fit_verification_calibration,
+    )
+
+    obs = [VerificationObservation(.8, 3., 3, 3)] * 8 + [VerificationObservation(.1, 0., 3, 0)] * 8
+    fit = fit_verification_calibration(obs, calibration_id="test")
+    profile = VerifierCostProfile("test-gpu", 2, "prefix-le-512", "test-native", {0: 1., 3: 1.1, 6: 5.})
+    target, draft = tmp_path / "target", tmp_path / "draft"
+    target.mkdir()
+    draft.mkdir()
+    (target / "config.json").write_text('{"type":"target"}')
+    (draft / "config.json").write_text('{"type":"draft"}')
+    (draft / "model.safetensors").write_bytes(b"test weights")
+    policy = NativeCalibratedWidths.from_payload({
+        "format": "sglang-native-width-policy-v1", "block_size": 4, "context_bucket_tokens": 512,
+        "calibration": fit.to_payload(), "profiles": [profile.to_payload()],
+        "runtime_identity": {"target_config_sha256": sha256_file(target / "config.json"),
+                             "draft_config_sha256": sha256_file(draft / "config.json"),
+                             "draft_checkpoint_sha256": sha256_file(draft / "model.safetensors"),
+                             "dtype": "bfloat16", "page_size": 16,
+                             "visual_route": "attention:32:33", "visual_route_backend": "triton"},
+    })
+    assert policy.profile_for("test-gpu", [60, 370]) == profile
+    assert policy.profile_for("wrong-gpu", [60, 370]) is None
+    assert policy.profile_for("test-gpu", [60, 513]) is None
+    assert policy.widths_from_features(profile, [(0.8, 3.), (0.1, 0.)]) == (4, 1)
+    assert policy.widths_from_features(profile, [(0.1, 0.), (0.8, 3.)]) == (1, 4)
+    args = SimpleNamespace(model_path=target, speculative_draft_model_path=draft, page_size=16)
+    policy.validate_runtime(args, torch.bfloat16, "attention:32:33", "triton")
+    with pytest.raises(ValueError, match="visual_route"):
+        policy.validate_runtime(args, torch.bfloat16, "attention:32:17", "triton")
+
+
+def test_visual_mass_uses_full_causal_normalizer_and_per_head_aggregation():
+    from vlm_dflash.serving._sglang_visual_route import visual_probability_mass
+
+    full = torch.tensor([[[0., 0., 0., 0.], [0., 0., 0., -torch.inf]]])
+    subset = full[..., :2]
+    torch.testing.assert_close(visual_probability_mass(full, subset), torch.tensor([(0.5 + 2/3) / 2]))
+    masked = torch.full_like(full, -torch.inf)
+    assert visual_probability_mass(masked, masked[..., :2]).tolist() == [0.]
+
+
+def test_native_cost_fit_consumes_engine_device_name():
+    import json
+
+    from research.vela_v2_sglang_calibrated_budget_4090.fit import fit
+
+    report = {
+        "status": "complete", "device": {"name": "native-gpu"},
+        "configuration": {"speculative_dflash_block_size": 8, "dtype": "bfloat16", "page_size": 16},
+        "environment": {"VELA_SGLANG_VISUAL_ROUTE": "attention:32:33", "VELA_SGLANG_VISUAL_ROUTE_BACKEND": "triton"},
+        "target_config_sha256": "target", "draft_config_sha256": "draft", "draft_checkpoint_sha256": "weights",
+        "session_images": {"train": "image-hash"},
+        "cases": [{"server_info_after": {"scheduler_states": [
+            {"velaserve": {"verify_budget": {"target_rows": 8, "rectangular_rows": 8}}},
+        ]}}],
+    }
+    obs = {"prior_visual_mass": .3, "first_slot_margin": 1., "offered_width": 7, "accepted_prefix": 2}
+    rows = ["VELA_NATIVE_OBSERVATION " + json.dumps(obs)]
+    for total in (1, 7):
+        for elapsed in (24., 26.):
+            rows.append("VELA_NATIVE_PROFILE " + json.dumps({
+                "batch": 1, "context_bound": 512, "drafted_slots": total, "target_rows": total + 1,
+                "milliseconds": elapsed,
+            }))
+    policy = fit(report, "\n".join(rows))
+    profile, = policy["profiles"]
+    assert profile["hardware"] == "native-gpu"
+    assert profile["cost_by_total"] == [[1, .025], [7, .025]]

@@ -27,7 +27,7 @@ from vlm_dflash.eval.native_video import (
 )
 from vlm_dflash.eval.video_mme import load_video_mme
 from vlm_dflash.serving._sglang_proposal_graph import BATCHES_ENV, DEFAULT_CAPACITY, TEXT_ENV, VISUAL_ENV
-from vlm_dflash.serving._sglang_verify_budget import VERIFY_WIDTH_ENV, VerificationWidths
+from vlm_dflash.serving._sglang_verify_budget import VERIFY_CALIBRATION_ENV, VERIFY_WIDTH_ENV, VerificationWidths
 from vlm_dflash.serving._sglang_visual_route import BACKEND_ENV, ROUTE_ENV, VisualRoute
 
 FORMAT = "veladraft-native-visual-sglang-load-v1"
@@ -138,6 +138,7 @@ def engine_configuration(args):
         ROUTE_ENV: visual_route,
         BACKEND_ENV: getattr(args, "visual_route_backend", None),
         VERIFY_WIDTH_ENV: getattr(args, "verify_width_by_visual", None),
+        VERIFY_CALIBRATION_ENV: str(args.verify_calibrated_policy.resolve()) if getattr(args, "verify_calibrated_policy", None) else None,
     }
 
 
@@ -521,7 +522,9 @@ def parse_args(argv=None):
     parser.add_argument("--visual-route", help="Borrowed rows selected by stride:N or attention:N[:layer].")
     parser.add_argument("--visual-route-backend", choices=("torch", "triton"),
                         help="Scoring backend for attention routing. Defaults to torch.")
-    parser.add_argument("--verify-width-by-visual", help="Compact eager verification: visual-threshold:short-drafts:long-drafts.")
+    verify = parser.add_mutually_exclusive_group()
+    verify.add_argument("--verify-width-by-visual", help="Compact eager verification: visual-threshold:short-drafts:long-drafts.")
+    verify.add_argument("--verify-calibrated-policy", type=Path, help="Native compact verification calibration and measured profiles.")
     parser.add_argument("--engine-options", type=Path, help="Local JSON file with additional SGLang Engine options.")
     parser.add_argument("--limit", type=int, help="Number of prepared sessions to cycle through. Images default to 16.")
     parser.add_argument("--requests", type=int, default=128, help="Number of offered requests per workload.")
@@ -586,6 +589,10 @@ def parse_args(argv=None):
             parser.error(str(error))
         if args.arm != "borrowed" or args.target_graph:
             parser.error("--verify-width-by-visual requires borrowed DFlash with eager FlashInfer target execution")
+    if args.verify_calibrated_policy is not None:
+        if (args.arm != "borrowed" or args.target_graph or args.visual_route is None
+                or route.mode != "attention" or args.visual_route_backend != "triton"):
+            parser.error("--verify-calibrated-policy requires borrowed DFlash, eager FlashInfer target and live Triton attention routing")
     capacities = (args.proposal_graph_text, args.proposal_graph_visual)
     if any(value is not None and value < 1 for value in capacities):
         parser.error("Proposal graph token capacities must be positive")

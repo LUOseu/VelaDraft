@@ -2,11 +2,22 @@
 
 from collections import Counter
 from dataclasses import dataclass, replace
+import json
+from pathlib import Path
 
 import torch
 
+from ..utils import sha256_file
+from .calibrated_verification import (
+    UnsupportedVerifierProfileError,
+    VerificationCalibration,
+    VerificationRequest,
+    VerifierCostProfile,
+    select_verification_widths,
+)
 
 VERIFY_WIDTH_ENV = "VELA_SGLANG_VERIFY_WIDTH_BY_VISUAL"
+VERIFY_CALIBRATION_ENV = "VELA_SGLANG_VERIFY_CALIBRATED_POLICY"
 
 
 def _compact_count(value, count):
@@ -35,6 +46,75 @@ class VerificationWidths:
         if max(self.shorter, self.longer) >= block_size:
             raise ValueError("The draft width must fit in the configured block after its anchor.")
         return tuple(1 + (self.longer if n >= self.visual_threshold else self.shorter) for n in visual_lengths)
+
+
+@dataclass(frozen=True)
+class NativeCalibratedWidths:
+    block_size: int
+    context_bucket_tokens: int
+    calibration: VerificationCalibration
+    profiles: dict
+    runtime_identity: dict
+
+    @classmethod
+    def from_payload(cls, payload):
+        if payload.get("format") != "sglang-native-width-policy-v1":
+            raise ValueError("Unrecognized native width policy format.")
+        block = payload["block_size"]
+        bucket = payload["context_bucket_tokens"]
+        if type(block) is not int or block < 2 or type(bucket) is not int or bucket < 1:
+            raise ValueError("The native policy requires a block and a positive context bucket.")
+        profiles = {}
+        for entry in payload["profiles"]:
+            profile = VerifierCostProfile.from_payload(entry)
+            key = (profile.hardware, profile.batch_size, profile.context_bucket)
+            if key in profiles or max(profile.cost_by_total) > profile.batch_size * (block - 1):
+                raise ValueError("Duplicate native profile or measured total larger than its draft block.")
+            profiles[key] = profile
+        if not profiles:
+            raise ValueError("The native policy requires measured verifier cost profiles.")
+        identity = payload["runtime_identity"]
+        if set(identity) != {"target_config_sha256", "draft_config_sha256", "draft_checkpoint_sha256",
+                             "dtype", "page_size", "visual_route", "visual_route_backend"}:
+            raise ValueError("Missing native verifier calibration runtime identity.")
+        calibration = VerificationCalibration.from_payload(payload["calibration"])
+        return cls(block, bucket, calibration, profiles, identity)
+
+    def validate_runtime(self, server_args, target_dtype, route, route_backend):
+        target = Path(server_args.model_path)
+        draft = Path(server_args.speculative_draft_model_path)
+        runtime = {
+            "target_config_sha256": sha256_file(target / "config.json"),
+            "draft_config_sha256": sha256_file(draft / "config.json"),
+            "draft_checkpoint_sha256": sha256_file(draft / "model.safetensors"),
+            "dtype": str(target_dtype).removeprefix("torch."),
+            "page_size": server_args.page_size,
+            "visual_route": route,
+            "visual_route_backend": route_backend,
+        }
+        mismatch = [key for key in runtime if self.runtime_identity[key] != runtime[key]]
+        if mismatch:
+            raise ValueError("Native verification policy configuration differs at: " + ", ".join(mismatch))
+
+    def profile_for(self, hardware, lengths):
+        bound = ((max(lengths) + self.context_bucket_tokens - 1) // self.context_bucket_tokens) * self.context_bucket_tokens
+        return self.profiles.get((hardware, len(lengths), f"prefix-le-{bound}"))
+
+    def widths_from_features(self, profile, features):
+        requests = [VerificationRequest(mass, margin, 0, self.block_size - 1) for mass, margin in features]
+        selection = select_verification_widths(
+            self.calibration, requests, capacity=len(requests) * (self.block_size - 1),
+            hardware=profile.hardware, context_bucket=profile.context_bucket, profile=profile,
+        )
+        return tuple(width + 1 for width in selection.allocation.widths)
+
+
+def verification_policy(widths, policy_path):
+    if policy_path is None:
+        return VerificationWidths.parse(widths)
+    if widths is not None:
+        raise ValueError("Select one native verification-width policy.")
+    return NativeCalibratedWidths.from_payload(json.loads(Path(policy_path).read_text()))
 
 
 @dataclass(frozen=True)
@@ -72,9 +152,35 @@ def accept_verified_prefix(candidates, target_top1, layout):
     return accepted, bonus
 
 
+def compact_forward_batch(batch, runner, layout):
+    from sglang.srt.speculative.ragged_verify import RaggedVerifyLayout
+
+    indices = layout.rows
+    tokens, positions = batch.input_ids[indices], batch.positions[indices]
+    ragged = RaggedVerifyLayout.from_verify_lens(
+        verify_lens_cpu=layout.widths, device=tokens.device, grid=(tokens.numel(),),
+    )
+    spec = replace(batch.spec_info, draft_token=tokens, positions=positions,
+                   ragged_verify_layout=ragged, kv_loc_cols=indices)
+    compact = replace(
+        batch, input_ids=tokens, positions=positions, spec_info=spec,
+        mrope_positions=batch.mrope_positions.index_select(-1, indices),
+        forward_metadata_ready=False, can_run_decode_cuda_graph=False,
+        num_token_non_padded=_compact_count(batch.num_token_non_padded, tokens.numel()),
+        global_num_token_non_padded=_compact_count(batch.global_num_token_non_padded, tokens.numel()),
+        global_num_token_non_padded_cpu=tokens.numel(),
+    )
+    batch.kv_loc_plan.bind(compact, runner.kv_index_translator, cols=indices)
+    return compact
+
+
 class NativeVerifyBudget:
     def __init__(self, policy):
         self.policy = policy
+        self.capture_features = isinstance(policy, NativeCalibratedWidths)
+        self.hardware = None
+        self.calibrated_batches = self.unprofiled_batches = 0
+        self.profile_histogram = Counter()
         self.clear()
         self.compacted_batches = self.mixed_batches = self.fallback_batches = 0
         self.target_rows = self.rectangular_rows = 0
@@ -83,6 +189,53 @@ class NativeVerifyBudget:
     def clear(self):
         self.layout = self.logits = None
         self.last_widths = None
+        self.profile = None
+        self.active_features = False
+        self.first_slot_margins = None
+
+    def verify_block_size(self, block):
+        if isinstance(self.policy, NativeCalibratedWidths):
+            if self.policy.block_size != block:
+                raise ValueError("The calibrated width policy has a different draft block size.")
+        else:
+            self.policy.widths((), block)
+
+    def validate_runtime(self, server_args, target_dtype, route, route_backend):
+        if isinstance(self.policy, NativeCalibratedWidths):
+            self.policy.validate_runtime(server_args, target_dtype, route, route_backend)
+
+    def begin_proposal(self, lengths):
+        if not self.capture_features:
+            return False
+        if isinstance(self.policy, NativeCalibratedWidths):
+            self.profile = self.policy.profile_for(self.hardware, lengths)
+            self.active_features = self.profile is not None
+        else:
+            self.active_features = True
+        return self.active_features
+
+    def features(self, router):
+        if self.first_slot_margins is None or router.batch_visual_mass is None:
+            return None
+        return torch.stack((router.batch_visual_mass, self.first_slot_margins), dim=1).tolist()
+
+    def widths_for_batch(self, worker, requests):
+        block = worker.block_size
+        if isinstance(self.policy, VerificationWidths):
+            visual = [len(worker._vela_text.requests[req].visual_positions) for req in requests]
+            return self.policy.widths(visual, block)
+        features = self.features(worker._vela_router) if self.profile is not None else None
+        if features is not None:
+            try:
+                selected = self.policy.widths_from_features(self.profile, features)
+            except UnsupportedVerifierProfileError:
+                pass
+            else:
+                self.calibrated_batches += 1
+                self.profile_histogram[self.profile.measurement_id] += 1
+                return selected
+        self.unprofiled_batches += 1
+        return (block,) * len(requests)
 
     def stats(self):
         return {
@@ -90,6 +243,8 @@ class NativeVerifyBudget:
             "fallback_batches": self.fallback_batches, "target_rows": self.target_rows,
             "rectangular_rows": self.rectangular_rows,
             "draft_width_histogram": dict(self.width_histogram),
+            "calibrated_batches": self.calibrated_batches, "unprofiled_batches": self.unprofiled_batches,
+            "profile_histogram": dict(self.profile_histogram),
         }
 
     def _record(self, widths, block):
@@ -99,8 +254,6 @@ class NativeVerifyBudget:
         self.width_histogram.update(width - 1 for width in widths)
 
     def install(self, worker, runner):
-        from sglang.srt.speculative.ragged_verify import RaggedVerifyLayout
-
         processor = worker._target_logits_processor
         if processor is None or not processor.defer_verify_gather:
             raise ValueError("Native compact verification requires SGLang's deferred greedy verifier interface.")
@@ -132,9 +285,7 @@ class NativeVerifyBudget:
                 self.fallback_batches += 1
                 self._record((block,) * count, block)
                 return output
-            widths = self.policy.widths(
-                [len(worker._vela_text.requests[req].visual_positions) for req in schedule.reqs], block,
-            )
+            widths = self.widths_for_batch(worker, schedule.reqs)
             if len(widths) != count or batch.input_ids.numel() != count * block:
                 raise RuntimeError("Native compact verification requires a dense request-major input block.")
             if min(widths) == block:
@@ -143,25 +294,10 @@ class NativeVerifyBudget:
                 return output
 
             layout = PackedRows.make(widths, block, batch.input_ids.device)
-            indices = layout.rows
-            tokens, positions = batch.input_ids[indices], batch.positions[indices]
-            ragged = RaggedVerifyLayout.from_verify_lens(
-                verify_lens_cpu=widths, device=tokens.device, grid=(tokens.numel(),),
-            )
-            spec = replace(batch.spec_info, draft_token=tokens, positions=positions,
-                           ragged_verify_layout=ragged, kv_loc_cols=indices)
-            compact = replace(
-                batch, input_ids=tokens, positions=positions, spec_info=spec,
-                mrope_positions=batch.mrope_positions.index_select(-1, indices),
-                forward_metadata_ready=False, can_run_decode_cuda_graph=False,
-                num_token_non_padded=_compact_count(batch.num_token_non_padded, tokens.numel()),
-                global_num_token_non_padded=_compact_count(batch.global_num_token_non_padded, tokens.numel()),
-                global_num_token_non_padded_cpu=tokens.numel(),
-            )
-            batch.kv_loc_plan.bind(compact, runner.kv_index_translator, cols=indices)
+            compact = compact_forward_batch(batch, runner, layout)
             output = original_forward(compact, *args, **kwargs)
             fields = output.logits_output
-            if output.can_run_graph or fields.next_token_logits.size(0) != tokens.numel():
+            if output.can_run_graph or fields.next_token_logits.size(0) != layout.rows.numel():
                 raise RuntimeError("Target returned an unexpected compact verifier output.")
             fields.hidden_states = layout.restore(fields.hidden_states)
             self.layout, self.logits = layout, fields.next_token_logits

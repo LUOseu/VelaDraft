@@ -68,6 +68,27 @@ def test_batched_router_resolves_mixed_requests_in_native_row_order():
     actual = triton.select_batch(runner, batch, requests)
     assert torch.equal(actual, expected)
     assert eager.calls == triton.calls == 3
+    triton.measure_mass = True
+    for request, context in zip(requests, (55, 5, 30, 4)):
+        request.prefix_len = context
+    with_mass = triton.select_batch(runner, batch, requests)
+    assert torch.equal(with_mass, expected)
+    dense_mass = []
+    for row, pool_id, prefix in zip(requests, (4, 3, 5, 1), (55, 5, 30, 4)):
+        if not row.visual_positions:
+            dense_mass.append(key.new_zeros((), dtype=torch.float32))
+            continue
+        seen = set()
+        positions = []
+        for index, slot in enumerate(table[pool_id, :prefix].tolist()):
+            if slot >= 16 and slot not in seen:
+                positions.append(index)
+                seen.add(slot)
+        ids = torch.tensor(positions, device="cuda", dtype=torch.long)
+        keys = key[table[pool_id, ids]].float().permute(1, 2, 0)
+        probability = (row.route_query.float().view(2, 2, 32) @ keys * triton.scale).softmax(-1)
+        dense_mass.append(probability[..., ids < len(row.visual_positions)].sum(-1).mean())
+    torch.testing.assert_close(triton.batch_visual_mass, torch.stack(dense_mass), atol=1e-5, rtol=1e-5)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None, reason="requires NVIDIA CUDA")
