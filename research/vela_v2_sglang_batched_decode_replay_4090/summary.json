@@ -1,0 +1,82 @@
+{
+  "arms": {
+    "reference-2": {
+      "seconds": 82.63280938379467,
+      "target_rows": 372,
+      "tokens_per_second": 3.09804304015597,
+      "tpot_p50_ms": 295.5582642277318,
+      "verify_rounds": 186,
+      "video_mme_correct": 3
+    },
+    "reference-8": {
+      "seconds": 80.4101859498769,
+      "target_rows": 1136,
+      "tokens_per_second": 3.183676259119407,
+      "tpot_p50_ms": 280.82392256825216,
+      "verify_rounds": 142,
+      "video_mme_correct": 3
+    },
+    "reference-ar": {
+      "seconds": 78.12815657258034,
+      "tokens_per_second": 3.276667609099139,
+      "tpot_p50_ms": 217.38695269007056,
+      "video_mme_correct": 3
+    },
+    "replay-2": {
+      "replayed_batches": 120,
+      "replayed_rows": 372,
+      "seconds": 75.3782884851098,
+      "target_rows": 372,
+      "tokens_per_second": 3.3962034047850547,
+      "tpot_p50_ms": 242.28454140266257,
+      "verify_rounds": 186,
+      "video_mme_correct": 3
+    },
+    "replay-8": {
+      "replayed_batches": 94,
+      "replayed_rows": 1128,
+      "seconds": 73.995357260108,
+      "target_rows": 1128,
+      "tokens_per_second": 3.4596765186241414,
+      "tpot_p50_ms": 236.7102447010222,
+      "verify_rounds": 141,
+      "video_mme_correct": 3
+    }
+  },
+  "replay_width_equality": {
+    "exact_requests": 4,
+    "first_differences": []
+  },
+  "vs_deterministic_ar": {
+    "reference-2": {
+      "exact_requests": 3,
+      "first_differences": [
+        {
+          "actual_id": 22,
+          "position": 21,
+          "reference_id": 23,
+          "session": "625-1"
+        }
+      ]
+    },
+    "reference-8": {
+      "exact_requests": 3,
+      "first_differences": [
+        {
+          "actual_id": 22,
+          "position": 21,
+          "reference_id": 23,
+          "session": "625-1"
+        }
+      ]
+    },
+    "replay-2": {
+      "exact_requests": 4,
+      "first_differences": []
+    },
+    "replay-8": {
+      "exact_requests": 4,
+      "first_differences": []
+    }
+  }
+}
