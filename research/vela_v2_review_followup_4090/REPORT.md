@@ -13,6 +13,8 @@ ChartQA 和 COCO 离线特征使用发布版 Qwen3-VL-8B DFlash。基线和组�
 
 四个窗口的逐步 loss 相同。组合的 accuracy 最大绝对差为 0.00221，梯度范数最大绝对差为 0.00273。全进程时长还包括加载、预热、编译及结果摘要。本轮复用了主机已有的 Inductor 缓存。长期任务可以用这组组合做下一轮等时收敛对照，短实验先量化编译启动成本。 [逐步指标](raw/stack/stacked-a_updates.jsonl.gz) · [编译单开关对照](../vela_v2_scale_4090/REPORT.md#草稿器层编译) · [延迟读取单开关对照](../vela_v2_review_4090/REPORT.md)
 
+固定 8×8、每次更新 64 个样本时，保持延后读取指标并单独开启层编译，稳态吞吐增加 8.2%，峰值 allocated 降低 0.84 GiB。首次编译与缓存复用的窗外成本分别增加 15.06 s 和 6.39 s。 [8×8 独立复测](compile64/REPORT.md)
+
 ## 真实长视频训练
 
 使用 Video-MME `625` 的 512 帧捕获，包含 67,584 个视频 token 和 70,334 个总位置。沿用已归档的冻结头和离线特征，普通 trainer 处理完整序列。每一步对同一段视频取 16 个锚点块，共有 112 个监督位置。两臂都采用微批 1、累积 1、fused AdamW、mmap、原地 CE 512 和延后读取指标。VelaAttn 使用 GQA 打包、连续地址选项和 KV owner 反向。每个进程预热 2 步后测 6 步，按 Flex、Vela、Vela、Flex 排列。 [视频捕获报告](../vela_v2_long_capture_4090/REPORT.md) · [捕获摘要](raw/video/capture_summary.json.gz)

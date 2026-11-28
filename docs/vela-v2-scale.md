@@ -14,12 +14,13 @@ V2 现在可用同一份 DFlash checkpoint 启动整步吞吐对照、EDR 到分
 
 短样本更新的运行起点是 CUDA fused AdamW、mmap 特征和 CE 512。按原拟定的有效 batch 选择物理微批和梯度累积。每个对照使用同一初始权重、数据顺序和监督位置定义，并归档实际消费的样本与位置数。采集吞吐时把目标捕获、缓存生成和训练更新分别计时。端到端收敛曲线用三部分实际耗时之和作横轴。
 
-短图的 8×2 PyTorch 对照可用 `train.compile_draft_layers=true` 和 `train.defer_step_metrics=true` 复现，稳态吞吐比同配置 eager 提高 12.6%。普通 trainer 读取 67,584 视频 token 时，FlexAttention 和精确 VelaAttn 的整步吞吐相差约 0.6%。 [4090 整步复测](../research/vela_v2_review_followup_4090/REPORT.md)
+短图的 8×2 PyTorch 对照可用 `train.compile_draft_layers=true` 和 `train.defer_step_metrics=true` 复现，稳态吞吐比同配置 eager 提高 12.6%。固定 8×8 且两臂均延后读取指标时，单独编译草稿层提高稳态吞吐 8.2%，峰值下降 0.84 GiB。选择编译时单独记录首次或复用缓存的启动成本。普通 trainer 读取 67,584 视频 token 时，FlexAttention 和精确 VelaAttn 的整步吞吐相差约 0.6%。 [4090 整步复测](../research/vela_v2_review_followup_4090/REPORT.md) · [8×8 编译对照](../research/vela_v2_review_followup_4090/compile64/REPORT.md)
 
 ```bash
 vlm-dflash train --config "$CONFIG" --features "$FEATURES" \
   --set train.micro_batch_size=8 --set train.grad_accumulation_steps=8 \
   --set train.optimizer_fused=true --set train.offline_feature_mmap=true \
+  --set train.defer_step_metrics=true \
   --set drafter.anchor_layout=compact --set drafter.ce_backward=inplace --set drafter.ce_chunk_size=512
 ```
 
