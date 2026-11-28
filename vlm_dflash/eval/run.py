@@ -462,7 +462,7 @@ def evaluate(
         # checkpoints older than the tag). Training/feature provenance only:
         # eval itself always uses the live target.
         "checkpoint_feature_modes": checkpoint_feature_modes,
-        "al_definition": "AL = new_tokens / target_verification_steps (bonus-token-inclusive tokens per target forward)",
+        "al_definition": "AL = new_tokens / verification_rounds (including correction and bonus tokens)",
         "settings": {
             "num_prompts": len(rows),
             "workload": workload,
