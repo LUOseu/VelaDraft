@@ -226,6 +226,34 @@ def _decision_at(replay, index):
     }
 
 
+def _concurrent_logprob_replay(folder):
+    names = {"native_ar": "vllm_delta_trace_ar", "vela_native_projected": "vllm_delta_trace_projected",
+             "vela_native_borrowed": "vllm_delta_trace_borrowed"}
+    result = _native_vllm_load(folder, names)
+    if result is None or result["status"] != "complete":
+        return result
+    reference = _load(folder, names["native_ar"])
+    result["trace"] = reference["logprob_trace"]
+    result["runtime_controls"] = _load(folder, "vllm_delta_trace_controls")
+    for arm, name in names.items():
+        observed = _load(folder, name)
+        assert observed["logprob_trace"] == reference["logprob_trace"]
+        for base, trial, summary in zip(reference["cases"], observed["cases"], result["arms"][arm], strict=True):
+            expected = {row["id"]: row for row in base["requests"]}
+            rows = {row["id"]: row for row in trial["requests"]}
+            for failure in summary["failures"]:
+                key = failure["id"]
+                if "index" not in failure or not {"logprobs", "prompt_token_ids"} <= rows[key].keys():
+                    continue
+                assert expected[key]["prompt_token_ids"] == rows[key]["prompt_token_ids"]
+                index = failure["index"]
+                for row in (expected[key], rows[key]):
+                    assert len(row["logprobs"]) == len(row["tokens"])
+                failure["ar_decision"] = _decision_at(expected[key], index)
+                failure["observed_decision"] = _decision_at(rows[key], index)
+    return result
+
+
 def _native_logprob_replay(folder, prefix="vllm_replay", names=("ar", "projected", "borrowed", "adapted")):
     available = {arm: _load(folder, f"{prefix}_{arm}") for arm in names
                  if (folder / f"{prefix}_{arm}.json.gz").exists()}
@@ -284,10 +312,13 @@ def _native_logprob_replay(folder, prefix="vllm_replay", names=("ar", "projected
     return result
 
 
-def _native_draft_head_batch(folder):
-    names = [f"{rep}-{width}" for rep in ("projected", "borrowed") for width in (1, 16)]
-    available = {arm: _load(folder, f"vllm_head_batch_{arm}") for arm in names
-                 if (folder / f"vllm_head_batch_{arm}.json.gz").exists()}
+def _native_draft_batch(folder, stage, batched_width):
+    widths = (1, batched_width)
+    prefix = f"vllm_{stage}_batch"
+    counter = f"draft_{stage}"
+    names = [f"{rep}-{width}" for rep in ("projected", "borrowed") for width in widths]
+    available = {arm: _load(folder, f"{prefix}_{arm}") for arm in names
+                 if (folder / f"{prefix}_{arm}.json.gz").exists()}
     if not available:
         return None
     if set(available) != set(names) or any(run["status"] != "complete" for run in available.values()):
@@ -295,7 +326,7 @@ def _native_draft_head_batch(folder):
     result = {"status": "complete", "arms": {}}
     for rep in ("projected", "borrowed"):
         baseline = available[f"{rep}-1"]
-        for width in (1, 16):
+        for width in widths:
             arm = f"{rep}-{width}"
             item = available[arm]
             assert item["arm"] == baseline["arm"] == f"vela_native_{rep}"
@@ -317,15 +348,17 @@ def _native_draft_head_batch(folder):
                     same += row["status"] == other["status"] == "completed" and row["tokens"] == other["tokens"]
                 before = case["worker_before"]["draft"]
                 after = case["worker_after"]["draft"]
-                assert before["draft_head_batch_size"] == after["draft_head_batch_size"] == width
+                assert before[f"{counter}_batch_size"] == after[f"{counter}_batch_size"] == width
+                if stage == "forward":
+                    assert before["draft_head_batch_size"] == after["draft_head_batch_size"] == 16
                 summary = case["summary"]
                 cases.append({
                     "workload": case["workload"], "completed": summary["completed"],
                     "token_exact_vs_unbatched": same, "output_tokens_per_second": summary["output_tokens_per_second"],
                     "completed_output_tokens": summary["completed_output_tokens"],
                     "proposal_requests": after["proposal_requests"] - before["proposal_requests"],
-                    "draft_head_calls": after["draft_head_calls"] - before["draft_head_calls"],
-                    "draft_head_max_rows_per_call_to_date": after["draft_head_max_rows_per_call"],
+                    f"{counter}_calls": after[f"{counter}_calls"] - before[f"{counter}_calls"],
+                    f"{counter}_max_rows_per_call_to_date": after[f"{counter}_max_rows_per_call"],
                     "allocated_target_kv_blocks": case["worker_after"]["native_kv_blocks"],
                     "peak_private_visual_rows_to_date": after["peak_private_visual_rows_at_proposal_boundary"],
                     "ttft_p99_ms": summary["ttft_ms"]["p99"], "tpot_p99_ms": summary["tpot_ms"]["p99"],
@@ -369,9 +402,12 @@ def summarize(folder):
     replay = _native_logprob_replay(folder)
     if replay is not None:
         result["native_logprob_replay"] = replay
-    head_batch = _native_draft_head_batch(folder)
+    head_batch = _native_draft_batch(folder, "head", 16)
     if head_batch is not None:
         result["native_draft_head_batch"] = head_batch
+    forward_batch = _native_draft_batch(folder, "forward", 8)
+    if forward_batch is not None:
+        result["native_draft_forward_batch"] = forward_batch
     invariant_replay = _native_logprob_replay(folder, "vllm_invariant_replay", ("ar", "borrowed"))
     if invariant_replay is not None:
         result["native_batch_invariance_replay"] = invariant_replay
@@ -382,7 +418,18 @@ def summarize(folder):
     if invariant_load is not None:
         invariant_load["runtime_controls"] = _load(folder, "vllm_invariant_load_controls")
         result["native_batch_invariance_load"] = invariant_load
-    for name in ("vllm_review_cpu", "vllm_review_cuda", "vela_continuation_cpu", "vllm_head_batch_cuda"):
+    delta_replay = _concurrent_logprob_replay(folder)
+    if delta_replay is not None:
+        result["native_concurrent_logprob_replay"] = delta_replay
+    invariant_forward = _native_vllm_load(folder, {
+        "native_ar": "vllm_invariant_forward_ar64", "vela_native_projected": "vllm_invariant_forward_projected64",
+        "vela_native_borrowed": "vllm_invariant_forward_borrowed64",
+    })
+    if invariant_forward is not None:
+        invariant_forward["runtime_controls"] = _load(folder, "vllm_invariant_forward_controls")
+        result["native_batch_invariance_forward_load"] = invariant_forward
+    for name in ("vllm_review_cpu", "vllm_review_cuda", "vela_continuation_cpu", "vllm_head_batch_cuda",
+                 "vllm_forward_batch_cuda"):
         if (folder / (name + ".xml.gz")).is_file():
             result["qa"][name] = _qa(folder, name)
     return result

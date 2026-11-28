@@ -58,6 +58,12 @@ For the head batching comparison, prepare projected and borrowed dispatches with
 
 For the concurrency-64 invariance comparison, enable `VLLM_BATCH_INVARIANT=1` for all processes and use the larger streaming command with `--concurrency 64 --poisson-rps --burst-size 0`. Use the two head-batched dispatches for the speculative arms. Use a single GPU job lock and wait for the preceding engine process to release its allocations before starting another engine.
 
+For the targeted streaming trace, keep the same concurrency-64 invariance workload and run two repeats with `--trace-logprobs 5 --trace-session-id coco-train-232223 --trace-session-id coco-train-459912`. The trace runs are diagnostics with native logprob collection. The JSON stores generated-token scores separately from output chunk timestamps and omits empty DELTA chunks from score rows.
+
+For the ragged draft-backbone comparison, prepare projected and borrowed dispatches with head batch size 16 and vary only `--draft-forward-batch-size` between 1 and 8. Use `--concurrency 16 64` with the same 16-image, 64-request workload as the head batch comparison and the ordinary eager controls. Compare `draft_forward_calls`, `draft_forward_max_rows_per_call`, native KV blocks and token arrays.
+
+For the combined invariance and ragged run, use `--concurrency 64` and the head-16/forward-8 dispatches. Set `VLLM_BATCH_INVARIANT=1` in the AR, projected and borrowed environments. The matching runtime controls are included with the raw streams.
+
 The operator and handoff tests run separately from the engine. The CUDA records here cover both worker fixtures, device cache ranges, projected and borrowed proposal geometry, the HF verifiers, visual readout, and sharded-training parity. [Final CUDA XML](raw/native_v2_final_cuda.xml.gz)
 
 ## Recompute the archived summaries

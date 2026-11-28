@@ -102,6 +102,21 @@ RTX 4090 使用同一公开 DFlash 权重和 16 张留出图，每次生成 32 �
 
 两条草稿路径的剩余分歧均出现在 `coco-train-232223` 的索引 7 或 `coco-train-459912` 的索引 28。小面板上的批量不变性修复覆盖了已知单条分歧，并发 64 的记录仍有四个请求与 AR 不同。保留两组结果供验证器回放和跨硬件复测。 [逐请求对照](summary.json)
 
+在同一并发 64 负载上再跑两个窗口，仅为上述两张图采集 DELTA 流原始 logprobs。两臂每窗均为 60/64 与 AR 一致。分歧处的 prompt token 和先前生成序列一致，投影和借用的候选分数也逐项相同。索引 7 的两个最高候选在 AR 相差 0.25 nats，在两臂打平。索引 28 的两个最高候选在 AR 打平，在两臂相差 0.25 nats。回放结果记录了分数和实际输出。目标隐藏状态与词表投影的各自影响仍待进一步拆分。 [AR trace](raw/vllm_delta_trace_ar.json.gz) · [投影 trace](raw/vllm_delta_trace_projected.json.gz) · [借用 trace](raw/vllm_delta_trace_borrowed.json.gz)
+
+### Ragged 草稿主干批处理
+
+保持 LM head 批大小 16，在每请求单独前向与最多 8 请求的主干前向间做配对。每组将真实上下文和历史统一填充，注意力屏蔽填充位置。各请求独立保留其已提交前缀和私有 KV。两种表示在并发 16 和 64 的全部请求均完成。 [投影 1](raw/vllm_forward_batch_projected-1.json.gz) · [投影 8](raw/vllm_forward_batch_projected-8.json.gz) · [借用 1](raw/vllm_forward_batch_borrowed-1.json.gz) · [借用 8](raw/vllm_forward_batch_borrowed-8.json.gz)
+
+| 并发 64 | 单请求主干 token/s | 批量主干 token/s | 主干调用数 | 目标 KV blocks | 与单请求主干输出一致 |
+|---|---:|---:|---:|---:|---:|
+| 投影 | 334.0 | 574.2 | 803 → 109 | 3,678 → 2,988 | 38/64 |
+| 借用 | 304.4 | 538.8 | 887 → 117 | 3,678 → 3,389 | 64/64 |
+
+借用在并发 16 与自身基线有 49/64 个请求一致，两个并发点的私有视觉行峰值均为 0。批量主干的临时 KV、投影和掩码缓冲计入引擎的显存准备。一致性列以同表示的单请求主干为参照。22 项 CUDA 专项通过。 [CUDA 测试](raw/vllm_forward_batch_cuda.xml.gz) · [完整对照](summary.json)
+
+三臂还以相同的并发 64 数据启用 `VLLM_BATCH_INVARIANT=1`。AR 为 564.7 token/s，投影批处理为 490.2 token/s，借用批处理为 470.7 token/s。三臂 TPOT P99 分别为 95.1、110.4、117.2 ms。原生目标块数分别为 4,722、3,000、3,401。两条草稿路径各有 60/64 与 AR 一致，首次分歧仍落在相同的两张图和索引 7、28。借用保持 0 个私有视觉行。 [AR](raw/vllm_invariant_forward_ar64.json.gz) · [投影](raw/vllm_invariant_forward_projected64.json.gz) · [借用](raw/vllm_invariant_forward_borrowed64.json.gz)
+
 ## 接线、训练与分片范围
 
 - SGLang 的转换器用真实公开 8B DFlash 权重生成 native config，校验 36 个张量和目标几何，源导出与转换后权重 SHA 相同。vLLM 分发目录携带原 checkpoint SHA。两边的 worker 接线通过代表性 batch 路由、拒绝后截断、请求重排、页指针身份和 CUDA 绑定对照。SGLang 原生进程和两套引擎的跨硬件接纳容量需独立验证。[SGLang 收据](raw/sglang_8b_bridge.json.gz) · [vLLM 分发信息](raw/vllm_8b_dispatch_config.json.gz)

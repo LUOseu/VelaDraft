@@ -454,6 +454,13 @@
       "errors": 0,
       "skipped": 0,
       "passed": 26
+    },
+    "vllm_forward_batch_cuda": {
+      "tests": 22,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "passed": 22
     }
   },
   "paired_round_cost": {
@@ -5202,6 +5209,163 @@
       ]
     }
   },
+  "native_draft_forward_batch": {
+    "status": "complete",
+    "arms": {
+      "projected-1": [
+        {
+          "workload": {
+            "id": "concurrency-16",
+            "mode": "closed",
+            "concurrency": 16
+          },
+          "completed": 64,
+          "token_exact_vs_unbatched": 64,
+          "output_tokens_per_second": 305.28242462141117,
+          "completed_output_tokens": 2048,
+          "proposal_requests": 805,
+          "draft_forward_calls": 805,
+          "draft_forward_max_rows_per_call_to_date": 1,
+          "allocated_target_kv_blocks": 3678,
+          "peak_private_visual_rows_to_date": 4205,
+          "ttft_p99_ms": 676.0617032274604,
+          "tpot_p99_ms": 67.72019280781667
+        },
+        {
+          "workload": {
+            "id": "concurrency-64",
+            "mode": "closed",
+            "concurrency": 64
+          },
+          "completed": 64,
+          "token_exact_vs_unbatched": 64,
+          "output_tokens_per_second": 333.9817912653382,
+          "completed_output_tokens": 2048,
+          "proposal_requests": 803,
+          "draft_forward_calls": 803,
+          "draft_forward_max_rows_per_call_to_date": 1,
+          "allocated_target_kv_blocks": 3678,
+          "peak_private_visual_rows_to_date": 15096,
+          "ttft_p99_ms": 2627.8236114047468,
+          "tpot_p99_ms": 179.95374136153728
+        }
+      ],
+      "projected-8": [
+        {
+          "workload": {
+            "id": "concurrency-16",
+            "mode": "closed",
+            "concurrency": 16
+          },
+          "completed": 64,
+          "token_exact_vs_unbatched": 52,
+          "output_tokens_per_second": 480.7210260717614,
+          "completed_output_tokens": 2048,
+          "proposal_requests": 806,
+          "draft_forward_calls": 127,
+          "draft_forward_max_rows_per_call_to_date": 8,
+          "allocated_target_kv_blocks": 2988,
+          "peak_private_visual_rows_to_date": 4205,
+          "ttft_p99_ms": 609.393503703177,
+          "tpot_p99_ms": 41.97756955820706
+        },
+        {
+          "workload": {
+            "id": "concurrency-64",
+            "mode": "closed",
+            "concurrency": 64
+          },
+          "completed": 64,
+          "token_exact_vs_unbatched": 38,
+          "output_tokens_per_second": 574.1679917148816,
+          "completed_output_tokens": 2048,
+          "proposal_requests": 780,
+          "draft_forward_calls": 109,
+          "draft_forward_max_rows_per_call_to_date": 8,
+          "allocated_target_kv_blocks": 2988,
+          "peak_private_visual_rows_to_date": 15096,
+          "ttft_p99_ms": 2269.3734317459166,
+          "tpot_p99_ms": 94.02426959766494
+        }
+      ],
+      "borrowed-1": [
+        {
+          "workload": {
+            "id": "concurrency-16",
+            "mode": "closed",
+            "concurrency": 16
+          },
+          "completed": 64,
+          "token_exact_vs_unbatched": 64,
+          "output_tokens_per_second": 273.3440716058887,
+          "completed_output_tokens": 2048,
+          "proposal_requests": 882,
+          "draft_forward_calls": 882,
+          "draft_forward_max_rows_per_call_to_date": 1,
+          "allocated_target_kv_blocks": 3678,
+          "peak_private_visual_rows_to_date": 0,
+          "ttft_p99_ms": 682.9324009269476,
+          "tpot_p99_ms": 69.0645544537373
+        },
+        {
+          "workload": {
+            "id": "concurrency-64",
+            "mode": "closed",
+            "concurrency": 64
+          },
+          "completed": 64,
+          "token_exact_vs_unbatched": 64,
+          "output_tokens_per_second": 304.36017425066007,
+          "completed_output_tokens": 2048,
+          "proposal_requests": 887,
+          "draft_forward_calls": 887,
+          "draft_forward_max_rows_per_call_to_date": 1,
+          "allocated_target_kv_blocks": 3678,
+          "peak_private_visual_rows_to_date": 0,
+          "ttft_p99_ms": 2653.5400117002428,
+          "tpot_p99_ms": 193.76013603722373
+        }
+      ],
+      "borrowed-8": [
+        {
+          "workload": {
+            "id": "concurrency-16",
+            "mode": "closed",
+            "concurrency": 16
+          },
+          "completed": 64,
+          "token_exact_vs_unbatched": 49,
+          "output_tokens_per_second": 447.44090999163774,
+          "completed_output_tokens": 2048,
+          "proposal_requests": 884,
+          "draft_forward_calls": 124,
+          "draft_forward_max_rows_per_call_to_date": 8,
+          "allocated_target_kv_blocks": 3389,
+          "peak_private_visual_rows_to_date": 0,
+          "ttft_p99_ms": 605.721734855324,
+          "tpot_p99_ms": 42.868643873521386
+        },
+        {
+          "workload": {
+            "id": "concurrency-64",
+            "mode": "closed",
+            "concurrency": 64
+          },
+          "completed": 64,
+          "token_exact_vs_unbatched": 64,
+          "output_tokens_per_second": 538.8117141622373,
+          "completed_output_tokens": 2048,
+          "proposal_requests": 887,
+          "draft_forward_calls": 117,
+          "draft_forward_max_rows_per_call_to_date": 8,
+          "allocated_target_kv_blocks": 3389,
+          "peak_private_visual_rows_to_date": 0,
+          "ttft_p99_ms": 2281.8254932016134,
+          "tpot_p99_ms": 104.23310096465771
+        }
+      ]
+    }
+  },
   "native_batch_invariance_replay": {
     "status": "complete",
     "arms": {
@@ -5646,6 +5810,1025 @@
       "VLLM_USE_FLASHINFER_SAMPLER": "0",
       "enforce_eager": true,
       "draft_head_batch_size": 16
+    }
+  },
+  "native_concurrent_logprob_replay": {
+    "status": "complete",
+    "device": {
+      "name": "NVIDIA GeForce RTX 4090",
+      "uuid": "37c4b650-d4b0-fdee-dd0c-a9c8879aa72d",
+      "total_memory_bytes": 50866487296
+    },
+    "arms": {
+      "native_ar": [
+        {
+          "workload": {
+            "id": "concurrency-64",
+            "mode": "closed",
+            "concurrency": 64
+          },
+          "repeat": 0,
+          "offered": 64,
+          "completed": 64,
+          "exact_runs": 64,
+          "failures": [],
+          "output_tokens_per_second": 511.7582309406471,
+          "ttft_p99_ms": 2619.743448290974,
+          "tpot_p99_ms": 101.01283664184228,
+          "e2e_p99_ms": 3961.3453861884773,
+          "scheduled_observed": 64,
+          "completed_output_tokens": 2048,
+          "allocated_target_kv_blocks": 4722,
+          "peak_private_visual_rows_at_proposal_boundary_to_date": null,
+          "max_reported_running_requests": 64,
+          "max_reported_waiting_requests": 21,
+          "max_reported_kv_cache_usage_fraction": 0.2465579326413896,
+          "preemption_events": 0,
+          "speculative": {
+            "status": "unavailable"
+          }
+        },
+        {
+          "workload": {
+            "id": "concurrency-64",
+            "mode": "closed",
+            "concurrency": 64
+          },
+          "repeat": 1,
+          "offered": 64,
+          "completed": 64,
+          "exact_runs": 64,
+          "failures": [],
+          "output_tokens_per_second": 583.050058992641,
+          "ttft_p99_ms": 2277.612035498023,
+          "tpot_p99_ms": 94.62585158285594,
+          "e2e_p99_ms": 3511.2775562889874,
+          "scheduled_observed": 64,
+          "completed_output_tokens": 2048,
+          "allocated_target_kv_blocks": 4722,
+          "peak_private_visual_rows_at_proposal_boundary_to_date": null,
+          "max_reported_running_requests": 64,
+          "max_reported_waiting_requests": 18,
+          "max_reported_kv_cache_usage_fraction": 0.2465579326413896,
+          "preemption_events": 0,
+          "speculative": {
+            "status": "unavailable"
+          }
+        }
+      ],
+      "vela_native_projected": [
+        {
+          "workload": {
+            "id": "concurrency-64",
+            "mode": "closed",
+            "concurrency": 64
+          },
+          "repeat": 0,
+          "offered": 64,
+          "completed": 64,
+          "exact_runs": 60,
+          "failures": [
+            {
+              "id": "concurrency-64-r0-000004",
+              "session_id": "coco-train-459912",
+              "index": 28,
+              "target": 6109,
+              "draft": 8592,
+              "ar_decision": {
+                "generated_token_id": 6109,
+                "top_two": [
+                  {
+                    "token_id": 6109,
+                    "rank": 2,
+                    "logprob": -0.7114987373352051
+                  },
+                  {
+                    "token_id": 8592,
+                    "rank": 1,
+                    "logprob": -0.7114987373352051
+                  }
+                ],
+                "margin_nats": 0.0
+              },
+              "observed_decision": {
+                "generated_token_id": 8592,
+                "top_two": [
+                  {
+                    "token_id": 8592,
+                    "rank": 1,
+                    "logprob": -0.5954557657241821
+                  },
+                  {
+                    "token_id": 6109,
+                    "rank": 2,
+                    "logprob": -0.8454557657241821
+                  }
+                ],
+                "margin_nats": 0.25
+              }
+            },
+            {
+              "id": "concurrency-64-r0-000008",
+              "session_id": "coco-train-232223",
+              "index": 7,
+              "target": 76203,
+              "draft": 37535,
+              "ar_decision": {
+                "generated_token_id": 76203,
+                "top_two": [
+                  {
+                    "token_id": 76203,
+                    "rank": 1,
+                    "logprob": -0.5760603547096252
+                  },
+                  {
+                    "token_id": 37535,
+                    "rank": 2,
+                    "logprob": -0.8260603547096252
+                  }
+                ],
+                "margin_nats": 0.25
+              },
+              "observed_decision": {
+                "generated_token_id": 37535,
+                "top_two": [
+                  {
+                    "token_id": 37535,
+                    "rank": 1,
+                    "logprob": -0.6932682991027832
+                  },
+                  {
+                    "token_id": 76203,
+                    "rank": 2,
+                    "logprob": -0.6932682991027832
+                  }
+                ],
+                "margin_nats": 0.0
+              }
+            },
+            {
+              "id": "concurrency-64-r0-000020",
+              "session_id": "coco-train-459912",
+              "index": 28,
+              "target": 6109,
+              "draft": 8592,
+              "ar_decision": {
+                "generated_token_id": 6109,
+                "top_two": [
+                  {
+                    "token_id": 6109,
+                    "rank": 2,
+                    "logprob": -0.7114987373352051
+                  },
+                  {
+                    "token_id": 8592,
+                    "rank": 1,
+                    "logprob": -0.7114987373352051
+                  }
+                ],
+                "margin_nats": 0.0
+              },
+              "observed_decision": {
+                "generated_token_id": 8592,
+                "top_two": [
+                  {
+                    "token_id": 8592,
+                    "rank": 1,
+                    "logprob": -0.5954557657241821
+                  },
+                  {
+                    "token_id": 6109,
+                    "rank": 2,
+                    "logprob": -0.8454557657241821
+                  }
+                ],
+                "margin_nats": 0.25
+              }
+            },
+            {
+              "id": "concurrency-64-r0-000036",
+              "session_id": "coco-train-459912",
+              "index": 28,
+              "target": 6109,
+              "draft": 8592,
+              "ar_decision": {
+                "generated_token_id": 6109,
+                "top_two": [
+                  {
+                    "token_id": 6109,
+                    "rank": 2,
+                    "logprob": -0.7114987373352051
+                  },
+                  {
+                    "token_id": 8592,
+                    "rank": 1,
+                    "logprob": -0.7114987373352051
+                  }
+                ],
+                "margin_nats": 0.0
+              },
+              "observed_decision": {
+                "generated_token_id": 8592,
+                "top_two": [
+                  {
+                    "token_id": 8592,
+                    "rank": 1,
+                    "logprob": -0.5954557657241821
+                  },
+                  {
+                    "token_id": 6109,
+                    "rank": 2,
+                    "logprob": -0.8454557657241821
+                  }
+                ],
+                "margin_nats": 0.25
+              }
+            }
+          ],
+          "output_tokens_per_second": 221.5802405976442,
+          "ttft_p99_ms": 3514.07375395298,
+          "tpot_p99_ms": 268.24125167583264,
+          "e2e_p99_ms": 9240.28556495905,
+          "scheduled_observed": 64,
+          "completed_output_tokens": 2048,
+          "allocated_target_kv_blocks": 3689,
+          "peak_private_visual_rows_at_proposal_boundary_to_date": 15096,
+          "max_reported_running_requests": 64,
+          "max_reported_waiting_requests": 28,
+          "max_reported_kv_cache_usage_fraction": 0.318058568329718,
+          "preemption_events": 0,
+          "speculative": {
+            "status": "complete",
+            "rounds": 740,
+            "proposed": 5180,
+            "accepted": 1312,
+            "accepted_draft_tokens_per_round": 1.772972972972973,
+            "accepted_draft_fraction": 0.25328185328185326,
+            "definition": "accepted draft tokens only; no synthetic +1 bonus"
+          }
+        },
+        {
+          "workload": {
+            "id": "concurrency-64",
+            "mode": "closed",
+            "concurrency": 64
+          },
+          "repeat": 1,
+          "offered": 64,
+          "completed": 64,
+          "exact_runs": 60,
+          "failures": [
+            {
+              "id": "concurrency-64-r1-000004",
+              "session_id": "coco-train-459912",
+              "index": 28,
+              "target": 6109,
+              "draft": 8592,
+              "ar_decision": {
+                "generated_token_id": 6109,
+                "top_two": [
+                  {
+                    "token_id": 6109,
+                    "rank": 2,
+                    "logprob": -0.7114987373352051
+                  },
+                  {
+                    "token_id": 8592,
+                    "rank": 1,
+                    "logprob": -0.7114987373352051
+                  }
+                ],
+                "margin_nats": 0.0
+              },
+              "observed_decision": {
+                "generated_token_id": 8592,
+                "top_two": [
+                  {
+                    "token_id": 8592,
+                    "rank": 1,
+                    "logprob": -0.5954557657241821
+                  },
+                  {
+                    "token_id": 6109,
+                    "rank": 2,
+                    "logprob": -0.8454557657241821
+                  }
+                ],
+                "margin_nats": 0.25
+              }
+            },
+            {
+              "id": "concurrency-64-r1-000008",
+              "session_id": "coco-train-232223",
+              "index": 7,
+              "target": 76203,
+              "draft": 37535,
+              "ar_decision": {
+                "generated_token_id": 76203,
+                "top_two": [
+                  {
+                    "token_id": 76203,
+                    "rank": 1,
+                    "logprob": -0.5760603547096252
+                  },
+                  {
+                    "token_id": 37535,
+                    "rank": 2,
+                    "logprob": -0.8260603547096252
+                  }
+                ],
+                "margin_nats": 0.25
+              },
+              "observed_decision": {
+                "generated_token_id": 37535,
+                "top_two": [
+                  {
+                    "token_id": 37535,
+                    "rank": 1,
+                    "logprob": -0.6932682991027832
+                  },
+                  {
+                    "token_id": 76203,
+                    "rank": 2,
+                    "logprob": -0.6932682991027832
+                  }
+                ],
+                "margin_nats": 0.0
+              }
+            },
+            {
+              "id": "concurrency-64-r1-000020",
+              "session_id": "coco-train-459912",
+              "index": 28,
+              "target": 6109,
+              "draft": 8592,
+              "ar_decision": {
+                "generated_token_id": 6109,
+                "top_two": [
+                  {
+                    "token_id": 6109,
+                    "rank": 2,
+                    "logprob": -0.7114987373352051
+                  },
+                  {
+                    "token_id": 8592,
+                    "rank": 1,
+                    "logprob": -0.7114987373352051
+                  }
+                ],
+                "margin_nats": 0.0
+              },
+              "observed_decision": {
+                "generated_token_id": 8592,
+                "top_two": [
+                  {
+                    "token_id": 8592,
+                    "rank": 1,
+                    "logprob": -0.5954557657241821
+                  },
+                  {
+                    "token_id": 6109,
+                    "rank": 2,
+                    "logprob": -0.8454557657241821
+                  }
+                ],
+                "margin_nats": 0.25
+              }
+            },
+            {
+              "id": "concurrency-64-r1-000036",
+              "session_id": "coco-train-459912",
+              "index": 28,
+              "target": 6109,
+              "draft": 8592,
+              "ar_decision": {
+                "generated_token_id": 6109,
+                "top_two": [
+                  {
+                    "token_id": 6109,
+                    "rank": 2,
+                    "logprob": -0.7114987373352051
+                  },
+                  {
+                    "token_id": 8592,
+                    "rank": 1,
+                    "logprob": -0.7114987373352051
+                  }
+                ],
+                "margin_nats": 0.0
+              },
+              "observed_decision": {
+                "generated_token_id": 8592,
+                "top_two": [
+                  {
+                    "token_id": 8592,
+                    "rank": 1,
+                    "logprob": -0.5954557657241821
+                  },
+                  {
+                    "token_id": 6109,
+                    "rank": 2,
+                    "logprob": -0.8454557657241821
+                  }
+                ],
+                "margin_nats": 0.25
+              }
+            }
+          ],
+          "output_tokens_per_second": 232.92219627428608,
+          "ttft_p99_ms": 3263.3962358906865,
+          "tpot_p99_ms": 255.28176123516693,
+          "e2e_p99_ms": 8791.28227904439,
+          "scheduled_observed": 64,
+          "completed_output_tokens": 2048,
+          "allocated_target_kv_blocks": 3689,
+          "peak_private_visual_rows_at_proposal_boundary_to_date": 15096,
+          "max_reported_running_requests": 64,
+          "max_reported_waiting_requests": 17,
+          "max_reported_kv_cache_usage_fraction": 0.3186008676789588,
+          "preemption_events": 0,
+          "speculative": {
+            "status": "complete",
+            "rounds": 740,
+            "proposed": 5180,
+            "accepted": 1312,
+            "accepted_draft_tokens_per_round": 1.772972972972973,
+            "accepted_draft_fraction": 0.25328185328185326,
+            "definition": "accepted draft tokens only; no synthetic +1 bonus"
+          }
+        }
+      ],
+      "vela_native_borrowed": [
+        {
+          "workload": {
+            "id": "concurrency-64",
+            "mode": "closed",
+            "concurrency": 64
+          },
+          "repeat": 0,
+          "offered": 64,
+          "completed": 64,
+          "exact_runs": 60,
+          "failures": [
+            {
+              "id": "concurrency-64-r0-000004",
+              "session_id": "coco-train-459912",
+              "index": 28,
+              "target": 6109,
+              "draft": 8592,
+              "ar_decision": {
+                "generated_token_id": 6109,
+                "top_two": [
+                  {
+                    "token_id": 6109,
+                    "rank": 2,
+                    "logprob": -0.7114987373352051
+                  },
+                  {
+                    "token_id": 8592,
+                    "rank": 1,
+                    "logprob": -0.7114987373352051
+                  }
+                ],
+                "margin_nats": 0.0
+              },
+              "observed_decision": {
+                "generated_token_id": 8592,
+                "top_two": [
+                  {
+                    "token_id": 8592,
+                    "rank": 1,
+                    "logprob": -0.5954557657241821
+                  },
+                  {
+                    "token_id": 6109,
+                    "rank": 2,
+                    "logprob": -0.8454557657241821
+                  }
+                ],
+                "margin_nats": 0.25
+              }
+            },
+            {
+              "id": "concurrency-64-r0-000008",
+              "session_id": "coco-train-232223",
+              "index": 7,
+              "target": 76203,
+              "draft": 37535,
+              "ar_decision": {
+                "generated_token_id": 76203,
+                "top_two": [
+                  {
+                    "token_id": 76203,
+                    "rank": 1,
+                    "logprob": -0.5760603547096252
+                  },
+                  {
+                    "token_id": 37535,
+                    "rank": 2,
+                    "logprob": -0.8260603547096252
+                  }
+                ],
+                "margin_nats": 0.25
+              },
+              "observed_decision": {
+                "generated_token_id": 37535,
+                "top_two": [
+                  {
+                    "token_id": 37535,
+                    "rank": 1,
+                    "logprob": -0.6932682991027832
+                  },
+                  {
+                    "token_id": 76203,
+                    "rank": 2,
+                    "logprob": -0.6932682991027832
+                  }
+                ],
+                "margin_nats": 0.0
+              }
+            },
+            {
+              "id": "concurrency-64-r0-000020",
+              "session_id": "coco-train-459912",
+              "index": 28,
+              "target": 6109,
+              "draft": 8592,
+              "ar_decision": {
+                "generated_token_id": 6109,
+                "top_two": [
+                  {
+                    "token_id": 6109,
+                    "rank": 2,
+                    "logprob": -0.7114987373352051
+                  },
+                  {
+                    "token_id": 8592,
+                    "rank": 1,
+                    "logprob": -0.7114987373352051
+                  }
+                ],
+                "margin_nats": 0.0
+              },
+              "observed_decision": {
+                "generated_token_id": 8592,
+                "top_two": [
+                  {
+                    "token_id": 8592,
+                    "rank": 1,
+                    "logprob": -0.5954557657241821
+                  },
+                  {
+                    "token_id": 6109,
+                    "rank": 2,
+                    "logprob": -0.8454557657241821
+                  }
+                ],
+                "margin_nats": 0.25
+              }
+            },
+            {
+              "id": "concurrency-64-r0-000036",
+              "session_id": "coco-train-459912",
+              "index": 28,
+              "target": 6109,
+              "draft": 8592,
+              "ar_decision": {
+                "generated_token_id": 6109,
+                "top_two": [
+                  {
+                    "token_id": 6109,
+                    "rank": 2,
+                    "logprob": -0.7114987373352051
+                  },
+                  {
+                    "token_id": 8592,
+                    "rank": 1,
+                    "logprob": -0.7114987373352051
+                  }
+                ],
+                "margin_nats": 0.0
+              },
+              "observed_decision": {
+                "generated_token_id": 8592,
+                "top_two": [
+                  {
+                    "token_id": 8592,
+                    "rank": 1,
+                    "logprob": -0.5954557657241821
+                  },
+                  {
+                    "token_id": 6109,
+                    "rank": 2,
+                    "logprob": -0.8454557657241821
+                  }
+                ],
+                "margin_nats": 0.25
+              }
+            }
+          ],
+          "output_tokens_per_second": 202.44102358267676,
+          "ttft_p99_ms": 3496.1010181717575,
+          "tpot_p99_ms": 292.7458198963394,
+          "e2e_p99_ms": 10114.128327928483,
+          "scheduled_observed": 64,
+          "completed_output_tokens": 2048,
+          "allocated_target_kv_blocks": 3689,
+          "peak_private_visual_rows_at_proposal_boundary_to_date": 0,
+          "max_reported_running_requests": 64,
+          "max_reported_waiting_requests": 28,
+          "max_reported_kv_cache_usage_fraction": 0.3186008676789588,
+          "preemption_events": 0,
+          "speculative": {
+            "status": "complete",
+            "rounds": 848,
+            "proposed": 5936,
+            "accepted": 1184,
+            "accepted_draft_tokens_per_round": 1.3962264150943395,
+            "accepted_draft_fraction": 0.19946091644204852,
+            "definition": "accepted draft tokens only; no synthetic +1 bonus"
+          }
+        },
+        {
+          "workload": {
+            "id": "concurrency-64",
+            "mode": "closed",
+            "concurrency": 64
+          },
+          "repeat": 1,
+          "offered": 64,
+          "completed": 64,
+          "exact_runs": 60,
+          "failures": [
+            {
+              "id": "concurrency-64-r1-000004",
+              "session_id": "coco-train-459912",
+              "index": 28,
+              "target": 6109,
+              "draft": 8592,
+              "ar_decision": {
+                "generated_token_id": 6109,
+                "top_two": [
+                  {
+                    "token_id": 6109,
+                    "rank": 2,
+                    "logprob": -0.7114987373352051
+                  },
+                  {
+                    "token_id": 8592,
+                    "rank": 1,
+                    "logprob": -0.7114987373352051
+                  }
+                ],
+                "margin_nats": 0.0
+              },
+              "observed_decision": {
+                "generated_token_id": 8592,
+                "top_two": [
+                  {
+                    "token_id": 8592,
+                    "rank": 1,
+                    "logprob": -0.5954557657241821
+                  },
+                  {
+                    "token_id": 6109,
+                    "rank": 2,
+                    "logprob": -0.8454557657241821
+                  }
+                ],
+                "margin_nats": 0.25
+              }
+            },
+            {
+              "id": "concurrency-64-r1-000008",
+              "session_id": "coco-train-232223",
+              "index": 7,
+              "target": 76203,
+              "draft": 37535,
+              "ar_decision": {
+                "generated_token_id": 76203,
+                "top_two": [
+                  {
+                    "token_id": 76203,
+                    "rank": 1,
+                    "logprob": -0.5760603547096252
+                  },
+                  {
+                    "token_id": 37535,
+                    "rank": 2,
+                    "logprob": -0.8260603547096252
+                  }
+                ],
+                "margin_nats": 0.25
+              },
+              "observed_decision": {
+                "generated_token_id": 37535,
+                "top_two": [
+                  {
+                    "token_id": 37535,
+                    "rank": 1,
+                    "logprob": -0.6932682991027832
+                  },
+                  {
+                    "token_id": 76203,
+                    "rank": 2,
+                    "logprob": -0.6932682991027832
+                  }
+                ],
+                "margin_nats": 0.0
+              }
+            },
+            {
+              "id": "concurrency-64-r1-000020",
+              "session_id": "coco-train-459912",
+              "index": 28,
+              "target": 6109,
+              "draft": 8592,
+              "ar_decision": {
+                "generated_token_id": 6109,
+                "top_two": [
+                  {
+                    "token_id": 6109,
+                    "rank": 2,
+                    "logprob": -0.7114987373352051
+                  },
+                  {
+                    "token_id": 8592,
+                    "rank": 1,
+                    "logprob": -0.7114987373352051
+                  }
+                ],
+                "margin_nats": 0.0
+              },
+              "observed_decision": {
+                "generated_token_id": 8592,
+                "top_two": [
+                  {
+                    "token_id": 8592,
+                    "rank": 1,
+                    "logprob": -0.5954557657241821
+                  },
+                  {
+                    "token_id": 6109,
+                    "rank": 2,
+                    "logprob": -0.8454557657241821
+                  }
+                ],
+                "margin_nats": 0.25
+              }
+            },
+            {
+              "id": "concurrency-64-r1-000036",
+              "session_id": "coco-train-459912",
+              "index": 28,
+              "target": 6109,
+              "draft": 8592,
+              "ar_decision": {
+                "generated_token_id": 6109,
+                "top_two": [
+                  {
+                    "token_id": 6109,
+                    "rank": 2,
+                    "logprob": -0.7114987373352051
+                  },
+                  {
+                    "token_id": 8592,
+                    "rank": 1,
+                    "logprob": -0.7114987373352051
+                  }
+                ],
+                "margin_nats": 0.0
+              },
+              "observed_decision": {
+                "generated_token_id": 8592,
+                "top_two": [
+                  {
+                    "token_id": 8592,
+                    "rank": 1,
+                    "logprob": -0.5954557657241821
+                  },
+                  {
+                    "token_id": 6109,
+                    "rank": 2,
+                    "logprob": -0.8454557657241821
+                  }
+                ],
+                "margin_nats": 0.25
+              }
+            }
+          ],
+          "output_tokens_per_second": 209.15948340544753,
+          "ttft_p99_ms": 3269.882848393172,
+          "tpot_p99_ms": 285.4444964362248,
+          "e2e_p99_ms": 9790.029925499111,
+          "scheduled_observed": 64,
+          "completed_output_tokens": 2048,
+          "allocated_target_kv_blocks": 3689,
+          "peak_private_visual_rows_at_proposal_boundary_to_date": 0,
+          "max_reported_running_requests": 64,
+          "max_reported_waiting_requests": 18,
+          "max_reported_kv_cache_usage_fraction": 0.31941431670281994,
+          "preemption_events": 0,
+          "speculative": {
+            "status": "complete",
+            "rounds": 848,
+            "proposed": 5936,
+            "accepted": 1184,
+            "accepted_draft_tokens_per_round": 1.3962264150943395,
+            "accepted_draft_fraction": 0.19946091644204852,
+            "definition": "accepted draft tokens only; no synthetic +1 bonus"
+          }
+        }
+      ]
+    },
+    "trace": {
+      "requested_top_k": 5,
+      "session_ids": [
+        "coco-train-232223",
+        "coco-train-459912"
+      ],
+      "timing_scope": "instrumented diagnostic with logprob collection, separate from performance comparisons",
+      "logprobs_mode": "raw_logprobs"
+    },
+    "runtime_controls": {
+      "VLLM_BATCH_INVARIANT": "1",
+      "VLLM_USE_FLASHINFER_SAMPLER": "0",
+      "enforce_eager": true,
+      "draft_head_batch_size": 16
+    }
+  },
+  "native_batch_invariance_forward_load": {
+    "status": "complete",
+    "device": {
+      "name": "NVIDIA GeForce RTX 4090",
+      "uuid": "37c4b650-d4b0-fdee-dd0c-a9c8879aa72d",
+      "total_memory_bytes": 50866487296
+    },
+    "arms": {
+      "native_ar": [
+        {
+          "workload": {
+            "id": "concurrency-64",
+            "mode": "closed",
+            "concurrency": 64
+          },
+          "repeat": 0,
+          "offered": 64,
+          "completed": 64,
+          "exact_runs": 64,
+          "failures": [],
+          "output_tokens_per_second": 564.6694883442697,
+          "ttft_p99_ms": 2273.771972116083,
+          "tpot_p99_ms": 95.12342632477802,
+          "e2e_p99_ms": 3584.738963339478,
+          "scheduled_observed": 64,
+          "completed_output_tokens": 2048,
+          "allocated_target_kv_blocks": 4722,
+          "peak_private_visual_rows_at_proposal_boundary_to_date": null,
+          "max_reported_running_requests": 64,
+          "max_reported_waiting_requests": 20,
+          "max_reported_kv_cache_usage_fraction": 0.2465579326413896,
+          "preemption_events": 0,
+          "speculative": {
+            "status": "unavailable"
+          }
+        }
+      ],
+      "vela_native_projected": [
+        {
+          "workload": {
+            "id": "concurrency-64",
+            "mode": "closed",
+            "concurrency": 64
+          },
+          "repeat": 0,
+          "offered": 64,
+          "completed": 64,
+          "exact_runs": 60,
+          "failures": [
+            {
+              "id": "concurrency-64-r0-000004",
+              "session_id": "coco-train-459912",
+              "index": 28,
+              "target": 6109,
+              "draft": 8592
+            },
+            {
+              "id": "concurrency-64-r0-000008",
+              "session_id": "coco-train-232223",
+              "index": 7,
+              "target": 76203,
+              "draft": 37535
+            },
+            {
+              "id": "concurrency-64-r0-000020",
+              "session_id": "coco-train-459912",
+              "index": 28,
+              "target": 6109,
+              "draft": 8592
+            },
+            {
+              "id": "concurrency-64-r0-000036",
+              "session_id": "coco-train-459912",
+              "index": 28,
+              "target": 6109,
+              "draft": 8592
+            }
+          ],
+          "output_tokens_per_second": 490.2122398176396,
+          "ttft_p99_ms": 2643.829925991595,
+          "tpot_p99_ms": 110.41635083875829,
+          "e2e_p99_ms": 4174.906619153917,
+          "scheduled_observed": 64,
+          "completed_output_tokens": 2048,
+          "allocated_target_kv_blocks": 3000,
+          "peak_private_visual_rows_at_proposal_boundary_to_date": 15096,
+          "max_reported_running_requests": 64,
+          "max_reported_waiting_requests": 8,
+          "max_reported_kv_cache_usage_fraction": 0.3891297099033011,
+          "preemption_events": 0,
+          "speculative": {
+            "status": "complete",
+            "rounds": 752,
+            "proposed": 5264,
+            "accepted": 1300,
+            "accepted_draft_tokens_per_round": 1.7287234042553192,
+            "accepted_draft_fraction": 0.24696048632218845,
+            "definition": "accepted draft tokens only; no synthetic +1 bonus"
+          }
+        }
+      ],
+      "vela_native_borrowed": [
+        {
+          "workload": {
+            "id": "concurrency-64",
+            "mode": "closed",
+            "concurrency": 64
+          },
+          "repeat": 0,
+          "offered": 64,
+          "completed": 64,
+          "exact_runs": 60,
+          "failures": [
+            {
+              "id": "concurrency-64-r0-000004",
+              "session_id": "coco-train-459912",
+              "index": 28,
+              "target": 6109,
+              "draft": 8592
+            },
+            {
+              "id": "concurrency-64-r0-000008",
+              "session_id": "coco-train-232223",
+              "index": 7,
+              "target": 76203,
+              "draft": 37535
+            },
+            {
+              "id": "concurrency-64-r0-000020",
+              "session_id": "coco-train-459912",
+              "index": 28,
+              "target": 6109,
+              "draft": 8592
+            },
+            {
+              "id": "concurrency-64-r0-000036",
+              "session_id": "coco-train-459912",
+              "index": 28,
+              "target": 6109,
+              "draft": 8592
+            }
+          ],
+          "output_tokens_per_second": 470.7406342266918,
+          "ttft_p99_ms": 2598.4468686953187,
+          "tpot_p99_ms": 117.2068293741153,
+          "e2e_p99_ms": 4348.311179727316,
+          "scheduled_observed": 64,
+          "completed_output_tokens": 2048,
+          "allocated_target_kv_blocks": 3401,
+          "peak_private_visual_rows_at_proposal_boundary_to_date": 0,
+          "max_reported_running_requests": 64,
+          "max_reported_waiting_requests": 6,
+          "max_reported_kv_cache_usage_fraction": 0.3447058823529412,
+          "preemption_events": 0,
+          "speculative": {
+            "status": "complete",
+            "rounds": 848,
+            "proposed": 5936,
+            "accepted": 1184,
+            "accepted_draft_tokens_per_round": 1.3962264150943395,
+            "accepted_draft_fraction": 0.19946091644204852,
+            "definition": "accepted draft tokens only; no synthetic +1 bonus"
+          }
+        }
+      ]
+    },
+    "runtime_controls": {
+      "VLLM_BATCH_INVARIANT": "1",
+      "VLLM_USE_FLASHINFER_SAMPLER": "0",
+      "enforce_eager": true,
+      "draft_head_batch_size": 16,
+      "draft_forward_batch_size": 8
     }
   }
 }
