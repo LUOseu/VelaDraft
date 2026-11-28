@@ -12,6 +12,7 @@ from weakref import WeakKeyDictionary, WeakMethod, WeakSet, ref
 import torch
 
 from ._sglang_proposal_graph import ProposalGraph, ProposalGraphConfig, attend_packed_local, page_storage_signature
+from ._sglang_verify_budget import VERIFY_WIDTH_ENV, NativeVerifyBudget, VerificationWidths, accept_verified_prefix
 from ._sglang_visual_route import BACKEND_ENV, ROUTE_ENV, NativeVisualRouter, VisualRoute
 from .native_visual_kv import NativeVisualRound, borrow_sglang_visual_round
 
@@ -513,6 +514,12 @@ class _VelaWorker:
             target, target_runner.spec_aux_config.dflash_target_layer_ids
         )
         self._vela_configure(layers)
+        if self._vela_verify_budget is not None:
+            graph = get_exec().graph.cuda_graph_config
+            if graph.decode.backend != "disabled" or graph.prefill.backend != "disabled":
+                raise ValueError("Native compact verification requires eager FlashInfer target execution.")
+            self._vela_verify_budget.policy.widths((), self.block_size)
+            self._vela_verify_budget.install(self, target_runner)
         route = self._vela_route
         if route is not None and route.mode == "attention":
             graph = get_exec().graph.cuda_graph_config
@@ -534,6 +541,8 @@ class _VelaWorker:
 
     def _vela_configure(self, layers):
         self._vela_layers = layers
+        widths = VerificationWidths.parse(os.environ.get(VERIFY_WIDTH_ENV))
+        self._vela_verify_budget = None if widths is None else NativeVerifyBudget(widths)
         self._vela_route = VisualRoute.parse(os.environ.get(ROUTE_ENV))
         self._vela_route_backend = os.environ.get(BACKEND_ENV, "torch")
         if (self._vela_route_backend not in ("torch", "triton")
@@ -595,7 +604,9 @@ class _VelaWorker:
 
     def init_attention_backends(self):
         # Draft layers use the VelaServe attention primitive directly.
-        pass
+        if (getattr(self, "_vela_verify_budget", None) is not None
+                and type(self.model_runner.attn_backend).__name__ != "FlashInferAttnBackend"):
+            raise ValueError("Native compact verification requires a direct SGLang FlashInfer attention backend.")
 
     def _init_fused_kv_helper(self):
         self._use_fused_kv_materialize = False
@@ -638,6 +649,7 @@ class _VelaWorker:
             "peak_proposal_text_tokens": self._vela_peak_text,
             "borrowed_pages_alias_target_storage": self._vela_target_alias,
             "stock_draft_kv_pool_allocated": self.draft_model_runner.token_to_kv_pool is not None,
+            "verify_budget": None if self._vela_verify_budget is None else self._vela_verify_budget.stats(),
             "visual_route": None if self._vela_route is None else {
                 "mode": self._vela_route.mode, "stride": self._vela_route.stride,
                 "layer": None if self._vela_router is None else self._vela_router.layer,
@@ -663,17 +675,39 @@ class _VelaWorker:
         self._vela_text.release_inactive()
         self._vela_batch = batch
         try:
-            return super().forward_batch_generation(
+            result = super().forward_batch_generation(
                 batch,
                 on_publish=on_publish,
                 grammar_barrier=grammar_barrier,
                 pp_proxy_tensors=pp_proxy_tensors,
             )
+            budget = self._vela_verify_budget
+            if budget is not None and budget.last_widths is not None:
+                result.cap_lens = torch.tensor(budget.last_widths, dtype=torch.int32, device="cpu")
+            return result
         finally:
             self._vela_batch = None
             self._vela_round = None
             if self._vela_router is not None:
                 self._vela_router.pending = None
+            if self._vela_verify_budget is not None:
+                self._vela_verify_budget.clear()
+
+    def _accept_block(self, *, candidates, next_token_logits, sampling_info,
+                      draft_input, prefix_lens, bs, target_predict=None):
+        budget = self._vela_verify_budget
+        if budget is None or budget.layout is None:
+            return super()._accept_block(
+                candidates=candidates, next_token_logits=next_token_logits, sampling_info=sampling_info,
+                draft_input=draft_input, prefix_lens=prefix_lens, bs=bs, target_predict=target_predict,
+            )
+        from sglang.srt.speculative.dflash_worker_v2 import _commit_accept
+
+        if target_predict is None:
+            raise RuntimeError("Compact verification requires native greedy target predictions.")
+        accepted, bonus = accept_verified_prefix(candidates, target_predict, budget.layout)
+        tokens, committed = _commit_accept(candidates, accepted, bonus)
+        return accepted, committed, bonus, tokens, prefix_lens + committed.to(prefix_lens.dtype)
 
     def _append_target_hidden_to_draft_kv_by_loc(
         self,
@@ -693,7 +727,8 @@ class _VelaWorker:
                 batch.reqs, target_hidden, commit_lens, self.block_size
             )
         if self._vela_router is not None:
-            queries = self._vela_router.take(commit_lens, self.block_size, len(batch.reqs))
+            packed = None if self._vela_verify_budget is None else self._vela_verify_budget.layout
+            queries = self._vela_router.take(commit_lens, self.block_size, len(batch.reqs), packed=packed)
             for request, query in zip(batch.reqs, queries):
                 entry = self._vela_text.requests[request]
                 entry.route_query = query if entry.visual_positions else None

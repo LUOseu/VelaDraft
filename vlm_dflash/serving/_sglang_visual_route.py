@@ -183,14 +183,17 @@ class NativeVisualRouter:
             0, committed_query_rows(batch.extend_seq_lens, None),
         ))
 
-    def take(self, commit_lens, block_size, batch_size):
+    def take(self, commit_lens, block_size, batch_size, *, packed=None):
         pending, self.pending = self.pending, None
         verify = commit_lens is not None
-        expected = batch_size * (block_size if verify else 1)
+        expected = packed.rows.numel() if packed is not None else batch_size * (block_size if verify else 1)
         if pending is None or pending[0] != verify or pending[1].size(0) != expected:
             raise RuntimeError("Missing or misaligned native verifier query for visual routing.")
         queries = pending[1]
-        return queries.index_select(0, committed_query_rows(commit_lens, block_size)) if verify else queries
+        if not verify:
+            return queries
+        rows = packed.committed_rows(commit_lens) if packed is not None else committed_query_rows(commit_lens, block_size)
+        return queries.index_select(0, rows)
 
     @staticmethod
     def _positions(batch, request):
