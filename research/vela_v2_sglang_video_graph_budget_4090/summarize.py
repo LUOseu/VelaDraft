@@ -4,6 +4,7 @@ import argparse
 from dataclasses import replace
 from itertools import product
 import json
+from math import floor
 from pathlib import Path
 import sys
 
@@ -14,6 +15,7 @@ from research.vela_v2_sglang_video_compact_graph_4090.summarize import (
     ARMS, CONTROLS, FRAMES, check_input, compare, record,
 )
 from research.vela_v2_sglang_video_graph_budget_4090.fit_video import COST_FIELDS, fit_video
+from vlm_dflash.serving._sglang_compact_verify_graph import CompactTargetGraphs
 from vlm_dflash.serving._sglang_verify_budget import NativeCalibratedWidths
 from vlm_dflash.serving.calibrated_verification import VerificationRequest, select_verification_widths
 
@@ -49,6 +51,32 @@ def break_even_prices(policy, profile):
     }
 
 
+def minimum_capture_horizons(policy, key, eager, thresholds):
+    """Estimate the horizon needed for a cold graph to beat eager and full width."""
+    hot = policy.graph_profiles.get(key)
+    cold = policy.capture_profiles.get(key)
+    if hot is None or cold is None:
+        return {}
+    batch = eager.batch_size
+
+    def shape(total):
+        return policy.graph_config.key_for_rows(batch, batch + total, policy.block_size, policy.runtime_identity["page_size"])
+
+    captures = {}
+    for total, duration in cold.cost_by_total.items():
+        target = shape(total)
+        captures[target] = max(captures.get(target, 0.), duration)
+    result = {}
+    for total, duration in hot.cost_by_total.items():
+        capture = captures.get(shape(total))
+        if capture is None or total not in thresholds:
+            continue
+        limit = min(eager.cost_by_total[total], thresholds[total]["break_even_ms"] / 1000)
+        headroom = limit - duration
+        result[total] = None if headroom <= 0 else floor(max(0., capture - duration) / headroom) + 1
+    return result
+
+
 def summarize(raw):
     calibration = [(load(raw, f"cal-{frames}"), read(raw, f"cal-{frames}.log")) for frames in FRAMES]
     for (report, _), tokens in zip(calibration, FRAMES.values(), strict=True):
@@ -66,14 +94,20 @@ def summarize(raw):
     if set(train) != {"163", "275"}:
         raise ValueError("Calibration used a different Video-MME partition.")
     invariants = {}
+    empty_cache = CompactTargetGraphs(policy.graph_config)
     for key, eager in policy.profiles.items():
         _, batch, prefix = key
         optimistic, totals = policy.dispatch_profile(eager)
+        cold, cold_totals = policy.dispatch_profile(eager, empty_cache)
+        thresholds = break_even_prices(policy, optimistic)
         invariants[f"b{batch}-{prefix}"] = {
             "eager_full_width_feature_invariant": policy.full_width_feature_invariant(eager),
+            "cold_graph_full_width_feature_invariant": policy.full_width_feature_invariant(cold),
             "graph_full_width_feature_invariant": policy.full_width_feature_invariant(optimistic),
             "hot_graph_cheaper_drafted_totals": sorted(totals),
-            "break_even_prices": break_even_prices(policy, optimistic),
+            "cold_graph_cheaper_drafted_totals": sorted(cold_totals),
+            "break_even_prices": thresholds,
+            "minimum_capture_horizons": minimum_capture_horizons(policy, key, eager, thresholds),
         }
 
     loads = {}
@@ -103,9 +137,28 @@ def summarize(raw):
         comparisons = {f"{a}_vs_{b}": compare(inputs[a], inputs[b])
                        for a, b in (("eager", "dense"), ("graph", "dense"), ("graph", "eager"))}
         loads[frames] = {"video_tokens_per_request": tokens, "arms": stats, "comparisons": comparisons}
+    shortcut_report = load(raw, "128-shortcut")
+    baseline_report = load(raw, "128-graph")
+    old_sources = baseline_report["borrowed_runtime_sources_sha256"]
+    new_sources = shortcut_report["borrowed_runtime_sources_sha256"]
+    if (shortcut_report["environment"] != baseline_report["environment"]
+            or any(shortcut_report[key] != baseline_report[key]
+                   for key in CONTROLS if key != "borrowed_runtime_sources_sha256")
+            or old_sources.keys() != new_sources.keys()
+            or {key for key in old_sources if old_sources[key] != new_sources[key]} != {"_sglang_verify_budget.py"}):
+        raise ValueError("The shortcut comparison changed the calibrated workload.")
+    case, requests = check_input(shortcut_report, 128, {"355", "625"}, 6)
+    _, baseline_requests = check_input(baseline_report, 128, {"355", "625"}, 6)
+    modes = mode_stats(case)
+    if (not modes["calibrated_batches"] or modes["unprofiled_batches"]
+            or modes["featureless_full_batches"] != modes["calibrated_batches"]
+            or modes["target_rows"] != modes["rectangular_rows"]):
+        raise ValueError("The cold-cache shortcut did not prove full width for the calibrated pairs.")
+    shortcut = {**record(case, "dense", requests), "budget": modes,
+                "against_previous_graph": compare(requests, baseline_requests)}
     return {"calibration_observations": len(policy.calibration.observations),
             "profile_counts": {key: len(deployed[key]) for key in COST_FIELDS},
-            "full_width_checks": invariants, "heldout": loads}
+            "full_width_checks": invariants, "heldout": loads, "cold_cache_shortcut": shortcut}
 
 
 if __name__ == "__main__":
