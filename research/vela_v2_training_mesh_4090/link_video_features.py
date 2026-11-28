@@ -1,4 +1,4 @@
-"""Build a two-clip FeatureStore view without copying the captured shards."""
+"""Build a multi-capture FeatureStore view without copying the captured shards."""
 
 import argparse
 import hashlib
@@ -6,7 +6,13 @@ import json
 from pathlib import Path
 
 
-def link(stores, out):
+def link(stores, out, view_ids=None):
+    if len(stores) < 2:
+        raise ValueError("Provide at least two captured stores.")
+    if view_ids is not None and (
+        len(view_ids) != len(stores) or len(set(view_ids)) != len(stores) or not all(view_ids)
+    ):
+        raise ValueError("Provide one distinct, nonempty view ID per captured store.")
     manifests = [json.loads((store / "manifest.json").read_text()) for store in stores]
     base = manifests[0]
     fields = ("format", "schema_version", "identity", "storage_dtype", "draft_layer_ids", "capture_layer_ids",
@@ -23,8 +29,13 @@ def link(stores, out):
         shard = (store / row["shard"]).resolve(strict=True)
         shard_name = f"shard_{index:03d}.pt"
         shards.append((shard_name, shard))
-        rows.append({**row, "shard": shard_name})
-        origins[row["sample_id"]] = hashlib.sha256((store / "manifest.json").read_bytes()).hexdigest()
+        row = {**row, "shard": shard_name}
+        if view_ids is not None:
+            row["capture_view_id"] = view_ids[index]
+        rows.append(row)
+        origins[row.get("capture_view_id", row["sample_id"])] = hashlib.sha256(
+            (store / "manifest.json").read_bytes()
+        ).hexdigest()
     if len(origins) != len(stores):
         raise ValueError("Provide distinct captured samples.")
     out.mkdir(parents=True, exist_ok=False)
@@ -43,7 +54,8 @@ def link(stores, out):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--features", type=Path, nargs=2, required=True)
+    parser.add_argument("--features", type=Path, nargs="+", required=True)
+    parser.add_argument("--view-ids", nargs="+", help="distinct IDs for captures of the same source clips")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
-    link(args.features, args.out)
+    link(args.features, args.out, args.view_ids)

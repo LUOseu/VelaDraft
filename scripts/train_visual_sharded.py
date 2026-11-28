@@ -88,6 +88,23 @@ def _candidate_anchors(mask, block_size):
     return ((mask[:extent] > 0.5) & (mask[1:extent + 1] > 0.5)).nonzero().flatten()
 
 
+def _eligible_schedule(data, block_size, bucket_window):
+    eligible, lengths = [], []
+    for index in range(len(data)):
+        record = data[index]
+        if _candidate_anchors(record["loss_mask"], block_size).numel():
+            eligible.append(index)
+            if bucket_window:
+                lengths.append(record["input_ids"].numel())
+    if not bucket_window:
+        return eligible, None
+    order = []
+    for start in range(0, len(eligible), bucket_window):
+        slots = range(start, min(start + bucket_window, len(eligible)))
+        order.extend(sorted(slots, key=lengths.__getitem__))
+    return eligible, order
+
+
 def _capture_record_shard(record, *, visual_token_ids, capture_layers, draft_layers, anchor_count,
                           block_size, seed, rank, world, device, dtype=torch.float32):
     ids, mask = record["input_ids"], record["loss_mask"]
@@ -143,7 +160,7 @@ def _offline_inputs(args, device, dtype):
 
 def _visual_sharded_checkpoint(meta, weights, *, steps, anchors, loss_decay_gamma, capture_layers,
                                head_mode, feature_digest, checkpoint_sha256, context_parallel_size,
-                               data_parallel_size=1, draft_dtype="float32"):
+                               data_parallel_size=1, draft_dtype="float32", length_bucket_steps=0):
     inference_fields = (
         "format", "algorithm", "draft_config", "identity", "attention_backend",
         "target_layer_ids", "block_size", "mask_token_id",
@@ -167,6 +184,7 @@ def _visual_sharded_checkpoint(meta, weights, *, steps, anchors, loss_decay_gamm
         "weights_dtype": "float32",
         "visual_context_parallel_size": context_parallel_size,
         "visual_data_parallel_size": data_parallel_size,
+        **({"length_bucket_steps": length_bucket_steps} if length_bucket_steps else {}),
         "source_checkpoint": {"sha256": checkpoint_sha256, **parent},
     }
 
@@ -247,6 +265,8 @@ def main(argv=None):
     parser.add_argument("--cpu-threads", type=int, default=1, help="PyTorch compute threads per Gloo rank")
     parser.add_argument("--context-parallel-size", type=int,
                         help="ranks per reference sequence, defaulting to the entire training world")
+    parser.add_argument("--length-bucket-steps", type=int, default=0,
+                        help="group offline references by length within N data-parallel updates, 0 keeps store order")
     parser.add_argument("--grad-bucket-mib", type=int, default=0,
                         help="cap for packing consecutive compatible gradients, 0 reduces tensors individually")
     parser.add_argument("--draft-dtype", choices=("float32", "bfloat16"), default="float32",
@@ -276,12 +296,13 @@ def main(argv=None):
     if (
         args.visual_rows < 0
         or args.grad_bucket_mib < 0
+        or args.length_bucket_steps < 0
         or args.save_state_every < 0
         or (args.context_parallel_size is not None and args.context_parallel_size < 1)
         or min(args.anchors, args.steps, args.visual_chunk_rows, args.ce_chunk_rows, args.cpu_threads) < 1
     ):
         parser.error(
-            "Visual rows, gradient bucket size and state interval must be nonnegative. "
+            "Visual rows, bucket sizes and state interval must be nonnegative. "
             "Anchors, steps, chunk sizes and threads must be positive"
         )
     if "RANK" not in os.environ:
@@ -289,6 +310,8 @@ def main(argv=None):
     if args.save_state_every and args.out is None:
         parser.error("--save-state-every requires --out")
     offline = args.features is not None
+    if args.length_bucket_steps and not offline:
+        parser.error("--length-bucket-steps requires captured offline features")
     if any(p is not None for p in (args.features, args.contract, args.checkpoint)) and not all(
         p is not None for p in (args.features, args.contract, args.checkpoint)
     ):
@@ -315,9 +338,11 @@ def main(argv=None):
         context_size = args.context_parallel_size or world
         if world % context_size:
             raise ValueError(f"Context size {context_size} must divide the training world size {world}.")
-        context_group = _context_group(rank, world, context_size)
         context_rank, data_rank = rank % context_size, rank // context_size
         data_size = world // context_size
+        if args.length_bucket_steps and data_size < 2:
+            raise ValueError("--length-bucket-steps requires at least two data-parallel groups.")
+        context_group = _context_group(rank, world, context_size)
         if args.out is not None:
             run_on_rank_zero(lambda: args.out.mkdir(parents=True, exist_ok=False))
         torch.manual_seed(args.seed)
@@ -347,10 +372,9 @@ def main(argv=None):
             if not len(data):
                 raise ValueError("offline capture is empty")
             if data_size > 1:
-                eligible = run_on_rank_zero(lambda: [
-                    index for index in range(len(data))
-                    if _candidate_anchors(data[index]["loss_mask"], draft.block_size).numel()
-                ])
+                eligible, bucket_order = run_on_rank_zero(
+                    lambda: _eligible_schedule(data, draft.block_size, args.length_bucket_steps * data_size)
+                )
                 if len(eligible) < data_size:
                     raise ValueError("The feature store needs one eligible record per data-parallel group.")
         else:
@@ -377,6 +401,8 @@ def main(argv=None):
             "learning_rate": rate,
             "seed": args.seed,
         }
+        if args.length_bucket_steps:
+            execution["length_bucket_steps"] = args.length_bucket_steps
         input_digests = {}
         state_plan = None
         track_state = bool(args.resume_state or args.save_state_every)
@@ -433,7 +459,11 @@ def main(argv=None):
             if offline:
                 if data_size > 1:
                     cursor = update * data_size + data_rank
-                    indices = (eligible[cursor % len(eligible)],)
+                    occurrence, slot = divmod(cursor, len(eligible))
+                    source_slot = slot if bucket_order is None else bucket_order[slot]
+                    indices = (eligible[source_slot],)
+                    # Keep each record's anchor draws tied to its original slot within the cycle.
+                    anchor_offset = occurrence * len(eligible) + source_slot
                 else:
                     first = cursor
                     indices = ((first + offset) % len(data) for offset in range(len(data)))
@@ -442,7 +472,8 @@ def main(argv=None):
                     batch = _capture_record_shard(
                         record, visual_token_ids=visual_ids, capture_layers=capture_layers,
                         draft_layers=draft.target_layer_ids, anchor_count=args.anchors, block_size=draft.block_size,
-                        seed=args.seed + cursor, rank=context_rank, world=context_size, device=device, dtype=dtype,
+                        seed=args.seed + (anchor_offset if data_size > 1 else cursor),
+                        rank=context_rank, world=context_size, device=device, dtype=dtype,
                     )
                     cursor += 1
                     if batch is not None:
@@ -518,6 +549,8 @@ def main(argv=None):
             }
             if data_size > 1 and offline:
                 summary["sample_ids_per_data_group"] = rank_records[::context_size]
+            if args.length_bucket_steps:
+                summary["length_bucket_steps"] = args.length_bucket_steps
             if track_state:
                 summary["resumed_from_step"] = resumed_from
                 summary["steps_completed"] = len(losses)
@@ -543,6 +576,7 @@ def main(argv=None):
                         head_mode="tied_embedding" if head.weight is embed.weight else "target_lm_head",
                         feature_digest=summary["feature_digest"], checkpoint_sha256=summary["initial_checkpoint_sha256"],
                         context_parallel_size=context_size, data_parallel_size=data_size, draft_dtype=args.draft_dtype,
+                        length_bucket_steps=args.length_bucket_steps,
                     )
                     torch.save(checkpoint, temp)
                     temp.replace(final)

@@ -40,9 +40,20 @@ def test_failed_atomic_save_preserves_previous_state(tmp_path, monkeypatch):
     assert list(tmp_path.iterdir()) == [path]
 
 
+def test_length_schedule_keeps_ties_and_the_partial_window():
+    from scripts.train_visual_sharded import _eligible_schedule
+
+    data = [
+        {"input_ids": torch.zeros(length), "loss_mask": torch.full((length,), supervised)}
+        for length, supervised in ((8, True), (5, False), (6, True), (6, True), (7, True), (10, True), (4, True))
+    ]
+    assert _eligible_schedule(data, 4, 0) == ([0, 2, 3, 4, 5, 6], None)
+    assert _eligible_schedule(data, 4, 4) == ([0, 2, 3, 4, 5, 6], [1, 2, 3, 0, 5, 4])
+
+
 @pytest.mark.skipif(not dist.is_available() or not dist.is_gloo_available(), reason="Requires Gloo")
-@pytest.mark.parametrize("context_size", [1, 2])
-def test_bf16_captured_mesh_continuation_matches_uninterrupted_adamw(tmp_path, context_size):
+@pytest.mark.parametrize(("context_size", "bucket_steps"), [(1, 0), (2, 0), (1, 2)])
+def test_bf16_captured_mesh_continuation_matches_uninterrupted_adamw(tmp_path, context_size, bucket_steps):
     from tests.test_multifidelity_control import _fixture, disk_control
 
     paths, _ = disk_control.__wrapped__(tmp_path)
@@ -56,6 +67,19 @@ def test_bf16_captured_mesh_continuation_matches_uninterrupted_adamw(tmp_path, c
         shard = torch.load(shard_path, weights_only=False)
         shard["samples"][1]["loss_mask"] = torch.zeros_like(shard["samples"][1]["loss_mask"])
         torch.save(shard, shard_path)
+    elif bucket_steps:
+        shard_path = paths.features / "shard_000.pt"
+        shard = torch.load(shard_path, weights_only=False)
+        index_path = paths.features / "index.jsonl"
+        rows = [json.loads(line) for line in index_path.read_text().splitlines()]
+        for sample, row, length in zip(shard["samples"], rows, (16, 24, 18, 22), strict=True):
+            for name in ("input_ids", "loss_mask", "hidden"):
+                sample[name] = sample[name][:length]
+            sample["position3"] = sample["position3"][:, :length]
+            row["seq_len"] = length
+            row["answer_len"] = length - row["prompt_len"]
+        torch.save(shard, shard_path)
+        index_path.write_text("".join(json.dumps(row) + "\n" for row in rows))
     prefix = [
         sys.executable, "-m", "torch.distributed.run", "--standalone", "--local-addr", "127.0.0.1",
         "--nproc-per-node", "2", "scripts/train_visual_sharded.py", "--backend", "gloo",
@@ -64,6 +88,8 @@ def test_bf16_captured_mesh_continuation_matches_uninterrupted_adamw(tmp_path, c
         "--contract", str(paths.contract), "--checkpoint", str(paths.checkpoint),
         "--save-state-every", "2", "--no-save-weights", "--profile-phases",
     ]
+    if bucket_steps:
+        prefix += ["--length-bucket-steps", str(bucket_steps)]
 
     def launch(out, steps, *flags):
         process = subprocess.run(
@@ -87,7 +113,10 @@ def test_bf16_captured_mesh_continuation_matches_uninterrupted_adamw(tmp_path, c
     _assert_exact(resumed, uninterrupted)
     report = json.loads((resumed_out / "train_summary.json").read_text())
     assert report["resumed_from_step"] == 2
-    if context_size == 1:
+    if bucket_steps:
+        assert report["sample_ids_per_data_group"] == [["0", "3", "0", "3"], ["2", "1", "2", "1"]]
+        assert resumed["plan"]["length_bucket_steps"] == bucket_steps
+    elif context_size == 1:
         assert report["sample_ids_per_data_group"] == [["0", "2", "0", "2"], ["1", "3", "1", "3"]]
     else:
         assert report["sample_ids"] == ["0", "2", "3", "0"]
@@ -95,16 +124,18 @@ def test_bf16_captured_mesh_continuation_matches_uninterrupted_adamw(tmp_path, c
     per_rank = report["profile"]["rank_updates"]
     assert len(per_rank) == 2
     assert [[row["step"] for row in updates] for updates in per_rank] == [[3, 4], [3, 4]]
-    assert [[row["sample_id"] for row in updates] for updates in per_rank] == (
+    expected = [["0", "3"], ["2", "1"]] if bucket_steps else (
         [["0", "2"], ["1", "3"]] if context_size == 1 else [["3", "0"], ["3", "0"]]
     )
+    assert [[row["sample_id"] for row in updates] for updates in per_rank] == expected
 
-    if context_size == 1:
+    if context_size == 1 and not bucket_steps:
         same_target = launch(tmp_path / "same", 4, "--resume-state", str(resumed_out / "train_state.pt"))
         _assert_exact(same_target, resumed)
 
     from vlm_dflash.dflash.visual_sharded_state import load_sharded_state
 
-    with pytest.raises(ValueError, match="grad_bucket_bytes"):
-        load_sharded_state(resumed_out / "train_state.pt", plan={**resumed["plan"], "grad_bucket_bytes": 100},
+    mismatch = {"length_bucket_steps": 1} if bucket_steps else {"grad_bucket_bytes": 100}
+    with pytest.raises(ValueError, match=next(iter(mismatch))):
+        load_sharded_state(resumed_out / "train_state.pt", plan={**resumed["plan"], **mismatch},
                            total_steps=5, draft=None, named_masters={}, optimizer=None, device=torch.device("cpu"))
