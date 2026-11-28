@@ -32,7 +32,7 @@ python scripts/train_vela_v2_stages.py --config "$CONFIG" --dataset-run "$PREPAR
 
 这条命令的层号适用于 Qwen3-VL-8B。Qwen3.5 以目标 `text_config.layer_types` 中的全注意力层号替换，并可显式指定 `--teacher-mode indexed`。原生线性注意力实现名称随运行摘要归档。需要复现参考面的随机采样行为时，同时保存样本顺序、预处理和生成协议。
 
-两阶段入口也接受固定锚点 DFlare，保留 checkpoint 中的层融合布局及目标采集层。DFlare 层融合、全词表配方和视觉稀疏化应分别做消融。借用 KV 的续训和视觉分片 launcher 使用固定锚点 DFlash。CUDA FlexAttention 的 DFlash 可用 `train.compile_draft_layers=true` 复测动态层编译，编译计时和稳态分开。exact VelaAttn 可用 `drafter.vela_contiguous_context=true` 复测连续地址快路径，按视觉长度分别记录前向、掩码准备与前反向。混合模型原生回滚仍需对应验证。 [编译对照](../research/vela_v2_scale_4090/REPORT.md#草稿器层编译) · [连续地址实测](../research/vela_v2_scale_4090/REPORT.md#长视觉前缀与连续地址)
+两阶段入口接受固定锚点 DFlare，保留层融合布局和目标采集层，并分别记录前向实际使用的融合概率与 FP32 master。固定预算对照可用 `--save-weights-only` 保留评估所需权重与训练日志，默认策略保存同一优化器的恢复状态。借用 KV 的续训和视觉分片 launcher 使用固定锚点 DFlash。CUDA FlexAttention 的 DFlash 可用 `train.compile_draft_layers=true` 复测动态层编译，编译计时和稳态分开。exact VelaAttn 可用 `drafter.vela_contiguous_context=true` 复测连续地址快路径，按视觉长度分别记录前向、掩码准备与前反向。混合模型原生回滚仍需对应验证。 [DFlare 复现](../research/vela_v2_dflare_4090/REPRODUCE.md) · [编译对照](../research/vela_v2_scale_4090/REPORT.md#草稿器层编译) · [连续地址实测](../research/vela_v2_scale_4090/REPORT.md#长视觉前缀与连续地址)
 
 ## 服务资源分配
 
@@ -69,16 +69,18 @@ Qwen3-VL-8B 用 ChartQA、OCR 和通用图文作为密集目标对照。在 Qwen
 
 逐槽入口 `scripts/diagnose_slot_oracle.py` 接受多个 `--checkpoint 阶段=路径`，在同一锚点分别报告教师前缀与草稿前缀的全词表 `1−TV`、trunk Top‑K 和严格串行贪婪 MAL。DFlash2 另报真实 Top‑K selector 重叠及目标在候选集合上的概率质量。DSpark 报告 Markov 重叠与置信度并计入其第八槽。`scripts/prepare_slot_oracle_panels.py` 可复建两组 16 图的 OCRBench 和 ALLaVA 面板。`scripts/benchmark_sampling.py` 按图和种子配对比较 T=0 与 T=1 输出，支持外部面板和 OCRBench v1 参考评分。 [外部逐槽与采样复现](../research/vela_v2_external_4090/REPRODUCE.md) · [DFlash2 同源续训](../research/vela_v2_dflash2_4090/REPORT.md) · [DSpark 同源续训](../research/vela_v2_dspark_4090/REPRODUCE.md)
 
+同一 Qwen3-VL-8B 目标上，以各草稿器自己采样的相同路径比较缓存串行和树打分。含预填充的教师阶段提速分别为 DFlash 5.36×、DFlash2 6.01×、DSpark 5.85–5.92×、DFlare 5.93–5.98×。DFlash 用 16 图，其余用 8 图，DSpark 保持原生八槽。数值检查与训练接受长度随各自原始记录归档。 [DFlash](../research/vela_v2_continuation_4090/REPORT.md#共享图文前缀与混合状态回放) · [DFlash2](../research/vela_v2_dflash2_4090/REPORT.md#共享视觉前缀与树打分) · [DSpark](../research/vela_v2_dspark_4090/REPORT.md#共享视觉前缀与树打分) · [DFlare](../research/vela_v2_dflare_4090/REPORT.md#共享图文前缀)
+
 ## 路线图验收状态
 
 | 验证组 | 现有证据 | 完整验收所需证据 |
 |---|---|---|
 | Roofline 与训练强基线 | 4090 已覆盖 512、1K、4K、8K、16K 视觉长度的 exact 和 Top‑256 延迟、显存及 Speculators v0.8.1 对照，真实 Qwen3-VL-8B 有等有效批量训练记录 | 取得带 Nsight Compute 计数器权限的机器，补同五个长度的实际 DRAM 字节与有效 Tensor Core 利用率 |
-| Time-to-Quality 与两级控制变量 | 4090 已有 8/16 s 的 TV、EDR 和两阶段权重曲线、Q4 已抵达槽位验收、带图/去图一次性准备计费的 MMFlash 图像损失以及三臂多保真真实学习。DSpark 的等时续训增加了八槽位 Q4 和置信度读数 | 扩到多种子和更大数据，计量共同再生及完整训练流水线，复测 Qwen3.5-9B 官方和长视频配方 |
-| 逐槽 Oracle | ALLaVA 和 OCRBench 各 16 图已有 DFlash、DFlash2 与 DSpark 两阶段，DFlash2 与 DSpark 均有同父权重等时离策略对照，保留真实提议分布重叠和严格 HF 贪婪 MAL | 扩大面板、种子和目标主干，补 DFlare 同源对照及各 drafter 的匹配原生引擎 MAL |
+| Time-to-Quality 与两级控制变量 | 4090 已有 8/16 s 的 TV、EDR 和两阶段权重曲线、Q4 已抵达槽位验收、带图/去图一次性准备计费的 MMFlash 图像损失以及三臂多保真真实学习。DSpark 增加八槽位 Q4 和置信度读数，DFlare 增加等时视觉 EDR 与普通 EDR | 扩到多种子和更大数据，计量共同再生及完整训练流水线，复测 Qwen3.5-9B 官方和长视频配方 |
+| 逐槽 Oracle | ALLaVA 和 OCRBench 各 16 图已有 DFlash、DFlash2、DSpark 与 DFlare 两阶段，后三种均有同父权重等时离策略对照，保留真实提议分布重叠和严格 HF 贪婪 MAL | 扩大面板、种子和目标主干，补各 drafter 的匹配原生引擎 MAL |
 | H20/H200 推理 Pareto | 4090 已有 vLLM 三臂、并发 1/8/16/32/64、泊松和突发到达、head 与 ragged 主干批处理、目标 KV 块及并发 64 逐 token 分歧回放 | 两硬件的实际 runtime profile、可持续接纳容量、CUDA Graph 生产模式及 SGLang 原生进程 |
 | 精确性和组件消融 | HF 严格串行五种子在原面板各 80/80 一致，OCRBench 子集三种子各 48/48 一致并有作者评分。原生大并发保存了实际分歧 | 同目标的 Qwen3.5-9B、Qwen3.6-35B-A3B、完整任务打分、四 drafter 的端到端七模块消融及 8 卡 32K–128K 真视频 |
 
 开发期以可复算的模块读数推进。路线图中的性能目标随各自对照记录，逐 token、梯度与缓存所有权用各自的正确性检查报告。
 
-[等时续训及控制实测](../research/vela_v2_time_frontier_4090/REPORT.md) · [DSpark 训练与教师复测](../research/vela_v2_dspark_4090/REPORT.md) · [原生并发和主干批处理](../research/vela_v2_runtime_4090/REPORT.md)
+[等时续训及控制实测](../research/vela_v2_time_frontier_4090/REPORT.md) · [DSpark 训练与教师复测](../research/vela_v2_dspark_4090/REPORT.md) · [DFlare 同源对照与真实续跑](../research/vela_v2_dflare_4090/REPORT.md) · [原生并发和主干批处理](../research/vela_v2_runtime_4090/REPORT.md)
