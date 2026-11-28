@@ -127,3 +127,41 @@ def test_native_prefill_cache_evicts_lru_and_rejects_mutated_media(tmp_path):
         cache.get(a)
     with pytest.raises(ValueError, match="changed during prefill"):
         cache.save(b, prepared, state, None)
+
+
+def test_prefill_lookahead_keeps_the_earlier_reuse_and_skips_one_shot_writes(tmp_path):
+    from vlm_dflash.target.branch_scoring import prefill_branch_teacher
+    from vlm_dflash.target.teacher_prefill_cache import VideoTeacherPrefillCache, video_file_stamp
+
+    model = _tiny_model()
+    request = _video_row(2)["inputs"]
+    state = prefill_branch_teacher(model, request, hidden_layer_ids=(1,))
+    ids = request["input_ids"][0]
+    paths = {key: tmp_path / key for key in ("frames", "media_metadata", "capture_summary")}
+    for path in paths.values():
+        path.write_bytes(b"input")
+    prepared = {"cache_source_stamp": video_file_stamp(paths), "full_ids": ids,
+                "meta": {"loss_mask": torch.ones_like(ids, dtype=torch.bool)}}
+    a, b = (dict(paths, id=name) for name in "ab")
+    measured = VideoTeacherPrefillCache(1 << 20)
+    measured.save(a, prepared, state, None)
+    cache = VideoTeacherPrefillCache(measured.peak_bytes)
+    assert cache.save(a, prepared, state, None, future_uses={"a": 1}) == "stored"
+    assert cache.save(b, prepared, state, None, future_uses={"a": 0, "b": 1}) == "protected"
+    assert cache.get(a) is not None and cache.evictions == 0
+    assert cache.save(b, prepared, state, None, future_uses={}) == "no_reuse"
+    assert cache.save(b, prepared, state, None, future_uses={"b": 0}) == "stored"
+    assert cache.get(a) is None and cache.get(b) is not None and cache.evictions == 1
+
+
+def test_prefill_lookahead_follows_shuffled_eligible_rows_across_epochs():
+    from vlm_dflash.dflash.train_opd import next_training_row, video_next_uses
+
+    rows = [{"id": name, "reference": {"answer_ids": [0] * answers}}
+            for name, answers in (("a", 8), ("skip", 1), ("b", 9))]
+    raw = [rows[next_training_row(cursor, len(rows), 42)]["id"] for cursor in range(2, 13)]
+    valid = [name for name in raw if name != "skip"][:4]
+    assert video_next_uses(rows, 2, 42, "on_policy_tv", 7, 4) == {
+        name: valid.index(name) for name in set(valid)
+    }
+    assert video_next_uses(rows, 2, 42, "on_policy_tv", 7, 0) == {}

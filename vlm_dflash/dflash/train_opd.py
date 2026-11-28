@@ -68,6 +68,23 @@ def next_training_row(cursor, row_count, seed):
     return int(_epoch_order(row_count, seed + epoch)[offset])
 
 
+def video_next_uses(rows, cursor, seed, objective, horizon, limit):
+    """First upcoming eligible uses of each video in the bounded shuffle trace."""
+    first_uses = {}
+    if not limit:
+        return first_uses
+    minimum = 3 if objective == "edr" else horizon + 1
+    eligible_offset = 0
+    for index in range(cursor, cursor + (limit + 1) * len(rows)):
+        row = rows[next_training_row(index, len(rows), seed)]
+        if len(row["reference"]["answer_ids"]) >= minimum:
+            first_uses.setdefault(row["id"], eligible_offset)
+            eligible_offset += 1
+            if eligible_offset == limit:
+                break
+    return first_uses
+
+
 def next_supervised_example(rows, cursor, seed, prepare, objective, horizon):
     """Scan distinct rows across the shuffle boundary and retain the consumed cursor."""
     visited = set()
@@ -354,6 +371,9 @@ def _validate_args(args):
     if budget < 0 or (budget and (getattr(args, "video_panel", None) is None
                                  or getattr(args, "teacher_hidden_capture", "all") != "selected")):
         raise ValueError("--teacher-prefill-cache-mib requires a nonnegative budget, a video panel and selected capture.")
+    lookahead = getattr(args, "teacher_prefill_cache_lookahead", 0)
+    if lookahead < 0 or (lookahead and not budget):
+        raise ValueError("--teacher-prefill-cache-lookahead requires a nonnegative window and an enabled cache.")
     priority = args.edr_visual_priority
     if not math.isfinite(priority) or priority < 0 or priority and args.objective != "edr":
         raise ValueError("--edr-visual-priority is a finite nonnegative EDR-only option.")
@@ -603,8 +623,11 @@ def _run_locked(args, *, borrowed_visual=None):
     if mlp_chunk:
         opts["teacher_mlp_chunk_rows"] = mlp_chunk
     cache_mib = getattr(args, "teacher_prefill_cache_mib", 0)
+    cache_lookahead = getattr(args, "teacher_prefill_cache_lookahead", 0)
     if cache_mib:
         opts["teacher_prefill_cache_mib"] = cache_mib
+    if cache_lookahead:
+        opts["teacher_prefill_cache_lookahead"] = cache_lookahead
     if algorithm.name == "dspark":
         opts["dspark_confidence_coef"] = dspark_confidence_coef
     if borrowed_visual is not None:
@@ -794,7 +817,7 @@ def _run_locked(args, *, borrowed_visual=None):
         rng = torch.Generator(device=device).manual_seed(seed + 1_000_003 * (step + 1))
         optimizer.zero_grad(set_to_none=True)
         draft.zero_grad(set_to_none=True)
-        for _ in range(accumulation):
+        for micro in range(accumulation):
             cursor, row, prepared, candidates = next_supervised_example(
                 rows, cursor, seed, prepare, args.objective, args.horizon
             )
@@ -804,7 +827,13 @@ def _run_locked(args, *, borrowed_visual=None):
             if cached_prefill is None:
                 inputs = build_target_inputs(model, prepared, device)
                 if prefill_cache is not None:
-                    store_prefill = partial(prefill_cache.save, row, prepared)
+                    future_uses = None
+                    if cache_lookahead:
+                        remaining = (ceiling - step) * accumulation - micro - 1
+                        future_uses = video_next_uses(
+                            rows, cursor, seed, args.objective, args.horizon, min(remaining, cache_lookahead)
+                        )
+                    store_prefill = partial(prefill_cache.save, row, prepared, future_uses=future_uses)
             else:
                 inputs = {"input_ids": prepared["full_ids"].unsqueeze(0).to(device)}
             with chunked_vision_rope(rope_chunk):

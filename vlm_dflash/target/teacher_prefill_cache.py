@@ -2,6 +2,7 @@
 
 from collections import OrderedDict
 from dataclasses import dataclass
+from math import inf
 
 import torch
 from transformers.cache_utils import DynamicCache
@@ -62,11 +63,13 @@ class VideoTeacherPrefillCache:
             self.entries.move_to_end(name)
         return entry
 
-    def save(self, row, prepared, state, priorities):
+    def save(self, row, prepared, state, priorities, *, future_uses=None):
         stamp = prepared["cache_source_stamp"]
         name = row["id"]
         if stamp != video_file_stamp(row):
             raise ValueError(f"Native video files changed during prefill for {name!r}.")
+        if future_uses is not None and name not in future_uses:
+            return "no_reuse"
         kv = tuple((layer.keys, layer.values) for layer in state.past_key_values.layers)
         ids = prepared["full_ids"]
         mask = prepared["meta"]["loss_mask"]
@@ -75,12 +78,27 @@ class VideoTeacherPrefillCache:
         size = sum(t.numel() * t.element_size() for t in tensors if t is not None)
         if size > self.budget_bytes:
             return "oversize"
+        existing = self.entries[name].size_bytes if name in self.entries else 0
+        required = self.used_bytes - existing + size - self.budget_bytes
+        victims = []
+        if required > 0:
+            candidates = [key for key in self.entries if key != name]
+            if future_uses is not None:
+                candidates = sorted(candidates, key=lambda key: future_uses.get(key, inf), reverse=True)
+                candidates = [key for key in candidates if future_uses.get(key, inf) > future_uses[name]]
+            for key in candidates:
+                victims.append(key)
+                required -= self.entries[key].size_bytes
+                if required <= 0:
+                    break
+            if required > 0:
+                return "protected"
         old = self.entries.pop(name, None)
         if old is not None:
             self.used_bytes -= old.size_bytes
             del old
-        while self.used_bytes + size > self.budget_bytes:
-            _, victim = self.entries.popitem(last=False)
+        for key in victims:
+            victim = self.entries.pop(key)
             self.used_bytes -= victim.size_bytes
             self.evictions += 1
             del victim

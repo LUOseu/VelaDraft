@@ -930,6 +930,8 @@ def build_parser() -> argparse.ArgumentParser:
                      help="Chunk the frozen Qwen3-VL teacher's prefill MLP by token rows")
     opd.add_argument("--teacher-prefill-cache-mib", type=int, default=0,
                      help="Host tensor budget in MiB for cached native video teacher prefills (zero disables)")
+    opd.add_argument("--teacher-prefill-cache-lookahead", type=int, default=0,
+                     help="Use the next N eligible references to avoid cache writes without near reuse (zero uses LRU)")
     opd.add_argument("--anchors", type=int, default=4, help="Maximum differentiable anchors per row")
     opd.add_argument("--branches", type=int, default=2, help="Fresh sampled branches per anchor")
     opd.add_argument("--horizon", type=int, help="Proposal width, defaults to the checkpoint's full draft width")
