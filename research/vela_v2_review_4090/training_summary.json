@@ -1,0 +1,251 @@
+{
+  "change_percent": 4.813504022401838,
+  "controls": {
+    "checkpoint_sha256": "86b40b550dae022d8f8669302022c50aaf36441c6f36c1f0adde6628f5c6135c",
+    "config": {
+      "algorithm": {
+        "name": "dflash"
+      },
+      "capture": {
+        "dtype": "bfloat16",
+        "seq_length": 2048,
+        "shard_size": 4,
+        "store_final_hidden": true,
+        "visual_check_samples": 2,
+        "visual_path_check": true,
+        "visual_probe": {
+          "layer_ids": [
+            24,
+            32
+          ],
+          "query_chunk_size": 8,
+          "top_k": 256
+        }
+      },
+      "dataset": {
+        "images_dir": "/root/autodl-tmp/veladraft-v2/assets/panel/images",
+        "min_answer_chars": 0,
+        "path": "/root/autodl-tmp/veladraft-v2/assets/panel/real_unique.jsonl",
+        "seed": 42,
+        "slice": 64,
+        "source": "jsonl",
+        "val_size": 16
+      },
+      "drafter": {
+        "anchor_layout": "compact",
+        "attention_backend": "flex_attention",
+        "block_size": 8,
+        "ce_backward": "inplace",
+        "ce_chunk_size": 512,
+        "head_dim": 128,
+        "hidden_size": 4096,
+        "intermediate_size": 12288,
+        "loss_decay_gamma": 7.0,
+        "mask_token_id": 151669,
+        "num_anchors": 512,
+        "num_attention_heads": 32,
+        "num_hidden_layers": 3,
+        "num_key_value_heads": 8,
+        "spatial_rope_enabled": true,
+        "spatial_rope_interleaved": true,
+        "spatial_rope_mode": "replace",
+        "spatial_rope_sections": [
+          24,
+          20,
+          20
+        ]
+      },
+      "eval": {
+        "checkpoints": [
+          "ckpt_final.pt",
+          "ckpt_init.pt"
+        ],
+        "max_new_tokens": 128,
+        "num_prompts": 64,
+        "parallel_diagnostic_prompts": 16,
+        "sequential_target_verification": true,
+        "verification": "sequential",
+        "verify_sdpa_backend": "parity"
+      },
+      "regen": {
+        "batch_size": 4,
+        "max_new_tokens": 64,
+        "min_response_tokens": 1,
+        "temperature": 0.0
+      },
+      "run": {
+        "dir": "/root/autodl-tmp/veladraft-v2/pilot_v2",
+        "name": "v2-pilot"
+      },
+      "target": {
+        "attn_implementation": "sdpa",
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        },
+        "device": "cuda:0",
+        "dtype": "bfloat16",
+        "image_max_pixels": 1048576,
+        "image_min_pixels": 65536,
+        "local_files_only": true,
+        "model": "/root/autodl-tmp/veladraft-v2/assets/Qwen3-VL-8B-Instruct"
+      },
+      "train": {
+        "betas": [
+          0.9,
+          0.95
+        ],
+        "device": "cuda:0",
+        "draft_dtype": "bfloat16",
+        "feature_mode": "offline",
+        "grad_accumulation_steps": 2,
+        "log_every_steps": 10,
+        "lr": 0.0,
+        "max_grad_norm": 1.0,
+        "micro_batch_size": 8,
+        "milestone_snapshots": true,
+        "min_lr_ratio": 0.1,
+        "non_blocking": false,
+        "num_epochs": 2,
+        "num_workers": 0,
+        "offline_feature_mmap": true,
+        "online_batch_size": 1,
+        "online_feature_cache_gb": 0,
+        "optimizer_fused": true,
+        "overfit_sanity": {
+          "enabled": false
+        },
+        "pin_memory": false,
+        "save_every_steps": 1250,
+        "save_final_state": false,
+        "seed": 42,
+        "snapshot_every_steps": 12500,
+        "stage_timing": true,
+        "timing_windows": [
+          [
+            4,
+            16
+          ]
+        ],
+        "warmup_ratio": 0.04,
+        "weight_decay": 0.0
+      }
+    },
+    "device_name": "NVIDIA GeForce RTX 4090",
+    "feature_digest": "3bf8169cce428c07df0e91ce6e2f6721051598c57da8f4d5dd8290bcef27b938",
+    "seed": 42,
+    "torch": "2.8.0+cu128",
+    "window": {
+      "samples": 192,
+      "start_step": 4,
+      "stop_step": 16,
+      "updates": 12,
+      "workload": {
+        "allocated_blocks": 12288,
+        "allocated_rows": 98304,
+        "backbone_rows": 87144,
+        "effective_positions": 71726,
+        "kept_blocks": 10893,
+        "kept_rows": 87144,
+        "max_sample_blocks": 1536,
+        "microbatches": 24,
+        "samples": 192,
+        "scored_rows": 71726,
+        "student_head_calls": 152,
+        "student_head_rows": 71726
+      }
+    },
+    "worktree_source_sha256": "a56832713c7ef13aa085aecd909187979f642ca26af331db148f36649f84f37c"
+  },
+  "max_absolute_difference_from_baseline_a": {
+    "baseline-a": {
+      "accept_len": 0.0,
+      "accuracy": 0.0,
+      "grad_norm": 0.0,
+      "loss": 0.0,
+      "lr": 0.0,
+      "slot0_accuracy": 0.0,
+      "step": 0,
+      "valid_tokens": 0
+    },
+    "baseline-b": {
+      "accept_len": 0.0,
+      "accuracy": 0.0,
+      "grad_norm": 0.0,
+      "loss": 0.0,
+      "lr": 0.0,
+      "slot0_accuracy": 0.0,
+      "step": 0,
+      "valid_tokens": 0
+    },
+    "deferred-a": {
+      "accept_len": 0.0,
+      "accuracy": 0.0,
+      "grad_norm": 0.0,
+      "loss": 0.0,
+      "lr": 0.0,
+      "slot0_accuracy": 0.0,
+      "step": 0,
+      "valid_tokens": 0
+    },
+    "deferred-b": {
+      "accept_len": 0.0,
+      "accuracy": 0.0,
+      "grad_norm": 0.0,
+      "loss": 0.0,
+      "lr": 0.0,
+      "slot0_accuracy": 0.0,
+      "step": 0,
+      "valid_tokens": 0
+    }
+  },
+  "pooled_baseline_positions_per_s": 13437.105696106097,
+  "pooled_deferred_positions_per_s": 14083.90131928255,
+  "run_order": [
+    "baseline-a",
+    "deferred-a",
+    "deferred-b",
+    "baseline-b"
+  ],
+  "runs": {
+    "baseline-a": {
+      "data_host_ms_median": 55.184924975037575,
+      "effective_positions": 71726,
+      "optimizer_cuda_ms_median": 39.39577674865723,
+      "peak_allocated_gib": 14.672949314117432,
+      "positions_per_s": 13473.252153049498,
+      "samples": 192,
+      "steps": 12,
+      "wall_s": 5.323584772646427
+    },
+    "baseline-b": {
+      "data_host_ms_median": 56.0664301738143,
+      "effective_positions": 71726,
+      "optimizer_cuda_ms_median": 39.432193756103516,
+      "peak_allocated_gib": 14.672949314117432,
+      "positions_per_s": 13401.152669882638,
+      "samples": 192,
+      "steps": 12,
+      "wall_s": 5.352226167917252
+    },
+    "deferred-a": {
+      "data_host_ms_median": 54.4058782979846,
+      "effective_positions": 71726,
+      "optimizer_cuda_ms_median": 39.41948699951172,
+      "peak_allocated_gib": 14.672949314117432,
+      "positions_per_s": 14103.024742624671,
+      "samples": 192,
+      "steps": 12,
+      "wall_s": 5.085859332233667
+    },
+    "deferred-b": {
+      "data_host_ms_median": 56.329550221562386,
+      "effective_positions": 71726,
+      "optimizer_cuda_ms_median": 39.41324806213379,
+      "peak_allocated_gib": 14.672949314117432,
+      "positions_per_s": 14064.829687681462,
+      "samples": 192,
+      "steps": 12,
+      "wall_s": 5.099670710042119
+    }
+  }
+}
