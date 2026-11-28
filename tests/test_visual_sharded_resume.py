@@ -1,0 +1,89 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+import torch
+from torch import distributed as dist
+
+
+def _assert_exact(actual, expected):
+    if isinstance(expected, torch.Tensor):
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    elif isinstance(expected, dict):
+        assert actual.keys() == expected.keys()
+        for key in expected:
+            _assert_exact(actual[key], expected[key])
+    elif isinstance(expected, (list, tuple)):
+        for a, b in zip(actual, expected, strict=True):
+            _assert_exact(a, b)
+    else:
+        assert actual == expected
+
+
+def test_failed_atomic_save_preserves_previous_state(tmp_path, monkeypatch):
+    from vlm_dflash.dflash.visual_sharded_state import _atomic_save
+
+    path = tmp_path / "train_state.pt"
+    _atomic_save({"step": 1}, path)
+
+    def fail(_state, stream):
+        stream.write(b"incomplete checkpoint")
+        raise OSError("injected storage failure")
+
+    monkeypatch.setattr(torch, "save", fail)
+    with pytest.raises(OSError, match="injected"):
+        _atomic_save({"step": 2}, path)
+    assert torch.load(path, weights_only=True) == {"step": 1}
+    assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.skipif(not dist.is_available() or not dist.is_gloo_available(), reason="Requires Gloo")
+def test_bf16_captured_mesh_continuation_matches_uninterrupted_adamw(tmp_path):
+    from tests.test_multifidelity_control import _fixture, disk_control
+
+    paths, _ = disk_control.__wrapped__(tmp_path)
+    initial = torch.load(paths.checkpoint, weights_only=False)
+    initial.update(format="vlm-dflash-ckpt-v1", attention_backend="sdpa",
+                   draft_config=_fixture()[0].draft_model.config.to_dict())
+    torch.save(initial, paths.checkpoint)
+    prefix = [
+        sys.executable, "-m", "torch.distributed.run", "--standalone", "--local-addr", "127.0.0.1",
+        "--nproc-per-node", "2", "scripts/train_visual_sharded.py", "--backend", "gloo", "--context-parallel-size", "1",
+        "--draft-dtype", "bfloat16", "--anchors", "3", "--features", str(paths.features),
+        "--contract", str(paths.contract), "--checkpoint", str(paths.checkpoint),
+        "--save-state-every", "2", "--no-save-weights",
+    ]
+
+    def launch(out, steps, *flags):
+        process = subprocess.run(
+            [*prefix, "--steps", str(steps), "--out", str(out), *flags],
+            cwd=Path(__file__).resolve().parents[1],
+            env={**os.environ, "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1", "HF_HUB_OFFLINE": "1"},
+            capture_output=True, text=True, timeout=150,
+        )
+        assert process.returncode == 0, process.stdout + process.stderr
+        return torch.load(out / "train_state.pt", map_location="cpu", weights_only=True)
+
+    uninterrupted = launch(tmp_path / "full", 4)
+    split = tmp_path / "split"
+    first = launch(split, 2)
+    resumed_out = tmp_path / "resumed"
+    resumed = launch(resumed_out, 4, "--resume-state", str(split / "train_state.pt"))
+    assert first["step"] == 2 and resumed["step"] == uninterrupted["step"] == 4
+    _assert_exact(resumed, uninterrupted)
+    report = json.loads((resumed_out / "train_summary.json").read_text())
+    assert report["resumed_from_step"] == 2
+    assert report["sample_ids_per_data_group"] == [["0", "2", "0", "2"], ["1", "3", "1", "3"]]
+    assert report["losses"] == uninterrupted["losses"]
+
+    same_target = launch(tmp_path / "same", 4, "--resume-state", str(resumed_out / "train_state.pt"))
+    _assert_exact(same_target, resumed)
+
+    from vlm_dflash.dflash.visual_sharded_state import load_sharded_state
+
+    with pytest.raises(ValueError, match="grad_bucket_bytes"):
+        load_sharded_state(resumed_out / "train_state.pt", plan={**resumed["plan"], "grad_bucket_bytes": 100},
+                           total_steps=5, draft=None, named_masters={}, optimizer=None, device=torch.device("cpu"))

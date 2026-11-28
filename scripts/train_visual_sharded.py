@@ -21,6 +21,12 @@ from vlm_dflash import runtime
 from vlm_dflash.dflash.draft_model import Qwen3DFlashDraftModel
 from vlm_dflash.dflash.factory import load_checkpoint
 from vlm_dflash.dflash.features import FeatureDataset, capture_layer_layout, offline_feature_digest, select_capture_layers
+from vlm_dflash.dflash.visual_sharded_state import (
+    load_sharded_state,
+    model_weights,
+    run_on_rank_zero,
+    save_sharded_state,
+)
 from vlm_dflash.dflash.visual_sharded_training import (
     VisualShardedBatch,
     visual_sharded_train_step,
@@ -188,10 +194,10 @@ def _profile_rank_update(batch, step, block_size, device, sample_id, started, tr
     }
 
 
-def _summarize_update_profiles(rank_profiles, context_size=None):
+def _summarize_update_profiles(rank_profiles, context_size=None, first_step=1):
     context_size = context_size or len(rank_profiles)
     updates = []
-    for step_number, ranks in enumerate(zip(*rank_profiles, strict=True), start=1):
+    for step_number, ranks in enumerate(zip(*rank_profiles, strict=True), start=first_step):
         samples = []
         for start in range(0, len(ranks), context_size):
             fields = {key: ranks[start][key] for key in ("sample_id", "sequence_tokens")}
@@ -257,19 +263,26 @@ def main(argv=None):
                         help="record device-synchronized input, training, and allocator peaks for each update")
     parser.add_argument("--no-save-weights", action="store_true",
                         help="report the run and its input fingerprints without serializing updated weights")
+    parser.add_argument("--save-state-every", type=int, default=0,
+                        help="save a rolling optimizer checkpoint every N completed updates and at the end")
+    parser.add_argument("--resume-state", type=Path,
+                        help="restore a visual-sharded training state and continue to the total --steps target")
     args = parser.parse_args(argv)
     if (
         args.visual_rows < 0
         or args.grad_bucket_mib < 0
+        or args.save_state_every < 0
         or (args.context_parallel_size is not None and args.context_parallel_size < 1)
         or min(args.anchors, args.steps, args.visual_chunk_rows, args.ce_chunk_rows, args.cpu_threads) < 1
     ):
         parser.error(
-            "visual rows and gradient bucket size must be nonnegative. "
+            "Visual rows, gradient bucket size and state interval must be nonnegative. "
             "Anchors, steps, chunk sizes and threads must be positive"
         )
     if "RANK" not in os.environ:
         parser.error("launch this script with torchrun --standalone --nproc-per-node=2")
+    if args.save_state_every and args.out is None:
+        parser.error("--save-state-every requires --out")
     offline = args.features is not None
     if any(p is not None for p in (args.features, args.contract, args.checkpoint)) and not all(
         p is not None for p in (args.features, args.contract, args.checkpoint)
@@ -300,8 +313,8 @@ def main(argv=None):
         context_group = _context_group(rank, world, context_size)
         context_rank, data_rank = rank % context_size, rank // context_size
         data_size = world // context_size
-        if rank == 0 and args.out is not None:
-            args.out.mkdir(parents=True, exist_ok=False)
+        if args.out is not None:
+            run_on_rank_zero(lambda: args.out.mkdir(parents=True, exist_ok=False))
         torch.manual_seed(args.seed)
         dtype = getattr(torch, args.draft_dtype)
         config = Qwen3Config(
@@ -346,15 +359,65 @@ def main(argv=None):
         masters = tuple(named_masters.values()) if named_masters else None
         optimizer = torch.optim.AdamW(draft.parameters() if masters is None else masters, lr=rate, weight_decay=0.0)
         loss_decay_gamma = meta.get("loss_decay_gamma", 7.0) if offline else 7.0
+        execution = {
+            "context_parallel_ranks": context_size,
+            "data_parallel_groups": data_size,
+            "anchors": args.anchors,
+            "visual_chunk_rows": args.visual_chunk_rows,
+            "ce_chunk_rows": args.ce_chunk_rows,
+            "grad_bucket_bytes": args.grad_bucket_mib << 20,
+            "draft_dtype": args.draft_dtype,
+            "learning_rate": rate,
+            "seed": args.seed,
+        }
+        input_digests = {}
+        state_plan = None
+        track_state = bool(args.resume_state or args.save_state_every)
+        if track_state:
+            if offline:
+                input_digests = run_on_rank_zero(lambda: {
+                    "feature_digest": offline_feature_digest(args.features),
+                    "initial_checkpoint_sha256": sha256_file(args.checkpoint),
+                })
+            state_plan = {
+                **execution,
+                **input_digests,
+                "backend": args.backend,
+                "cpu_threads": args.cpu_threads if device.type == "cpu" else None,
+                "input": "offline" if offline else "synthetic",
+                "visual_rows": args.visual_rows if not offline else None,
+                "visual_token_ids": list(visual_ids) if offline else None,
+                "capture_layers": list(capture_layers) if offline else None,
+                "loss_decay_gamma": loss_decay_gamma,
+            }
         trained_weight = named_masters.get("layers.0.self_attn.o_proj.weight", draft.layers[0].self_attn.o_proj.weight)
-        initial_weight = trained_weight.detach().clone()
         losses = []
         records = []
         rank_profile = []
         cursor = 0
+        resumed_from = 0
+        owned_rows = None
+        if args.resume_state is not None:
+            resumed_from, losses, local = load_sharded_state(
+                args.resume_state, plan=state_plan, total_steps=args.steps, draft=draft,
+                named_masters=named_masters, optimizer=optimizer, device=device,
+            )
+            cursor, records, owned_rows = local["cursor"], list(local["sample_ids"]), local["owned"]
+        initial_weight = trained_weight.detach().clone()
+        saved_updates = []
+
+        def save_update(step_number):
+            start = time.perf_counter()
+            save_sharded_state(
+                args.out / "train_state.pt", plan=state_plan, step=step_number, losses=losses,
+                cursor=cursor, records=records, owned=owned_rows, draft=draft, named_masters=named_masters,
+                optimizer=optimizer, device=device,
+            )
+            saved_updates.append({"step": step_number, "seconds": time.perf_counter() - start})
+
         if args.profile_phases:
             dist.barrier(device_ids=[device.index] if device.type == "cuda" else None)
-        for update in range(args.steps):
+        for update in range(resumed_from, args.steps):
             if args.profile_phases:
                 runtime.synchronize(device)
                 if device.type == "cuda":
@@ -403,15 +466,22 @@ def main(argv=None):
                     records[-1] if offline else (f"synthetic-{data_rank}" if data_size > 1 else None),
                     started, train_started, time.perf_counter(),
                 ))
-            losses.append(float(step.loss))
+            loss = float(step.loss)
+            if not math.isfinite(loss):
+                raise RuntimeError("Expected a finite training loss before committing an update.")
+            losses.append(loss)
+            owned_rows = [batch.visual_positions.numel(), batch.anchors.numel()]
+            step_number = update + 1
+            if args.save_state_every and (step_number % args.save_state_every == 0 or step_number == args.steps):
+                save_update(step_number)
+        if args.save_state_every and resumed_from == args.steps:
+            save_update(resumed_from)
         updated = not torch.equal(initial_weight, trained_weight)
-        if not updated or not torch.isfinite(trained_weight).all() or not all(map(math.isfinite, losses)):
+        if (resumed_from < args.steps and not updated) or not torch.isfinite(trained_weight).all():
             raise RuntimeError(
                 "Expected finite training losses and a finite change to the draft weights."
             )
-        owned = batch.anchors.new_tensor(
-            [batch.visual_positions.numel(), batch.anchors.numel()]
-        )
+        owned = torch.tensor(owned_rows, dtype=torch.long, device=device)
         all_owned = [torch.empty_like(owned) for _ in range(world)]
         dist.all_gather(all_owned, owned)
         if args.profile_phases:
@@ -439,23 +509,18 @@ def main(argv=None):
             }
             if data_size > 1 and offline:
                 summary["sample_ids_per_data_group"] = rank_records[::context_size]
+            if track_state:
+                summary["resumed_from_step"] = resumed_from
+                summary["steps_completed"] = len(losses)
+                summary["checkpoint_writes"] = saved_updates
             if args.profile_phases:
-                summary["profile"] = _summarize_update_profiles(rank_profiles, context_size)
-                summary["profile"]["execution"] = {
-                    "context_parallel_ranks": context_size,
-                    "data_parallel_groups": data_size,
-                    "steps": args.steps,
-                    "anchors": args.anchors,
-                    "visual_chunk_rows": args.visual_chunk_rows,
-                    "ce_chunk_rows": args.ce_chunk_rows,
-                    "grad_bucket_bytes": args.grad_bucket_mib << 20,
-                    "draft_dtype": args.draft_dtype,
-                    "learning_rate": rate,
-                    "seed": args.seed,
-                }
+                summary["profile"] = _summarize_update_profiles(rank_profiles, context_size, first_step=resumed_from + 1)
+                summary["profile"]["execution"] = {**execution, "steps": args.steps}
             if offline:
                 summary["visual_token_ids"] = list(visual_ids)
-                if args.out is not None or args.no_save_weights:
+                if track_state:
+                    summary.update(input_digests)
+                elif args.out is not None or args.no_save_weights:
                     summary["feature_digest"] = offline_feature_digest(args.features)
                     summary["initial_checkpoint_sha256"] = sha256_file(args.checkpoint)
             if args.out is not None:
@@ -463,7 +528,7 @@ def main(argv=None):
                     final = args.out / "ckpt_final.pt"
                     temp = final.with_suffix(".tmp")
                     checkpoint = _visual_sharded_checkpoint(
-                        meta, {**draft.state_dict(), **{name: master.detach() for name, master in named_masters.items()}},
+                        meta, model_weights(draft, named_masters),
                         steps=args.steps, anchors=args.anchors,
                         loss_decay_gamma=loss_decay_gamma, capture_layers=capture_layers,
                         head_mode="tied_embedding" if head.weight is embed.weight else "target_lm_head",
