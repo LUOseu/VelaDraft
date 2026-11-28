@@ -29,6 +29,29 @@ def _literal(model, trunk, anchor, tokens):
     return output.hidden_states[-1][0, anchor:]
 
 
+def test_literal_benchmark_releases_each_trunk_before_the_next_branch(monkeypatch):
+    from types import SimpleNamespace
+    import weakref
+
+    from scripts import benchmark_branch_teacher as benchmark
+
+    references = []
+
+    def prefill(_model, inputs):
+        assert not references or references[-1]() is None
+        hidden = torch.zeros((*inputs["input_ids"].shape, 10))
+        references.append(weakref.ref(hidden))
+        return SimpleNamespace(hidden_states=(hidden,))
+
+    monkeypatch.setattr(benchmark, "prefill_branch_teacher", prefill)
+    result = benchmark._literal_branches(
+        None, {"input_ids": torch.arange(7)[None]}, torch.tensor([4, 5]),
+        torch.tensor([[11, 12], [13, 14]]), [False, False],
+    )
+    assert result.shape == (2, 2, 10) and len(references) == 2
+    assert all(ref() is None for ref in references)
+
+
 @pytest.mark.parametrize("backend", ("sdpa", "eager"))
 def test_shared_trunk_matches_literal_multimodal_teacher_and_reuses_kv(backend):
     from vlm_dflash.target.branch_scoring import prefill_branch_teacher, score_teacher_branches

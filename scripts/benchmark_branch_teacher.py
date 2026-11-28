@@ -58,8 +58,11 @@ def _literal_branches(model, inputs, anchors, tokens, split_paths):
                 return_dict=True,
             )
             results.append(torch.cat((state.hidden_states[-1][0, -1:], result.last_hidden_state[0]), dim=0))
+            del result
         else:
-            results.append(state.hidden_states[-1][0, -width:])
+            results.append(state.hidden_states[-1][0, -width:].clone())
+        # The next independent prefill must not keep this branch's full trunk live.
+        del state
     return torch.stack(results)
 
 
