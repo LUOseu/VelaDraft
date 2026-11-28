@@ -15,7 +15,7 @@ from torch.utils.checkpoint import checkpoint
 from .decay_loss import DLLMLossOutput
 
 
-def chunked_block_ce(hidden, head, targets, mask, *, loss_fn, block_size, chunk_size, counter):
+def chunked_block_ce(hidden, head, targets, mask, *, loss_fn, block_size, chunk_size, counter, fp32_logits=False):
     """Return (DLLMLossOutput, prediction IDs) in the original [B, T] layout."""
     bsz, tokens = targets.shape
     flat_hidden = hidden.reshape(-1, hidden.shape[-1])
@@ -30,7 +30,7 @@ def chunked_block_ce(hidden, head, targets, mask, *, loss_fn, block_size, chunk_
         logits = head(rows)
         if isinstance(logits, DTensor):
             logits = logits.full_tensor()
-        return F.cross_entropy(logits, labels, reduction="none"), logits.argmax(dim=-1)
+        return F.cross_entropy(logits.float() if fp32_logits else logits, labels, reduction="none"), logits.argmax(dim=-1)
 
     # Compact dense scoring uses one ordinary autograd projection. Explicit
     # positive chunks bound peak memory and trade it for recomputation.

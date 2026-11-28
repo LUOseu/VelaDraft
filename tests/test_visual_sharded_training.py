@@ -284,6 +284,74 @@ def test_independent_context_groups_use_global_token_weighted_adamw(tmp_path):
     mp.spawn(_two_context_groups_training, args=((tmp_path / "rendezvous").as_uri(),), nprocs=4, join=True)
 
 
+def _bf16_master_training(rank, rendezvous):
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from scripts.train_visual_sharded import _synthetic_shard
+    from vlm_dflash.dflash.visual_sharded_training import visual_sharded_train_step
+
+    torch.set_num_threads(1)
+    dist.init_process_group("gloo", init_method=rendezvous, rank=rank, world_size=2,
+                            timeout=timedelta(seconds=60))
+    try:
+        torch.manual_seed(62)
+        cfg = Qwen3Config(vocab_size=29, hidden_size=32, intermediate_size=48, num_hidden_layers=1,
+                          num_attention_heads=4, num_key_value_heads=2, head_dim=8, num_target_layers=1,
+                          block_size=4, dflash_config={"mask_token_id": 28, "target_layer_ids": [0]})
+        cfg._attn_implementation = "sdpa"
+        draft = Qwen3DFlashDraftModel(cfg).train()
+        masters = tuple(torch.nn.Parameter(p.detach().clone()) for p in draft.parameters())
+        separate = tuple(torch.nn.Parameter(p.detach().clone()) for p in masters)
+        draft.to(torch.bfloat16)
+        compute = tuple(draft.parameters())
+        embed = torch.nn.Embedding(29, 32, dtype=torch.bfloat16).requires_grad_(False)
+        head = torch.nn.Linear(32, 29, bias=False, dtype=torch.bfloat16).requires_grad_(False)
+        batch = _synthetic_shard(SimpleNamespace(seed=41, anchors=3, visual_rows=13),
+                                 draft, rank, 2, torch.device("cpu"), dtype=torch.bfloat16)
+        opt = torch.optim.AdamW(masters, lr=.003)
+        explicit_update = torch.optim.AdamW(separate, lr=.003)
+        local_grads = {}
+        for index, param in enumerate(compute):
+            param.register_post_accumulate_grad_hook(
+                lambda current, index=index: local_grads.__setitem__(index, current.grad.detach().clone())
+            )
+        step_impl = opt.step
+        for _ in range(2):
+            reduced = []
+            def record_step():
+                for master in masters:
+                    assert master.grad is not None and master.grad.dtype == torch.float32
+                    reduced.append(master.grad.clone())
+                return step_impl()
+            with patch.object(opt, "step", record_step):
+                actual = visual_sharded_train_step(
+                    draft, batch, opt, embed_tokens=embed, lm_head=head, master_parameters=masters,
+                    ce_chunk_rows=3, visual_chunk_rows=3, grad_bucket_bytes=4096,
+                )
+            assert actual.loss.dtype == torch.float32 and torch.isfinite(actual.loss)
+            assert actual.gradient_sync.input_bytes == sum(p.numel() * 4 for p in compute)
+            for index, ref in enumerate(separate):
+                assert local_grads[index].dtype == torch.bfloat16
+                ref.grad = local_grads[index].float()
+                dist.all_reduce(ref.grad)
+                torch.testing.assert_close(reduced[index], ref.grad, rtol=0, atol=0)
+            explicit_update.step()
+            explicit_update.zero_grad(set_to_none=True)
+            for param, master, ref in zip(compute, masters, separate, strict=True):
+                torch.testing.assert_close(master, ref, rtol=0, atol=0)
+                torch.testing.assert_close(param, ref.bfloat16(), rtol=0, atol=0)
+                assert opt.state[master]["exp_avg_sq"].dtype == torch.float32
+                assert master.grad is None and param.grad is None
+    finally:
+        dist.destroy_process_group()
+
+
+@pytest.mark.skipif(not dist.is_available() or not dist.is_gloo_available(), reason="Requires Gloo")
+def test_bf16_sharded_training_reduces_gradients_and_updates_masters_in_fp32(tmp_path):
+    mp.spawn(_bf16_master_training, args=((tmp_path / "rendezvous").as_uri(),), nprocs=2, join=True)
+
+
 def test_offline_visual_shard_selects_owned_rows_before_layer_reorder():
     from scripts.train_visual_sharded import _capture_record_shard
 

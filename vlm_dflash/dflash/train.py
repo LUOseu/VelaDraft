@@ -40,6 +40,7 @@ from ..training_plan import (
 from ..utils import ensure_dir, log, read_json, set_seed, write_json
 from .decay_loss import DFlashDecayLoss
 from .features import FeatureDataset, collate_features, offline_feature_digest
+from .master_weights import copy_gradients_to_masters, copy_master_weights_to_model
 from .visual_routing import visual_probe_kwargs
 from .regroup import COST_ANCHOR_WEIGHT, SampleStat, plan_groups, row_weights, sample_z_rows
 
@@ -77,32 +78,12 @@ def _make_optimizer_and_scheduler(parameters, train_cfg: dict, total_steps: int,
 @torch.no_grad()
 def _step_with_master_weights(pairs, optimizer, scheduler, max_grad_norm, *, copy_foreach):
     """Apply the update to FP32 masters and copy them back to the compute weights."""
-    sources, destinations = [], []
-    for parameter, master in pairs:
-        grad = None if parameter.grad is None else parameter.grad.detach()
-        if copy_foreach and grad is not None and grad.dtype != master.dtype:
-            master.grad = torch.empty_like(grad, dtype=master.dtype)
-            sources.append(grad)
-            destinations.append(master.grad)
-        else:
-            master.grad = None if grad is None else grad.float()
-        parameter.grad = None
-    if sources:
-        torch._foreach_copy_(destinations, sources)
-        # Gradients in the draft dtype are no longer needed for the update.
-        sources.clear()
-        destinations.clear()
-        del grad
+    copy_gradients_to_masters(pairs, copy_foreach=copy_foreach)
     norm = torch.nn.utils.clip_grad_norm_([master for _, master in pairs], max_grad_norm)
     optimizer.step()
     scheduler.step()
     optimizer.zero_grad(set_to_none=True)
-    if copy_foreach:
-        draft_weights, master_weights = zip(*pairs, strict=True)
-        torch._foreach_copy_(draft_weights, master_weights)
-    else:
-        for parameter, master in pairs:
-            parameter.copy_(master)
+    copy_master_weights_to_model(pairs, copy_foreach=copy_foreach)
     return norm
 
 

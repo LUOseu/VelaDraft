@@ -14,6 +14,7 @@ from .chunked_ce import chunked_block_ce
 from .decay_loss import DFlashDecayLoss
 from .draft_model import Qwen3DFlashDraftModel
 from .mask import VisualShardSpec
+from .master_weights import copy_gradients_to_masters, copy_master_weights_to_model
 
 
 @dataclass(frozen=True)
@@ -199,6 +200,7 @@ def visual_sharded_train_step(
     ce_chunk_rows: int = 128,
     context_group: dist.ProcessGroup | None = None,
     grad_bucket_bytes: int = 0,
+    master_parameters: tuple[nn.Parameter, ...] | None = None,
 ) -> VisualShardedStep:
     """Run one globally normalized DFlash CE update across the default process group.
 
@@ -256,15 +258,25 @@ def visual_sharded_train_step(
             "The target embedding and vocabulary head must be frozen and unsharded."
         )
     trainable = tuple(p for p in draft.parameters() if p.requires_grad)
+    parameters = trainable if master_parameters is None else tuple(master_parameters)
+    pairs = None
+    if master_parameters is not None:
+        if (len(parameters) != len(trainable) or len({id(p) for p in parameters}) != len(parameters)
+                or {id(p) for p in trainable}.intersection(id(p) for p in parameters)
+                or any(m.dtype != torch.float32 or m.shape != p.shape or m.device != p.device
+                       or not m.requires_grad or not m.is_leaf
+                       for p, m in zip(trainable, parameters, strict=True))):
+            raise ValueError("Supply one distinct, trainable FP32 master per draft parameter in model order.")
+        pairs = tuple(zip(trainable, parameters, strict=True))
     optimizer_params = {
         id(p)
         for group in optimizer.param_groups
         for p in group["params"]
         if p.requires_grad
     }
-    if not trainable or optimizer_params != {id(p) for p in trainable}:
+    if not trainable or optimizer_params != {id(p) for p in parameters}:
         raise ValueError(
-            "The optimizer must cover exactly the draft's trainable parameters."
+            "The optimizer must cover exactly the trainable parameter set used for updates."
         )
     _validate_batch(draft, batch)
 
@@ -293,6 +305,9 @@ def visual_sharded_train_step(
     denominator = loss_weight + 1e-6
 
     optimizer.zero_grad(set_to_none=True)
+    if pairs is not None:
+        for param in trainable:
+            param.grad = None
     hidden = _sharded_forward(draft, batch, embed_tokens, positions, visual_chunk_rows, context_group)
     hidden = hidden.view(
         batch.anchors.numel(), draft.block_size, draft.config.hidden_size
@@ -307,10 +322,16 @@ def visual_sharded_train_step(
         block_size=draft.block_size,
         chunk_size=ce_chunk_rows,
         counter=lambda **_: None,
+        fp32_logits=pairs is not None and hidden.dtype in (torch.bfloat16, torch.float16),
     )
     (local.total_loss / denominator).backward()
-    gradient_sync = _sum_replicated_gradients(tuple(parameter.grad for parameter in trainable), grad_bucket_bytes)
+    if pairs is not None:
+        copy_gradients_to_masters(pairs, copy_foreach=False)
+    gradient_sync = _sum_replicated_gradients(tuple(parameter.grad for parameter in parameters), grad_bucket_bytes)
     numerator = local.total_loss.detach().clone()
     dist.all_reduce(numerator, op=dist.ReduceOp.SUM)
     optimizer.step()
+    if pairs is not None:
+        optimizer.zero_grad(set_to_none=True)
+        copy_master_weights_to_model(pairs, copy_foreach=False)
     return VisualShardedStep(loss=numerator / denominator, loss_weight=loss_weight, gradient_sync=gradient_sync)

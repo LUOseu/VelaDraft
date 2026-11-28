@@ -39,6 +39,7 @@ def _attention_from_scores(query, key, value, scores):
 
 def _attention_state(query, key, value, visible, scale):
     """Normalized output and logsumexp with zero output for empty rows."""
+    key, value = key.to(query.dtype), value.to(query.dtype)
     return _attention_from_scores(query, key, value, _attention_scores(query, key, visible, scale))
 
 
@@ -191,8 +192,8 @@ def visual_sharded_attention(
         all_queries, all_cutoffs = private_query, cutoffs.unsqueeze(0)
     visual_out, visual_lse = None, None
     for key, value, pos in zip(
-        visual_key.to(precision).split(chunk_rows, dim=1),
-        visual_value.to(precision).split(chunk_rows, dim=1),
+        visual_key.split(chunk_rows, dim=1),
+        visual_value.split(chunk_rows, dim=1),
         visual_positions.split(chunk_rows),
         strict=True,
     ):

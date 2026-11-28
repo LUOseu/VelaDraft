@@ -33,7 +33,7 @@ def _rank_interval(size, rank, world):
     return size * rank // world, size * (rank + 1) // world
 
 
-def _synthetic_shard(args, draft, rank, world, device, sample_index=0):
+def _synthetic_shard(args, draft, rank, world, device, sample_index=0, dtype=torch.float32):
     block_size = draft.block_size
     offsets = torch.arange(block_size, device=device)
     block_index = torch.arange(args.anchors, device=device)
@@ -63,14 +63,14 @@ def _synthetic_shard(args, draft, rank, world, device, sample_index=0):
             draft.fc.in_features,
             device=device,
             generator=visual_rng,
-        ),
+        ).to(dtype=dtype),
         text_positions=text_positions,
         text_hidden=torch.randn(
             text_positions.numel(),
             draft.fc.in_features,
             device=device,
             generator=text_rng,
-        ),
+        ).to(dtype=dtype),
         multimodal_position_ids=torch.stack(
             (positions, positions % 64, positions // 64)
         ),
@@ -83,7 +83,7 @@ def _candidate_anchors(mask, block_size):
 
 
 def _capture_record_shard(record, *, visual_token_ids, capture_layers, draft_layers, anchor_count,
-                          block_size, seed, rank, world, device):
+                          block_size, seed, rank, world, device, dtype=torch.float32):
     ids, mask = record["input_ids"], record["loss_mask"]
     candidates = _candidate_anchors(mask, block_size)
     if not candidates.numel():
@@ -100,7 +100,7 @@ def _capture_record_shard(record, *, visual_token_ids, capture_layers, draft_lay
     def features(rows):
         # Read only owned visual rows and replicated text from the mapped shard.
         selected = record["hidden"].index_select(0, rows)
-        return select_capture_layers(selected, capture_layers, draft_layers).to(device=device, dtype=torch.float32)
+        return select_capture_layers(selected, capture_layers, draft_layers).to(device=device, dtype=dtype)
 
     return VisualShardedBatch(
         ids.to(device), mask.to(device), anchors[start:stop].to(device),
@@ -109,7 +109,7 @@ def _capture_record_shard(record, *, visual_token_ids, capture_layers, draft_lay
     )
 
 
-def _offline_inputs(args, device):
+def _offline_inputs(args, device, dtype):
     contract = json.loads(args.contract.read_text())
     data = FeatureDataset(args.features, mmap=True)
     identity = identity_from_contract(contract)
@@ -121,15 +121,14 @@ def _offline_inputs(args, device):
     frozen = torch.load(args.features / "target_head.pt", map_location="cpu", weights_only=False, mmap=True)
     if frozen["model_fingerprint"] != identity["model_fingerprint"]:
         raise ValueError("The captured head uses a different target")
-    embed = nn.Embedding.from_pretrained(frozen["embed_tokens"].to(device=device, dtype=torch.float32))
+    embed = nn.Embedding.from_pretrained(frozen["embed_tokens"].to(device=device, dtype=dtype))
     weights = frozen.get("lm_head")
     if weights is None and not contract.get("head", {}).get("tie_word_embeddings", True):
         raise ValueError("The untied target must supply its captured vocabulary head")
     head = nn.Linear(embed.embedding_dim, embed.num_embeddings, bias=False, device="meta")
     head.weight = embed.weight if weights is None else nn.Parameter(
-        weights.to(device=device, dtype=torch.float32), requires_grad=False
+        weights.to(device=device, dtype=dtype), requires_grad=False
     )
-    draft = draft.to(device=device, dtype=torch.float32).train()
     capture_layers, _ = capture_layer_layout(data.store.manifest, contract["text"]["hidden_size"])
     visual_ids = tuple(sorted({int(contract["tokens"]["image_token_id"]), *data.visual_token_ids, *args.visual_token_id}))
     return (draft, embed, head), data, meta, capture_layers, visual_ids
@@ -137,7 +136,7 @@ def _offline_inputs(args, device):
 
 def _visual_sharded_checkpoint(meta, weights, *, steps, anchors, loss_decay_gamma, capture_layers,
                                head_mode, feature_digest, checkpoint_sha256, context_parallel_size,
-                               data_parallel_size=1):
+                               data_parallel_size=1, draft_dtype="float32"):
     inference_fields = (
         "format", "algorithm", "draft_config", "identity", "attention_backend",
         "target_layer_ids", "block_size", "mask_token_id",
@@ -157,7 +156,8 @@ def _visual_sharded_checkpoint(meta, weights, *, steps, anchors, loss_decay_gamm
         "feature_store_digest": feature_digest,
         "capture_layer_ids": list(capture_layers),
         "training_attention_backend": "visual_sharded",
-        "draft_dtype": "float32",
+        "draft_dtype": draft_dtype,
+        "weights_dtype": "float32",
         "visual_context_parallel_size": context_parallel_size,
         "visual_data_parallel_size": data_parallel_size,
         "source_checkpoint": {"sha256": checkpoint_sha256, **parent},
@@ -238,6 +238,8 @@ def main(argv=None):
                         help="ranks per reference sequence, defaulting to the entire training world")
     parser.add_argument("--grad-bucket-mib", type=int, default=0,
                         help="cap for packing consecutive compatible gradients, 0 reduces tensors individually")
+    parser.add_argument("--draft-dtype", choices=("float32", "bfloat16"), default="float32",
+                        help="compute dtype. BF16 uses FP32 master weights and gradients.")
     parser.add_argument("--visual-rows", type=int, default=129)
     parser.add_argument("--anchors", type=int, default=3)
     parser.add_argument("--steps", type=int, default=2)
@@ -301,6 +303,7 @@ def main(argv=None):
         if rank == 0 and args.out is not None:
             args.out.mkdir(parents=True, exist_ok=False)
         torch.manual_seed(args.seed)
+        dtype = getattr(torch, args.draft_dtype)
         config = Qwen3Config(
             vocab_size=65,
             hidden_size=32,
@@ -322,7 +325,7 @@ def main(argv=None):
         )
         config._attn_implementation = "sdpa"
         if offline:
-            (draft, embed, head), data, meta, capture_layers, visual_ids = _offline_inputs(args, device)
+            (draft, embed, head), data, meta, capture_layers, visual_ids = _offline_inputs(args, device, dtype)
             if not len(data):
                 raise ValueError("offline capture is empty")
             if data_size > 1:
@@ -331,13 +334,19 @@ def main(argv=None):
                 if len(eligible) < data_size:
                     raise ValueError("The feature store needs one eligible record per data-parallel group.")
         else:
-            draft = Qwen3DFlashDraftModel(config).to(device).train()
-            embed = nn.Embedding(config.vocab_size, config.hidden_size, device=device).requires_grad_(False)
-            head = nn.Linear(config.hidden_size, config.vocab_size, bias=False, device=device).requires_grad_(False)
-            batch = _synthetic_shard(args, draft, context_rank, context_size, device, sample_index=data_rank)
-        optimizer = torch.optim.AdamW(draft.parameters(), lr=rate, weight_decay=0.0)
+            draft = Qwen3DFlashDraftModel(config)
+            embed = nn.Embedding(config.vocab_size, config.hidden_size, device=device).to(dtype).requires_grad_(False)
+            head = nn.Linear(config.hidden_size, config.vocab_size, bias=False, device=device).to(dtype).requires_grad_(False)
+            batch = _synthetic_shard(args, draft, context_rank, context_size, device, sample_index=data_rank, dtype=dtype)
+        named_masters = {
+            name: nn.Parameter(p.detach().to(device=device, dtype=torch.float32, copy=True))
+            for name, p in draft.named_parameters() if p.requires_grad
+        } if dtype == torch.bfloat16 else {}
+        draft = draft.to(device=device, dtype=dtype).train()
+        masters = tuple(named_masters.values()) if named_masters else None
+        optimizer = torch.optim.AdamW(draft.parameters() if masters is None else masters, lr=rate, weight_decay=0.0)
         loss_decay_gamma = meta.get("loss_decay_gamma", 7.0) if offline else 7.0
-        trained_weight = draft.layers[0].self_attn.o_proj.weight
+        trained_weight = named_masters.get("layers.0.self_attn.o_proj.weight", draft.layers[0].self_attn.o_proj.weight)
         initial_weight = trained_weight.detach().clone()
         losses = []
         records = []
@@ -363,7 +372,7 @@ def main(argv=None):
                     batch = _capture_record_shard(
                         record, visual_token_ids=visual_ids, capture_layers=capture_layers,
                         draft_layers=draft.target_layer_ids, anchor_count=args.anchors, block_size=draft.block_size,
-                        seed=args.seed + cursor, rank=context_rank, world=context_size, device=device,
+                        seed=args.seed + cursor, rank=context_rank, world=context_size, device=device, dtype=dtype,
                     )
                     cursor += 1
                     if batch is not None:
@@ -385,6 +394,7 @@ def main(argv=None):
                 loss_decay_gamma=loss_decay_gamma,
                 context_group=context_group,
                 grad_bucket_bytes=args.grad_bucket_mib << 20,
+                master_parameters=masters,
             )
             if args.profile_phases:
                 runtime.synchronize(device)
@@ -424,6 +434,8 @@ def main(argv=None):
                 "sample_ids": records,
                 "context_parallel_size": context_size,
                 "data_parallel_size": data_size,
+                "draft_dtype": args.draft_dtype,
+                "optimizer_dtype": "float32",
             }
             if data_size > 1 and offline:
                 summary["sample_ids_per_data_group"] = rank_records[::context_size]
@@ -437,6 +449,7 @@ def main(argv=None):
                     "visual_chunk_rows": args.visual_chunk_rows,
                     "ce_chunk_rows": args.ce_chunk_rows,
                     "grad_bucket_bytes": args.grad_bucket_mib << 20,
+                    "draft_dtype": args.draft_dtype,
                     "learning_rate": rate,
                     "seed": args.seed,
                 }
@@ -450,11 +463,12 @@ def main(argv=None):
                     final = args.out / "ckpt_final.pt"
                     temp = final.with_suffix(".tmp")
                     checkpoint = _visual_sharded_checkpoint(
-                        meta, draft.state_dict(), steps=args.steps, anchors=args.anchors,
+                        meta, {**draft.state_dict(), **{name: master.detach() for name, master in named_masters.items()}},
+                        steps=args.steps, anchors=args.anchors,
                         loss_decay_gamma=loss_decay_gamma, capture_layers=capture_layers,
                         head_mode="tied_embedding" if head.weight is embed.weight else "target_lm_head",
                         feature_digest=summary["feature_digest"], checkpoint_sha256=summary["initial_checkpoint_sha256"],
-                        context_parallel_size=context_size, data_parallel_size=data_size,
+                        context_parallel_size=context_size, data_parallel_size=data_size, draft_dtype=args.draft_dtype,
                     )
                     torch.save(checkpoint, temp)
                     temp.replace(final)
