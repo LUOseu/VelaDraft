@@ -1447,7 +1447,10 @@ def train_dflash(
                     online_source.set_phase("train")
         else:
             features_dir = Path(features_dir) if features_dir is not None else run_dir / "features"
-            dataset_factory = partial(FeatureDataset, features_dir, mmap=bool(train_cfg.get("offline_feature_mmap", False)))
+            dataset_factory = partial(
+                FeatureDataset, features_dir, mmap=bool(train_cfg.get("offline_feature_mmap", False)),
+                mmap_cache_shards=train_cfg.get("offline_feature_mmap_cache_shards", 1),
+            )
             dataset = dataset_factory()
             manifest = dataset.store.manifest
             if limit is not None:

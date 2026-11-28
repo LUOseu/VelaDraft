@@ -174,3 +174,32 @@ def test_feature_store_mmap_accepts_zip_and_legacy_shards(tmp_path):
     mapped = FeatureStore(tmp_path, mmap=True)
     for index in (0, 1, 0):
         torch.testing.assert_close(normal.get(index)["target"], mapped.get(index)["target"])
+
+
+def test_feature_store_reuses_recent_mapped_shards_and_bounds_legacy_storage(tmp_path):
+    import json
+
+    import torch
+
+    from vlm_dflash.dflash.features import FeatureStore
+
+    rows = []
+    for index in range(5):
+        name = f"shard_{index}.pt"
+        torch.save({"samples": [{"target": torch.tensor([index])}]}, tmp_path / name,
+                   _use_new_zipfile_serialization=index < 3)
+        rows.append({"shard": name, "shard_index": 0})
+    (tmp_path / "index.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+    (tmp_path / "manifest.json").write_text("{}")
+
+    store = FeatureStore(tmp_path, mmap=True, mmap_cache_shards=2)
+    for index in (0, 1, 0, 2, 0, 1):
+        torch.testing.assert_close(store.get(index)["target"], torch.tensor([index]))
+    assert store.cache_info() == {"capacity_shards": 2, "resident_shards": 2, "hits": 2, "loads": 4}
+
+    for index in (3, 4, 3, 3):
+        torch.testing.assert_close(store.get(index)["target"], torch.tensor([index]))
+    assert store.cache_info() == {"capacity_shards": 2, "resident_shards": 1, "hits": 3, "loads": 7}
+
+    with pytest.raises(ValueError, match="requires mmap"):
+        FeatureStore(tmp_path, mmap_cache_shards=2)

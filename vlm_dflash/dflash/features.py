@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from pathlib import Path
 
 import torch
@@ -104,29 +105,49 @@ def select_capture_layers(
 class FeatureStore:
     """Random access over ``features/shard_*.pt`` described by ``index.jsonl``."""
 
-    def __init__(self, features_dir: str | Path, *, mmap: bool = False):
+    def __init__(self, features_dir: str | Path, *, mmap: bool = False, mmap_cache_shards: int = 1):
+        if type(mmap_cache_shards) is not int or mmap_cache_shards < 1:
+            raise ValueError("offline_feature_mmap_cache_shards must be a positive integer.")
+        if mmap_cache_shards > 1 and not mmap:
+            raise ValueError("offline_feature_mmap_cache_shards > 1 requires mmap.")
         self.dir = Path(features_dir)
         self.rows = read_jsonl(self.dir / "index.jsonl")
         self.manifest = read_json(self.dir / "manifest.json")
         self.mmap = mmap
-        self._shard_name = None
-        self._shard = None
+        self.mmap_cache_shards = mmap_cache_shards
+        self._shards = OrderedDict()
+        self._cache_hits = 0
+        self._shard_loads = 0
 
     def __len__(self) -> int:
         return len(self.rows)
 
     def _load_shard(self, name: str):
-        if name != self._shard_name:
-            path = self.dir / name
-            mmap = False
-            if self.mmap:
-                # torch.load can map its ZIP storage format. Older pickle
-                # shards are still readable with ordinary CPU loading.
-                with path.open("rb") as file:
-                    mmap = file.read(4) == b"PK\x03\x04"
-            self._shard = torch.load(path, map_location="cpu", weights_only=False, mmap=mmap)
-            self._shard_name = name
-        return self._shard
+        if name in self._shards:
+            self._cache_hits += 1
+            self._shards.move_to_end(name)
+            return self._shards[name]
+
+        path = self.dir / name
+        use_mmap = False
+        if self.mmap:
+            # Older pickle shards are readable, but their tensor data has to
+            # be allocated eagerly. Keep at most one such shard per store.
+            with path.open("rb") as file:
+                use_mmap = file.read(4) == b"PK\x03\x04"
+        shard = torch.load(path, map_location="cpu", weights_only=False, mmap=use_mmap)
+        self._shard_loads += 1
+        if not use_mmap:
+            self._shards.clear()
+        elif len(self._shards) == self.mmap_cache_shards:
+            self._shards.popitem(last=False)
+        self._shards[name] = shard
+        return shard
+
+    def cache_info(self) -> dict[str, int]:
+        """Return process-local shard references held by this store and lookup counts."""
+        return {"capacity_shards": self.mmap_cache_shards, "resident_shards": len(self._shards),
+                "hits": self._cache_hits, "loads": self._shard_loads}
 
     def get(self, index: int) -> dict:
         row = self.rows[index]
@@ -135,8 +156,8 @@ class FeatureStore:
 
 
 class FeatureDataset(Dataset):
-    def __init__(self, features_dir: str | Path, *, mmap: bool = False):
-        self.store = FeatureStore(features_dir, mmap=mmap)
+    def __init__(self, features_dir: str | Path, *, mmap: bool = False, mmap_cache_shards: int = 1):
+        self.store = FeatureStore(features_dir, mmap=mmap, mmap_cache_shards=mmap_cache_shards)
         self.image_token_id = None
         declared = self.store.manifest.get("visual_token_ids", [])
         if not isinstance(declared, list) or any(type(value) is not int or value < 0 for value in declared):

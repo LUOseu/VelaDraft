@@ -52,7 +52,10 @@ def main(argv=None):
     )
     validate_runtime_config(cfg, require_devices=True)
     contract = json.loads(args.contract.read_text())
-    ds = FeatureDataset(args.features, mmap=bool(cfg["train"].get("offline_feature_mmap", False)))
+    ds = FeatureDataset(
+        args.features, mmap=bool(cfg["train"].get("offline_feature_mmap", False)),
+        mmap_cache_shards=cfg["train"].get("offline_feature_mmap_cache_shards", 1),
+    )
     identity = identity_from_contract(contract)
     assert_source_identity(identity, ds.store.manifest["identity"], "benchmark features")
     checkpoint = torch.load(args.checkpoint, mmap=True, weights_only=False, map_location="cpu")
@@ -127,6 +130,8 @@ def main(argv=None):
         report["optimizer_cuda_ms"] = [
             start.elapsed_time(end) for start, end in optimizer_events[args.warmup:]
         ]
+    if int(cfg["train"].get("num_workers", 0)) == 0:
+        report["feature_shard_cache"] = ds.store.cache_info()
     (args.out / "result.json").write_text(json.dumps(report, indent=2) + "\n")
 
 
