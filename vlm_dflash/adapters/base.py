@@ -491,7 +491,7 @@ class VLMAdapter:
             if any(present) and not all(present):
                 raise ValueError(f"Batch capture mixes rows with and without {key}; split the batch.")
             if all(present):
-                forward_kwargs[key] = torch.cat(values, dim=0).to(device)
+                forward_kwargs[key] = (values[0] if len(values) == 1 else torch.cat(values, dim=0)).to(device)
         return forward_kwargs
 
     def expected_image_token_counts(self, inputs: dict, *, merge_size: int | None, model_config=None) -> list[int] | None:

@@ -11,6 +11,7 @@ import torch
 
 from .. import runtime
 from ..adapters import adapter_for_model
+from ..adapters.qwen3_vl import qwen3_vl_visual_token_mask
 from ..algorithms import get_algorithm
 from ..config import apply_overrides, load_config, validate_runtime_config
 from ..contract import contract_defaults_from_config, resolve_contract
@@ -30,6 +31,7 @@ from ..target.branch_scoring_gdn import (
 )
 from ..target.load import load_target, require_single_device_target
 from ..target.sample_capture import extend_mm_token_type_ids, prepare_sample_record
+from ..target.video_inputs import chunked_vision_rope, load_video_panel, prepare_video_reference
 from ..target.visual_probe import SinglePassVisualProbe, visual_probe_from_config
 from ..utils import append_jsonl, read_jsonl, sha256_file, sha256_json, write_json
 from .factory import model_attention_implementation
@@ -119,8 +121,11 @@ def _prefill(model, model_inputs, candidates, probe_config, priority, *, replay_
     ids = model_inputs["input_ids"][0]
     # A proposal round already knows the token at its anchor. Probe attention
     # and entropy at that same prefix for sampling priority, both under no grad.
-    images = (ids == model.config.image_token_id).nonzero().flatten()
-    probe = SinglePassVisualProbe(probe_config, [candidates], [images], [torch.ones_like(ids, dtype=torch.bool)])
+    visible = (qwen3_vl_visual_token_mask(ids, model.config) if model.config.model_type == "qwen3_vl"
+               else ids.eq(model.config.image_token_id))
+    probe = SinglePassVisualProbe(
+        probe_config, [candidates], [visible.nonzero().flatten()], [torch.ones_like(ids, dtype=torch.bool)]
+    )
     with probe.observe(model):
         state = prefill(model, model_inputs)
     record = probe.records(model, state.hidden_states[-1])[0]
@@ -331,6 +336,9 @@ def _validate_args(args):
         raise ValueError("--time-milestones-seconds must contain finite positive values.")
     if not math.isfinite(args.temperature) or args.temperature <= 0:
         raise ValueError("Branch training requires a finite positive temperature.")
+    rope_chunk = getattr(args, "video_rope_chunk_rows", 0)
+    if rope_chunk < 0 or (rope_chunk and getattr(args, "video_panel", None) is None):
+        raise ValueError("--video-rope-chunk-rows must be nonnegative and requires --video-panel when set.")
     priority = args.edr_visual_priority
     if not math.isfinite(priority) or priority < 0 or priority and args.objective != "edr":
         raise ValueError("--edr-visual-priority is a finite nonnegative EDR-only option.")
@@ -441,7 +449,11 @@ def _continuation_metadata(original, identity, *, training_backend, draft_device
         "feature_mode": "online",
         "feature_backend": "huggingface",
         "feature_source_digest": identity["dataset_sha256"],
-        "feature_source_digest_scope": "regenerated reference rows, dataset metadata and image bytes",
+        "feature_source_digest_scope": (
+            "native video panel and capture/media manifests with verified frame hashes"
+            if options.get("reference_source") == "native_video"
+            else "regenerated reference rows, dataset metadata and image bytes"
+        ),
         "training_plan_version": _PLAN_VERSION,
         "training_plan_digest": digest,
         "objective_profile": options["objective"],
@@ -507,6 +519,8 @@ def _run_locked(args, *, borrowed_visual=None):
     runtime.seed_all(seed, device)
     contract = resolve_contract(cfg["target"]["model"], contract_defaults_from_config(cfg))
     model_type = contract["target"]["model_type"]
+    video_panel = getattr(args, "video_panel", None)
+    rope_chunk = getattr(args, "video_rope_chunk_rows", 0)
     teacher_hidden_capture = getattr(args, "teacher_hidden_capture", "all")
     if teacher_hidden_capture == "selected" and (model_type != "qwen3_vl" or borrowed_visual is not None):
         raise ValueError("Selected teacher hidden capture requires Qwen3-VL with projected draft context.")
@@ -519,11 +533,17 @@ def _run_locked(args, *, borrowed_visual=None):
             raise ValueError("Borrowed visual KV layer index is outside the target decoder.")
     teacher_mode = _resolve_teacher_mode(model_type, args, cfg["target"].get("attn_implementation", "sdpa"))
     frozen_identity = identity_from_contract(contract)
-    rows_file = args.dataset_run / "regen" / "target_data.jsonl"
-    meta_file = args.dataset_run / "data" / "meta.json"
-    rows, media = load_sharegpt(rows_file, meta_path=meta_file)
-    if not rows:
-        raise ValueError("The regenerated training set is empty.")
+    if video_panel is not None:
+        if model_type != "qwen3_vl" or borrowed_visual is not None:
+            raise ValueError("Native video panels require Qwen3-VL with projected draft context.")
+        rows, dataset_digest = load_video_panel(video_panel)
+    else:
+        rows_file = args.dataset_run / "regen" / "target_data.jsonl"
+        meta_file = args.dataset_run / "data" / "meta.json"
+        rows, media = load_sharegpt(rows_file, meta_path=meta_file)
+        if not rows:
+            raise ValueError("The regenerated training set is empty.")
+        dataset_digest = _source_digest(rows_file, meta_file, rows, media)
     probe_config = visual_probe_from_config(cfg, contract) if args.edr_visual_priority else None
     if args.edr_visual_priority and probe_config is None:
         raise ValueError("Visual EDR priority needs capture.visual_probe with explicit target layers.")
@@ -560,17 +580,19 @@ def _run_locked(args, *, borrowed_visual=None):
     opts["teacher_mode"] = teacher_mode
     if teacher_hidden_capture == "selected":
         opts["teacher_hidden_capture"] = teacher_hidden_capture
+    if video_panel is not None:
+        opts.update(reference_source="native_video", video_rope_chunk_rows=rope_chunk)
     if algorithm.name == "dspark":
         opts["dspark_confidence_coef"] = dspark_confidence_coef
     if borrowed_visual is not None:
         opts["borrowed_visual_kv"] = borrowed_visual
     identity = {
         "config_sha256": sha256_json(cfg),
-        "dataset_sha256": _source_digest(rows_file, meta_file, rows, media),
+        "dataset_sha256": dataset_digest,
         "draft_checkpoint_sha256": sha256_file(args.checkpoint),
         "options": opts,
     }
-    if model_type in GDN_MODEL_TYPES or borrowed_visual is not None:
+    if model_type in GDN_MODEL_TYPES or borrowed_visual is not None or video_panel is not None:
         identity["target_identity"] = frozen_identity
     digest = sha256_json(identity)
     directory = args.run_dir / "train"
@@ -717,8 +739,11 @@ def _run_locked(args, *, borrowed_visual=None):
         )
 
     ceiling = args.stop_after or args.steps
-    seq_len = int((cfg.get("capture") or {}).get("seq_length", 2048))
-    prepare = partial(prepare_sample_record, processor, media_dir=media, seq_length=seq_len)
+    if video_panel is not None:
+        prepare = partial(prepare_video_reference, processor, model, identity=frozen_identity)
+    else:
+        seq_len = int((cfg.get("capture") or {}).get("seq_length", 2048))
+        prepare = partial(prepare_sample_record, processor, media_dir=media, seq_length=seq_len)
     backward = drafter.get("vela_backward", "atomic")
     contiguous_context = bool(drafter.get("vela_contiguous_context", False))
     print(
@@ -742,12 +767,14 @@ def _run_locked(args, *, borrowed_visual=None):
             )
             candidates = candidates.to(device)
             inputs = build_target_inputs(model, prepared, device)
-            loss, counts = _objective(
-                model, draft, inputs, candidates, args, rng, probe_config, teacher_mode, backend, backward,
-                borrowed_visual=borrowed_visual, contiguous_context=contiguous_context,
-                dspark_confidence_coef=dspark_confidence_coef,
-                teacher_hidden_capture=teacher_hidden_capture,
-            )
+            with chunked_vision_rope(rope_chunk):
+                loss, counts = _objective(
+                    model, draft, inputs, candidates, args, rng, probe_config, teacher_mode, backend, backward,
+                    borrowed_visual=borrowed_visual, contiguous_context=contiguous_context,
+                    dspark_confidence_coef=dspark_confidence_coef, teacher_hidden_capture=teacher_hidden_capture,
+                )
+            if video_panel is not None:
+                counts["video_tokens"] = prepared["meta"]["video_tokens"]
             (loss / accumulation).backward()
             batch_log.append(
                 {

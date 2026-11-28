@@ -892,9 +892,11 @@ def build_parser() -> argparse.ArgumentParser:
         "train-opd", help="Continue a DFlash, DFlare, DFlash2 or DSpark drafter with shared-trunk branch distillation"
     )
     opd.add_argument("--config", required=True)
-    opd.add_argument(
-        "--dataset-run", required=True, type=Path, help="Prepared VelaDraft run with regen/target_data.jsonl"
+    opd_source = opd.add_mutually_exclusive_group(required=True)
+    opd_source.add_argument(
+        "--dataset-run", type=Path, help="Prepared VelaDraft run with regen/target_data.jsonl"
     )
+    opd_source.add_argument("--video-panel", type=Path, help="JSONL of native Qwen3-VL video captures and decoded frames")
     opd.add_argument("--checkpoint", required=True, type=Path, help="Starting drafter weights")
     opd.add_argument("--run-dir", required=True, type=Path, help="Separate continuation directory")
     opd.add_argument("--steps", required=True, type=int)
@@ -922,6 +924,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     opd.add_argument("--teacher-hidden-capture", choices=("all", "selected"), default="all",
                      help="Keep only draft feature layers and the final teacher state on Qwen3-VL")
+    opd.add_argument("--video-rope-chunk-rows", type=int, default=0,
+                     help="Chunk native video vision RoPE at this many rows, or use the native kernel at zero")
     opd.add_argument("--anchors", type=int, default=4, help="Maximum differentiable anchors per row")
     opd.add_argument("--branches", type=int, default=2, help="Fresh sampled branches per anchor")
     opd.add_argument("--horizon", type=int, help="Proposal width, defaults to the checkpoint's full draft width")

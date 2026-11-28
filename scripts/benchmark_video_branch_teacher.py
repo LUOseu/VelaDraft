@@ -15,7 +15,7 @@ import torch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from scripts.benchmark_branch_teacher import _literal_branches, _parity, _synchronized
-from scripts.capture_video_features import chunked_vision_rope, encode_video, read_sampled_video
+from vlm_dflash.target.video_inputs import chunked_vision_rope, prepare_video_reference
 from vlm_dflash import runtime
 from vlm_dflash.config import load_config
 from vlm_dflash.dflash.factory import load_checkpoint
@@ -25,31 +25,21 @@ from vlm_dflash.provenance import assert_identity, identity_from_contract
 from vlm_dflash.target.branch_scoring import prefill_branch_teacher, score_teacher_branches
 from vlm_dflash.target.load import load_target
 from vlm_dflash.target.sample_capture import extend_mm_token_type_ids
-from vlm_dflash.utils import read_json, sha256_file, sha256_json, write_json
+from vlm_dflash.utils import read_json, sha256_file, write_json
 
 SOURCES = (
     "scripts/benchmark_video_branch_teacher.py", "scripts/benchmark_branch_teacher.py",
-    "scripts/capture_video_features.py", "vlm_dflash/target/branch_scoring.py", "vlm_dflash/dflash/on_policy.py",
+    "vlm_dflash/target/video_inputs.py", "vlm_dflash/target/branch_scoring.py", "vlm_dflash/dflash/on_policy.py",
 )
 
 
 def prepare(processor, model, paths, identity):
     frames, metadata, reference_path = paths
     ref = read_json(reference_path)
-    pixels, video_metadata, source = read_sampled_video(frames, metadata, ref["source"]["selected_frames"])
-    if (ref["model_fingerprint"] != identity["model_fingerprint"]
-            or any(source[key] != ref["source"][key] for key in ("video_sha256", "frames_sha256", "sample_id"))):
-        raise ValueError("Video capture and sampled frames must match the target and source identities.")
-    inputs = dict(encode_video(processor, pixels, video_metadata, ref["question"]))
-    prompt = inputs["input_ids"]
-    if (sha256_json(prompt[0].tolist()) != ref["prompt_ids_sha256"]
-            or inputs["video_grid_thw"].tolist() != ref["video_grid_thw"]
-            or int(prompt.eq(model.config.video_token_id).sum()) != ref["video_tokens"]):
-        raise ValueError("Native processor inputs differ from the reference capture.")
-    answer = prompt.new_tensor(ref["answer_ids"])[None]
-    ids = torch.cat((prompt, answer), dim=1)
-    if ids.numel() != ref["sequence_tokens"]:
-        raise ValueError("Reference answer length differs from the captured sequence.")
+    row = {"frames": frames, "media_metadata": metadata, "reference": ref}
+    prepared = prepare_video_reference(processor, model, row, identity=identity)
+    inputs = prepared["inputs"]
+    ids = prepared["full_ids"].unsqueeze(0)
     inputs.update(
         input_ids=ids, attention_mask=torch.ones_like(ids),
         mm_token_type_ids=extend_mm_token_type_ids(inputs["mm_token_type_ids"], ids.size(1)),

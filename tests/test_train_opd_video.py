@@ -1,0 +1,64 @@
+"""Exercise native video input through the actual continuation CLI and AdamW."""
+
+import torch
+import pytest
+
+from tests.test_capture_video_features_cli import write_frames
+from tests.test_single_pass_visual_probe import _tiny_model
+from tests.test_train_opd_gdn import _write_opd_inputs
+from tests.test_video_feature_capture import _video_row
+from vlm_dflash.cli import main
+from vlm_dflash.utils import read_json, sha256_file, sha256_json, write_json, write_jsonl
+
+
+def test_native_video_opd_updates_resumes_and_validates_source(tmp_path, monkeypatch):
+    from transformers import Qwen3VLForConditionalGeneration
+
+    from vlm_dflash.provenance import identity_from_contract
+    from vlm_dflash.contract import contract_defaults_from_config, resolve_contract
+
+    config = _tiny_model().config
+    config.text_config.num_hidden_layers = 5
+    config.text_config.vocab_size = 65
+    config.text_config.rope_parameters["mrope_interleaved"] = True
+    target = Qwen3VLForConditionalGeneration(config).eval()
+    args = _write_opd_inputs(tmp_path, target, dtype="bfloat16")
+    old_source = args.index("--dataset-run")
+    del args[old_source:old_source + 2]
+    cfg = read_json(tmp_path / "config.json")
+    contract = resolve_contract(cfg["target"]["model"], contract_defaults_from_config(cfg))
+    frames, media = write_frames(tmp_path, [0.1, 0.7, 1.7, 2.4])
+    video = _video_row(2, answer=(8, 9, 10, 11, 12, 13))
+    prompt = video["inputs"]["input_ids"][0]
+    capture = tmp_path / "capture.json"
+    ref = {
+        "model_fingerprint": identity_from_contract(contract)["model_fingerprint"], "question": "Describe the video",
+        "source": {**read_json(media), "frames_sha256": sha256_file(frames), "selected_frames": 4},
+        "prompt_ids_sha256": sha256_json(prompt.tolist()), "prompt_tokens": prompt.numel(), "video_tokens": 8,
+        "video_grid_thw": [[2, 4, 4]], "sequence_tokens": video["full_ids"].numel(),
+        "answer_ids": video["full_ids"][prompt.numel():].tolist(),
+    }
+    write_json(capture, ref)
+    panel = tmp_path / "video.jsonl"
+    write_jsonl(panel, [{"id": "train-video", "frames": frames.name, "media_metadata": media.name,
+                        "capture_summary": capture.name}])
+    run = tmp_path / "run"
+    args += ["--video-panel", str(panel), "--run-dir", str(run), "--teacher-hidden-capture", "selected",
+             "--video-rope-chunk-rows", "4", "--set", "train.grad_accumulation_steps=1"]
+    from vlm_dflash.target import video_inputs
+
+    monkeypatch.setattr(video_inputs, "encode_video", lambda *args: video["inputs"])
+    assert main(args + ["--stop-after", "1"]) == 0
+    write_json(capture, {**ref, "question": "Changed"})
+    with pytest.raises(ValueError, match="OPD resume requires"):
+        main(args + ["--resume"])
+    write_json(capture, ref)
+    assert main(args + ["--resume"]) == 0
+    summary = read_json(run / "train" / "train_summary.json")
+    assert summary["stopped_at"] == 2
+    assert summary["run"]["options"]["reference_source"] == "native_video"
+    assert summary["end"]["micro_batches"][0]["video_tokens"] == 8
+    assert summary["end"]["grad_norm"] > 0
+    base, final = [torch.load(run / "train" / name, weights_only=True)["model"]
+                   for name in ("ckpt_init.pt", "ckpt_final.pt")]
+    assert any(not torch.equal(final[name], base[name].to(final[name].dtype)) for name in final)

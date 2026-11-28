@@ -15,12 +15,8 @@ import sys
 import tempfile
 import time
 from contextlib import contextmanager
-from threading import RLock, get_ident
-from unittest.mock import patch
 
-import numpy as np
 import torch
-from transformers.video_utils import VideoMetadata
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from vlm_dflash import runtime
@@ -29,97 +25,9 @@ from vlm_dflash.contract import contract_capture_layer_ids
 from vlm_dflash.provenance import identity_from_contract
 from vlm_dflash.target.capture import save_target_head
 from vlm_dflash.target.load import load_target
-from vlm_dflash.target.prompts import render_conversation
 from vlm_dflash.target.sample_capture import forward_and_capture, storage_dtype
+from vlm_dflash.target.video_inputs import chunked_vision_rope, encode_video, read_sampled_video
 from vlm_dflash.utils import read_json, sha256_file, sha256_json, write_json, write_jsonl
-
-
-_vision_rope_patch_lock = RLock()
-
-
-@contextmanager
-def chunked_vision_rope(chunk_rows: int):
-    """Run the native elementwise vision RoPE on bounded row ranges."""
-    if chunk_rows < 1:
-        yield
-        return
-    from transformers.models.qwen3_vl import modeling_qwen3_vl as hf
-
-    with _vision_rope_patch_lock:
-        original = hf.apply_rotary_pos_emb_vision
-        owner = get_ident()
-
-        def apply(q, k, cos, sin):
-            if len(q) <= chunk_rows or get_ident() != owner:
-                return original(q, k, cos, sin)
-            q_out, k_out = torch.empty_like(q), torch.empty_like(k)
-            for start in range(0, len(q), chunk_rows):
-                rows = slice(start, start + chunk_rows)
-                q_part, k_part = original(q[rows], k[rows], cos[rows], sin[rows])
-                q_out[rows].copy_(q_part)
-                k_out[rows].copy_(k_part)
-            return q_out, k_out
-
-        with patch.object(hf, "apply_rotary_pos_emb_vision", apply):
-            yield
-
-
-def read_sampled_video(frame_path, meta_path, frame_count=None):
-    """Read decoded uint8 RGB frames and preserve their video presentation times."""
-    media = read_json(meta_path)
-    frames = np.load(frame_path, mmap_mode="r", allow_pickle=False)
-    if frames.ndim != 4 or frames.shape[-1] != 3 or frames.dtype != np.uint8 or not all(frames.shape):
-        raise ValueError("Frames must be a uint8 RGB NumPy array with shape [frames, height, width, 3].")
-    total, height, width, _ = frames.shape
-    n = total if frame_count is None else frame_count
-    if n < 2 or n > total:
-        raise ValueError(f"Requested {n} frames from a decoded array with {total}; select between 2 and {total}.")
-    if not isinstance(media.get("sample_id"), str) or not media["sample_id"].strip():
-        raise ValueError("Media metadata must contain a nonempty sample_id.")
-    digest = media.get("video_sha256", "")
-    if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
-        raise ValueError("Media metadata must contain the source video's SHA-256.")
-    duration = float(media["duration_seconds"])
-    timestamp = np.asarray(media["timestamps_seconds"], dtype=np.float64)
-    indices = media["source_frame_indices"]
-    if (not math.isfinite(duration) or duration <= 0 or timestamp.shape != (total,)
-            or not np.isfinite(timestamp).all() or timestamp[0] < 0 or timestamp[-1] > duration
-            or (np.diff(timestamp) <= 0).any()):
-        raise ValueError("Each decoded frame needs one finite, strictly increasing video timestamp.")
-    if (len(indices) != total or any(type(idx) is not int or idx < 0 for idx in indices)
-            or any(left >= right for left, right in zip(indices, indices[1:]))):
-        raise ValueError("Each decoded frame needs one increasing source frame index.")
-    offsets = np.linspace(0, total - 1, n).round().astype(np.int64)
-    selected = torch.from_numpy(frames[offsets]).permute(0, 3, 1, 2)
-    times = timestamp[offsets]
-    # The native processor obtains presentation times as indices / fps.
-    # Encode PTS using millisecond ticks so variable frame-rate videos keep their timestamps.
-    ticks = np.rint(times * 1000).astype(np.int64).tolist()
-    video_meta = VideoMetadata(
-        total_num_frames=math.ceil(duration * 1000) + 1, fps=1000.0, width=width, height=height,
-        duration=duration, frames_indices=ticks, video_backend="predecoded_rgb",
-    )
-    frames_sha256 = sha256_file(frame_path)
-    if media.get("frames_sha256", frames_sha256) != frames_sha256:
-        raise ValueError("Decoded frames do not match the SHA-256 in media metadata.")
-    source = {**media, "frames_sha256": frames_sha256, "decoded_frames": total, "selected_frames": n,
-              "source_frame_indices": [indices[i] for i in offsets], "timestamps_seconds": times.tolist()}
-    return selected, video_meta, source
-
-
-def encode_video(processor, pixels, video_meta, question):
-    vp = processor.video_processor
-    align = vp.patch_size * vp.merge_size
-    if pixels.size(0) % vp.temporal_patch_size or any(side % align for side in pixels.shape[-2:]):
-        raise ValueError("Predecoded frames must align to the model's native temporal and spatial patch sizes.")
-    text = render_conversation(processor, [{
-        "role": "user",
-        "content": [{"type": "video"}, {"type": "text", "text": question}],
-    }], add_generation_prompt=True)
-    return processor(
-        text=[text], videos=[pixels], video_metadata=[video_meta],
-        do_resize=False, do_sample_frames=False, return_tensors="pt",
-    )
 
 
 @contextmanager
