@@ -112,6 +112,8 @@ Set `--save-state-every N` to atomically replace `train_state.pt` every N comple
 
 For a custom loader, choose one unpadded reference per step and replicate its token IDs, loss mask and text features. Include the `position3` coordinates for spatial RoPE. Assign each visual row and whole anchor block to one rank. Empty visual or anchor assignments are valid. Select and order features by `draft.target_layer_ids` and supply the matching frozen embedding and vocabulary head from `target_head.pt`. [Capture-layer selection](../vlm_dflash/dflash/features.py)
 
+The offline launcher builds one device buffer in owned-visual-then-text order. It releases that buffer after the optimizer update and before loading the next record. Custom loaders can pass the same layout as `packed_hidden` with `visual_hidden=None` and `text_hidden=None`. The per-segment API still accepts separate feature tensors. [Long-video buffer measurements](../research/vela_v2_packed_visual_4090/REPORT.md)
+
 After initializing the default process group, call the step on every rank with its shard. [Rank-local training API](../vlm_dflash/dflash/visual_sharded_training.py)
 
 ```python
