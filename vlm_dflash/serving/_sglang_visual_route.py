@@ -71,11 +71,64 @@ class NativeVisualRouter:
         self.layer = layer
         self.pending = None
         self.calls = 0
+        self.graph_queries = None
+        self.graph_forwards = 0
+        self.graph_padded_forwards = 0
+        self.captured_query_rows = set()
+        self._capturing_rows = None
+        self._captured_query = False
 
-    def install(self, attention):
+    def install(self, attention, *, target_runner=None, block_size=None):
         self.scale = attention.attn.scaling
         self.head_dim = attention.attn.head_dim
         attention.attn.register_forward_pre_hook(self._capture)
+        if target_runner is None:
+            return
+        self.num_heads = attention.attn.tp_q_head_num
+        self.block_size = block_size
+        target_runner.capture_head_hooks.append(self._graph_capture_head)
+        target_runner.capture_tail_hooks.append(self._graph_capture_tail)
+        original = target_runner.forward
+
+        def forward(forward_batch, *args, **kwargs):
+            self.pending = None
+            output = original(forward_batch, *args, **kwargs)
+            if forward_batch.forward_mode.is_target_verify() and output.can_run_graph:
+                self._publish_graph_query(target_runner.decode_cuda_graph_runner, forward_batch.batch_size)
+            return output
+
+        target_runner.forward = forward
+
+    def _graph_capture_head(self, runner, batch):
+        if (not batch.forward_mode.is_target_verify() or runner.ragged_verify_mode
+                or runner.enable_two_batch_overlap or runner.enable_pdmux
+                or runner.captured_req_width != self.block_size):
+            raise ValueError("Native visual routing requires dense target verification graphs on one stream.")
+        if self.graph_queries is None:
+            # SGLang invokes this hook during its uncaptured warm-up before the
+            # first capture. Keep this pointer fixed for every physical shape.
+            self.graph_queries = torch.empty(
+                (runner.max_bs * self.block_size, self.num_heads, self.head_dim),
+                device=runner.model_runner.device, dtype=runner.model_runner.dtype,
+            )
+        self._capturing_rows = batch.batch_size * self.block_size
+        self._captured_query = False
+
+    def _graph_capture_tail(self, _runner, _output, _batch, num_tokens):
+        if not self._captured_query or num_tokens != self._capturing_rows:
+            raise RuntimeError("The captured target graph did not write the expected verifier query rows.")
+        self.captured_query_rows.add(num_tokens)
+        self._capturing_rows = None
+
+    def _publish_graph_query(self, runner, batch_size):
+        active_rows = batch_size * self.block_size
+        padded_rows = runner.bs * self.block_size
+        if (padded_rows not in self.captured_query_rows or runner.raw_num_token != active_rows
+                or not 0 < active_rows <= padded_rows):
+            raise RuntimeError("Missing or misaligned captured target verifier query rows.")
+        self.pending = (True, self.graph_queries[:active_rows])
+        self.graph_forwards += 1
+        self.graph_padded_forwards += int(active_rows != padded_rows)
 
     def _capture(self, _module, args):
         query, _, _, batch = args[:4]
@@ -83,6 +136,14 @@ class NativeVisualRouter:
         if not verify and not batch.forward_mode.is_extend():
             return
         queries = query.reshape(query.size(0), -1, self.head_dim)
+        if self._capturing_rows is not None:
+            if (not verify or queries.size(0) != self._capturing_rows
+                    or queries.size(0) > self.graph_queries.size(0)
+                    or self._captured_query):
+                raise RuntimeError("Invalid target verifier query capture shape.")
+            self.graph_queries[:self._capturing_rows].copy_(queries)
+            self._captured_query = True
+            return
         self.pending = (verify, queries.clone() if verify else queries.index_select(
             0, committed_query_rows(batch.extend_seq_lens, None),
         ))

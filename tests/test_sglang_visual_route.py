@@ -1,7 +1,10 @@
+from types import SimpleNamespace as NS
+
+import pytest
 import torch
 
 from vlm_dflash.serving._sglang_visual_route import (
-    committed_query_rows, select_visual_positions, VisualRoute,
+    committed_query_rows, NativeVisualRouter, select_visual_positions, VisualRoute,
 )
 
 
@@ -21,3 +24,73 @@ def test_stride_and_attention_keep_identical_budget_and_input_order():
 def test_prefill_tail_and_verify_tail_use_native_rows():
     assert committed_query_rows(torch.tensor([3, 5, 2]), None).tolist() == [2, 7, 9]
     assert committed_query_rows(torch.tensor([1, 2, 8]), 8).tolist() == [0, 9, 23]
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param(
+    "cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA graph capture"),
+)])
+def test_graph_query_buffer_discards_padding_and_rejected_rows_across_replays(device):
+    class Attention(torch.nn.Module):
+        scaling = 0.5
+        head_dim = 2
+        tp_q_head_num = 1
+
+        def forward(self, query, key, value, batch):
+            return query
+
+    attn = Attention()
+    router = NativeVisualRouter(VisualRoute.parse("attention:32:0"), 0)
+    verify = NS(is_target_verify=lambda: True)
+    graph = NS(max_bs=4, bs=4, captured_req_width=3, ragged_verify_mode=False,
+               enable_two_batch_overlap=False, enable_pdmux=False, raw_num_token=9)
+    runner = NS(dtype=torch.float32, device=device, capture_head_hooks=[], capture_tail_hooks=[],
+                decode_cuda_graph_runner=graph)
+    graph.model_runner = runner
+    graph_mode = True
+    values = torch.arange(24., device=device).view(12, 2)
+    replay = None
+
+    def forward(batch):
+        if graph_mode:
+            if replay is None:
+                router.graph_queries.copy_(values.unsqueeze(1))
+            else:
+                replay.replay()
+        else:
+            attn(values[:9], None, None, batch)
+        return NS(can_run_graph=graph_mode)
+
+    runner.forward = forward
+    router.install(NS(attn=attn), target_runner=runner, block_size=3)
+    padded = NS(forward_mode=verify, batch_size=4)
+    def capture_forward():
+        runner.capture_head_hooks[0](graph, padded)
+        attn(values, None, None, padded)
+        runner.capture_tail_hooks[0](graph, None, padded, 12)
+
+    capture_forward()
+    if device == "cuda":
+        replay = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(replay):
+            capture_forward()
+    pointer = router.graph_queries.data_ptr()
+
+    actual = NS(forward_mode=verify, batch_size=3)
+    previous = None
+    for replays in (1, 2):
+        values.add_(100)
+        runner.forward(actual)
+        if previous is not None:
+            torch.testing.assert_close(*previous)
+        got = router.take(torch.tensor([1, 2, 3], device=device), 3, 3)
+        torch.testing.assert_close(got[:, 0], values[[0, 4, 8]])
+        previous = got, got.clone()
+        assert router.graph_queries.data_ptr() == pointer and router.graph_forwards == replays
+    graph_mode = False
+    values.add_(100)
+    runner.forward(actual)
+    torch.testing.assert_close(router.take(torch.tensor([3, 2, 1], device=device), 3, 3)[:, 0], values[[2, 4, 6]])
+    graph_mode = True
+    graph.bs = 3
+    with pytest.raises(RuntimeError, match="captured"):
+        runner.forward(actual)

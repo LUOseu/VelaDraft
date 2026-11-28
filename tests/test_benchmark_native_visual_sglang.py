@@ -50,6 +50,12 @@ def test_draft_proposal_graph_is_independent_of_native_target_graph(tmp_path):
     assert env["VELA_SGLANG_PROPOSAL_GRAPH_BATCHES"] == "1,2"
     assert env["VELA_SGLANG_PROPOSAL_GRAPH_TEXT"] == "32"
     assert env["VELA_SGLANG_PROPOSAL_GRAPH_VISUAL"] == "1024"
+    routed = bench.parse_args(required + [
+        "--arm", "borrowed", "--draft", str(draft), "--visual-route", "attention:32:33", "--target-graph",
+    ])
+    options, env = bench.engine_configuration(routed)
+    assert options["disable_prefill_cuda_graph"] and not options["disable_decode_cuda_graph"]
+    assert env["VELA_SGLANG_VISUAL_ROUTE"] == "attention:32:33"
 
 
 def test_native_video_config_preserves_geometry_and_one_media_input(tmp_path):

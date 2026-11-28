@@ -113,6 +113,9 @@ def engine_configuration(args):
             if mapped is not None and selected != mapped:
                 raise ValueError("Borrowed target layers differ from the local draft config")
             layers = ",".join(map(str, selected))
+    visual_route = getattr(args, "visual_route", None)
+    if visual_route is not None and VisualRoute.parse(visual_route).mode == "attention":
+        options["disable_prefill_cuda_graph"] = True
     if args.engine_options is not None:
         overrides = json.loads(args.engine_options.read_text())
         if not isinstance(overrides, dict):
@@ -131,7 +134,7 @@ def engine_configuration(args):
         BATCHES_ENV: ",".join(map(str, graph_batches)) if graph_batches else None,
         TEXT_ENV: str(args.proposal_graph_text or DEFAULT_CAPACITY) if graph_batches else None,
         VISUAL_ENV: str(args.proposal_graph_visual or DEFAULT_CAPACITY) if graph_batches else None,
-        ROUTE_ENV: getattr(args, "visual_route", None),
+        ROUTE_ENV: visual_route,
     }
 
 
@@ -562,11 +565,11 @@ def parse_args(argv=None):
         parser.error("--visual-target-layers requires the borrowed arm")
     if args.visual_route is not None:
         try:
-            route = VisualRoute.parse(args.visual_route)
+            VisualRoute.parse(args.visual_route)
         except ValueError as error:
             parser.error(str(error))
-        if args.arm != "borrowed" or (route.mode == "attention" and args.target_graph):
-            parser.error("--visual-route requires the borrowed arm and eager target execution for attention routing")
+        if args.arm != "borrowed":
+            parser.error("--visual-route requires the borrowed arm")
     capacities = (args.proposal_graph_text, args.proposal_graph_visual)
     if any(value is not None and value < 1 for value in capacities):
         parser.error("Proposal graph token capacities must be positive")

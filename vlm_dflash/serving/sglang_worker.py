@@ -516,13 +516,17 @@ class _VelaWorker:
         route = self._vela_route
         if route is not None and route.mode == "attention":
             graph = get_exec().graph.cuda_graph_config
-            if graph.decode.backend != "disabled" or graph.prefill.backend != "disabled":
-                raise ValueError("Native attention routing requires eager target prefill and verification.")
+            if graph.decode.backend not in ("disabled", "full") or graph.prefill.backend != "disabled":
+                raise ValueError("Native attention routing requires eager target prefill and eager or full-graph verification.")
             layer_id = layers[-1] if route.layer is None else route.layer
             if layer_id >= len(target.model.layers):
                 raise ValueError("Native visual routing layer is outside the target decoder.")
             self._vela_router = NativeVisualRouter(route, layer_id)
-            self._vela_router.install(target.model.layers[layer_id].self_attn)
+            self._vela_router.install(
+                target.model.layers[layer_id].self_attn,
+                target_runner=target_runner if graph.decode.backend == "full" else None,
+                block_size=self.block_size,
+            )
         _LOGGER.info(
             "VelaServe SGLang enabled with visual target layers %s and request-owned draft text K/V",
             layers,
@@ -633,6 +637,9 @@ class _VelaWorker:
                 "mode": self._vela_route.mode, "stride": self._vela_route.stride,
                 "layer": None if self._vela_router is None else self._vela_router.layer,
                 "scored_requests": 0 if self._vela_router is None else self._vela_router.calls,
+                "target_query_graph_forwards": 0 if self._vela_router is None else self._vela_router.graph_forwards,
+                "target_query_padded_graph_forwards": 0 if self._vela_router is None else self._vela_router.graph_padded_forwards,
+                "target_query_captured_rows": [] if self._vela_router is None else sorted(self._vela_router.captured_query_rows),
             },
             "proposal_graph": {
                 "captures": self._vela_graph_captures,
