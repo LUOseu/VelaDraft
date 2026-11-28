@@ -718,6 +718,8 @@ def cmd_eval(args) -> int:
         eval_cfg["verification"] = args.verification
     if args.strict_margin is not None:
         eval_cfg["strict_parallel_margin"] = float(args.strict_margin)
+    if getattr(args, "record_acceptance_events", False):
+        eval_cfg["record_acceptance_events"] = True
 
     from .contract import ensure_contract
     from .eval.run import evaluate
@@ -897,6 +899,14 @@ def build_parser() -> argparse.ArgumentParser:
     opd.add_argument(
         "--stop-after", type=int, help="Stop at this committed update and retain a resumable state"
     )
+    opd.add_argument(
+        "--time-budget-seconds", type=float,
+        help="Stop after reaching this cumulative synchronized update time. --steps still sets the schedule.",
+    )
+    opd.add_argument(
+        "--time-milestones-seconds", type=float, nargs="+", default=(),
+        help="Export numbered weights after updates that cross these cumulative synchronized time targets",
+    )
     opd.add_argument("--resume", action="store_true")
     opd.add_argument(
         "--save-every", default=0, type=int, help="Periodic resume-state interval in optimizer updates"
@@ -948,6 +958,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="top-1/top-2 logit gap below which strict_parallel re-verifies a round sequentially",
     )
     evaluate.add_argument("--tag", default=None, help="write eval_result_<tag>.json instead of overwriting")
+    evaluate.add_argument("--record-acceptance-events", action="store_true",
+                          help="include verifier rounds and their output positions in the per-request JSONL")
     evaluate.set_defaults(func=cmd_eval)
 
     export = sub.add_parser("export", help="write the self-describing portable checkpoint")

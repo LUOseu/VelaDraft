@@ -16,7 +16,7 @@ from ..data.sharegpt import load_sharegpt, row_image_path, row_image_paths, row_
 from ..provenance import assert_identity, identity_from_contract, record_stage
 from ..target.load import load_target, require_single_device_target
 from ..target.prompts import encode_prompt, messages_from_row, render_conversation
-from ..utils import ensure_dir, log, write_json, write_jsonl
+from ..utils import ensure_dir, log, sha256_json, write_json, write_jsonl
 from .accept import summarize_samples
 from .equivalence import sequences_equal
 
@@ -231,6 +231,7 @@ def run_checkpoints(
     if stop_ids is None:
         stop_ids = set(_stops(model))
     sequential_verification = verification == "sequential"
+    record_acceptance_events = bool((cfg.get("eval") or {}).get("record_acceptance_events"))
     target_only_wall = sum(entry["wall_seconds"] for entry in prompts) / max(1, len(prompts))
     # "parity" disables the reference verify-time SDPA backend narrowing so the
     # verification logits are computed with the same backend as generate()
@@ -316,6 +317,9 @@ def run_checkpoints(
                     "draft_seconds": float(stats.get("draft_seconds", 0.0)),
                     "spec_tokens": spec_tokens,
                     "target_tokens": entry["tokens"],
+                    **({"prompt_len": prompt_len, "prompt_ids_sha256": sha256_json(inputs["input_ids"][0].tolist()),
+                        "acceptance_events": stats["acceptance_events"]}
+                       if record_acceptance_events else {}),
                 }
             )
         summary = summarize_samples(samples, block_size)
@@ -466,6 +470,7 @@ def evaluate(
             "attn_impl": attn_name,
             "block_size": block_size,
             "target_tie_word_embeddings": target_tied_head,
+            "record_acceptance_events": bool(eval_cfg.get("record_acceptance_events")),
         },
         "equivalence_check": {
             "num_prompts": len(rows),

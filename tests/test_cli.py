@@ -262,6 +262,7 @@ def test_cmd_eval_passes_run_dir_positionally(monkeypatch, tmp_path):
         captured["num_prompts"] = num_prompts
         captured["verification"] = cfg["eval"]["verification"]
         captured["strict_margin"] = cfg["eval"]["strict_parallel_margin"]
+        captured["record_acceptance_events"] = cfg["eval"]["record_acceptance_events"]
         captured["tag"] = tag
         return {"runs": {}}
 
@@ -281,6 +282,7 @@ def test_cmd_eval_passes_run_dir_positionally(monkeypatch, tmp_path):
             "strict_parallel",
             "--strict-margin",
             "1.5",
+            "--record-acceptance-events",
             "--tag",
             "bench",
         ]
@@ -292,4 +294,5 @@ def test_cmd_eval_passes_run_dir_positionally(monkeypatch, tmp_path):
     assert captured["num_prompts"] == 4
     assert captured["verification"] == "strict_parallel"
     assert captured["strict_margin"] == 1.5
+    assert captured["record_acceptance_events"] is True
     assert captured["tag"] == "bench"

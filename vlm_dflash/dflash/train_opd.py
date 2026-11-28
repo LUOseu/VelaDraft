@@ -264,11 +264,33 @@ def _atomic_save(value, path):
     tmp.replace(path)
 
 
+def _atomic_link_checkpoint(source, path):
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.unlink(missing_ok=True)
+    if path.is_file() and path.samefile(source):
+        return
+    tmp.hardlink_to(source)
+    tmp.replace(path)
+
+
+def _reconcile_milestone_checkpoints(directory, committed_step):
+    """Discard generated weights for updates that the resume state will replay."""
+    for path in directory.glob("ckpt_step*.pt*"):
+        digits, _, suffix = path.name.removeprefix("ckpt_step").partition(".")
+        if suffix in ("pt", "pt.tmp") and digits.isdecimal() and int(digits) > committed_step:
+            path.unlink()
+
+
 def _validate_args(args):
     if min(args.steps, args.anchors, args.branches, args.chunk_rows) < 1 or args.save_every < 0:
         raise ValueError("Use positive steps, anchors, branches and chunk rows, and a nonnegative save interval.")
     if args.stop_after is not None and not 1 <= args.stop_after <= args.steps:
         raise ValueError("--stop-after must lie inside the planned optimizer horizon.")
+    budget = getattr(args, "time_budget_seconds", None)
+    if budget is not None and (not math.isfinite(budget) or budget <= 0):
+        raise ValueError("--time-budget-seconds must be finite and positive.")
+    if any(not math.isfinite(t) or t <= 0 for t in getattr(args, "time_milestones_seconds", ())):
+        raise ValueError("--time-milestones-seconds must contain finite positive values.")
     if not math.isfinite(args.temperature) or args.temperature <= 0:
         raise ValueError("Branch training requires a finite positive temperature.")
     priority = args.edr_visual_priority
@@ -413,6 +435,8 @@ def run(args):
 
 
 def _run_locked(args, *, borrowed_visual=None):
+    time_budget = getattr(args, "time_budget_seconds", None)
+    milestone_targets = sorted(set(getattr(args, "time_milestones_seconds", ())))
     cfg = apply_overrides(load_config(args.config), args.set)
     backend = validate_opd_config(cfg)
     algorithm = get_algorithm(cfg.get("algorithm"))
@@ -529,6 +553,8 @@ def _run_locked(args, *, borrowed_visual=None):
         attach_master_parameters({name: master.detach() for name, master in masters.items()})
     optimizer, scheduler = _make_optimizer_and_scheduler(list(masters.values()), train, args.steps, device)
     step, cursor = 0, 0
+    elapsed = 0.0
+    clock_complete = True
     directory.mkdir(parents=True, exist_ok=True)
     if saved is not None:
         step, cursor = saved["step"], saved["cursor"]
@@ -539,6 +565,16 @@ def _run_locked(args, *, borrowed_visual=None):
         optimizer.load_state_dict(saved["optimizer"])
         scheduler.load_state_dict(saved["scheduler"])
         _reconcile_train_log(log_path, step)
+        _reconcile_milestone_checkpoints(directory, step)
+        records = read_jsonl(log_path) if log_path.exists() else []
+        elapsed = saved.get("completed_update_wall_seconds")
+        if elapsed is None:
+            # Legacy resume files have per-update timings in the committed journal.
+            clock_complete = len(records) == step
+            if not clock_complete and (time_budget is not None or milestone_targets):
+                raise ValueError("OPD time-based resume needs the complete committed train_log.jsonl of a legacy run.")
+            elapsed = float(sum(record["wall_seconds"] for record in records))
+        del records
         del saved
     else:
         write_json(args.run_dir / "contract.json", contract)
@@ -552,14 +588,15 @@ def _run_locked(args, *, borrowed_visual=None):
         export_metadata["on_policy_training"]["teacher"] = teacher
     del original
 
-    def save_progress():
+    def save_progress(snapshot=None):
         _atomic_save(
             {
                 "format": _STATE_FORMAT,
                 "digest": digest,
                 "step": step,
                 "cursor": cursor,
-                "model": _clone_tree(draft.state_dict()),
+                "completed_update_wall_seconds": elapsed if clock_complete else None,
+                "model": _clone_tree(draft.state_dict()) if snapshot is None else snapshot,
                 "master": _clone_tree(masters),
                 "optimizer": _clone_tree(optimizer.state_dict()),
                 "scheduler": _clone_tree(scheduler.state_dict()),
@@ -576,7 +613,11 @@ def _run_locked(args, *, borrowed_visual=None):
     print(
         f"OPD batches: one reference per microstep, {accumulation} reference(s) per optimizer update.", flush=True
     )
-    while step < ceiling:
+    resumed_step = step
+    snapshot = None
+    budget_reached = time_budget is not None and elapsed >= time_budget
+    while step < ceiling and not budget_reached:
+        snapshot = None
         runtime.synchronize(device)
         peak_reset = runtime.reset_peak_memory_stats(device)
         start = time.perf_counter()
@@ -616,28 +657,52 @@ def _run_locked(args, *, borrowed_visual=None):
                 params[name].copy_(master)
         runtime.synchronize(device)
         step += 1
+        wall_seconds = time.perf_counter() - start
+        previous_elapsed = elapsed
+        elapsed += wall_seconds
+        crossed = [target for target in milestone_targets if previous_elapsed < target <= elapsed]
+        budget_reached = time_budget is not None and elapsed >= time_budget
+        milestone_checkpoint = directory / f"ckpt_step{step:07d}.pt" if crossed else None
+        milestones = [
+            {
+                "target_seconds": target,
+                "completed_update_wall_seconds": elapsed,
+                "overshoot_seconds": elapsed - target,
+                "step": step,
+                "checkpoint": milestone_checkpoint.name,
+            }
+            for target in crossed
+        ]
         record = {
             "step": step,
-            "wall_seconds": time.perf_counter() - start,
+            "wall_seconds": wall_seconds,
+            "completed_update_wall_seconds": elapsed,
+            "time_milestones": milestones,
             "peak_allocated_bytes": runtime.max_memory_allocated(device) if peak_reset else None,
             "grad_norm": float(norm),
             "cursor": cursor,
             "lr": scheduler.get_last_lr()[0],
             "micro_batches": batch_log,
         }
+        # On resume the journal and numbered weights roll back to the saved state.
         append_jsonl(log_path, record)
         print(f"OPD {step}/{args.steps} loss={batch_log[-1]['loss']:.5f} grad={float(norm):.4f}", flush=True)
-        if args.save_every and step % args.save_every == 0 and step != ceiling:
-            save_progress()
-    save_progress()
-    _atomic_save(
-        {
-            **export_metadata,
-            "step": step,
-            "model": _clone_tree(draft.state_dict()),
-        },
-        directory / "ckpt_final.pt",
-    )
+        if milestone_checkpoint is not None:
+            snapshot = _clone_tree(draft.state_dict())
+            _atomic_save({**export_metadata, "step": step, "model": snapshot, "time_milestones": milestones},
+                         milestone_checkpoint)
+        if args.save_every and step % args.save_every == 0 and step < ceiling and not budget_reached:
+            save_progress(snapshot)
+    if step > resumed_step:
+        snapshot = _clone_tree(draft.state_dict()) if snapshot is None else snapshot
+        save_progress(snapshot)
+    final_checkpoint = directory / "ckpt_final.pt"
+    final_milestone = directory / f"ckpt_step{step:07d}.pt"
+    if final_milestone.is_file():
+        _atomic_link_checkpoint(final_milestone, final_checkpoint)
+    else:
+        snapshot = _clone_tree(draft.state_dict()) if snapshot is None else snapshot
+        _atomic_save({**export_metadata, "step": step, "model": snapshot}, final_checkpoint)
     records = read_jsonl(log_path) if log_path.exists() else []
     write_json(
         directory / "train_summary.json",
@@ -646,6 +711,12 @@ def _run_locked(args, *, borrowed_visual=None):
             **({"teacher": teacher} if teacher is not None else {}),
             "stopped_at": step,
             **_update_measurements(records),
+            "completed_update_wall_seconds": elapsed,
+            "stop_reason": "time_budget" if budget_reached else "steps" if step >= args.steps else "stop_after",
+            "time_budget_seconds": time_budget,
+            "time_budget_overshoot_seconds": max(0.0, elapsed - time_budget) if time_budget is not None else None,
+            "time_milestones_seconds": milestone_targets,
+            "time_milestones": [item for record in records for item in record.get("time_milestones", ())],
             "objective": args.objective,
             "references_per_update": accumulation,
             "backend": training_backend,
