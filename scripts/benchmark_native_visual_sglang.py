@@ -596,14 +596,15 @@ def parse_args(argv=None):
         if args.arm != "borrowed" or args.target_graph:
             parser.error("--verify-width-by-visual requires borrowed DFlash with SGLang target graphs disabled")
     if args.compact_target_graph_batches and (
-        args.verify_width_by_visual is None or len(set(args.compact_target_graph_batches)) != len(args.compact_target_graph_batches)
+        (args.verify_width_by_visual is None and args.verify_calibrated_policy is None)
+        or len(set(args.compact_target_graph_batches)) != len(args.compact_target_graph_batches)
         or any(n < 1 or n > args.max_num_seqs for n in args.compact_target_graph_batches)
     ):
-        parser.error("--compact-target-graph-batches requires a static width policy and unique sizes within --max-num-seqs")
+        parser.error("--compact-target-graph-batches requires a width policy and unique sizes within --max-num-seqs")
     if args.verify_calibrated_policy is not None:
         if (args.arm != "borrowed" or args.target_graph or args.visual_route is None
                 or route.mode != "attention" or args.visual_route_backend != "triton"):
-            parser.error("--verify-calibrated-policy requires borrowed DFlash, eager FlashInfer target and live Triton attention routing")
+            parser.error("--verify-calibrated-policy requires borrowed DFlash, disabled built-in graphs and live Triton routing")
     capacities = (args.proposal_graph_text, args.proposal_graph_visual)
     if any(value is not None and value < 1 for value in capacities):
         parser.error("Proposal graph token capacities must be positive")

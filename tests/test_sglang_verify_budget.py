@@ -116,6 +116,56 @@ def test_calibrated_native_widths_require_exact_profile_and_use_current_features
         policy.validate_runtime(args, torch.bfloat16, "attention:32:17", "triton")
 
 
+def test_graph_budget_prices_capture_then_only_uses_measured_available_paths():
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from vlm_dflash.serving._sglang_compact_verify_graph import CompactGraphConfig, CompactTargetGraphs
+    from vlm_dflash.serving._sglang_verify_budget import NativeCalibratedWidths, NativeVerifyBudget
+    from vlm_dflash.serving.calibrated_verification import (
+        VerificationObservation, VerifierCostProfile, fit_verification_calibration,
+    )
+
+    observation = VerificationObservation(None, None, 3, 2)
+    calibration = fit_verification_calibration([observation], calibration_id="graph", min_at_risk=1)
+    eager = VerifierCostProfile("gpu", 2, "prefix-le-512", "eager", {0: 3., 2: 3., 6: 4.})
+    hot = VerifierCostProfile("gpu", 2, "prefix-le-512", "graph", {0: 1., 2: 1.})
+    cold = VerifierCostProfile("gpu", 2, "prefix-le-512", "capture", {0: 4.})
+    identity = dict(target_config_sha256="target", draft_config_sha256="draft", draft_checkpoint_sha256="weights",
+                    dtype="bfloat16", page_size=16, visual_route="attention:32:33", visual_route_backend="triton",
+                    attention_backend="triton", graph_batches=[2])
+    payload = dict(format="sglang-native-width-policy-v2", block_size=4, context_bucket_tokens=512,
+                   calibration=calibration.to_payload(), profiles=[eager.to_payload()],
+                   graph_profiles=[hot.to_payload()], capture_profiles=[cold.to_payload()],
+                   capture_horizon=3, runtime_identity=identity)
+    policy = NativeCalibratedWidths.from_payload(payload)
+    cfg = CompactGraphConfig.parse("2")
+    graphs = CompactTargetGraphs(cfg)
+    pool = SimpleNamespace(page_size=16)
+    conservative, choices = replace(policy, capture_horizon=1).dispatch_profile(eager, graphs, pool)
+    assert conservative == eager and not choices
+    profile, graph_totals = policy.dispatch_profile(eager, graphs, pool)
+    assert profile.cost_by_total == {0: 2., 2: 2., 6: 4.}
+    assert graph_totals == {0, 2}
+    graphs.pool = pool
+    graphs.entries[(2, 4)] = SimpleNamespace(graph=object())
+    profile, graph_totals = policy.dispatch_profile(eager, graphs, pool)
+    assert profile.cost_by_total == {0: 1., 2: 1., 6: 4.}
+    assert graph_totals == {0, 2}
+    graphs.entries = {(8, i): object() for i in range(8)}
+    profile, graph_totals = policy.dispatch_profile(eager, graphs, pool)
+    assert profile == eager and not graph_totals
+    unexpected = VerifierCostProfile("gpu", 2, "prefix-le-512", "dense-only", {6: 1.})
+    with pytest.raises(ValueError, match="graph"):
+        NativeCalibratedWidths.from_payload({**payload, "graph_profiles": [unexpected.to_payload()]})
+    with pytest.raises(ValueError, match="batch sizes"):
+        NativeVerifyBudget(policy, CompactGraphConfig.parse("4"))
+    eager_budget = NativeVerifyBudget(policy)
+    fake_flash = type("FlashInferAttnBackend", (), {})()
+    with pytest.raises(ValueError, match="Triton"):
+        eager_budget.validate_attention(fake_flash)
+
+
 def test_visual_mass_uses_full_causal_normalizer_and_per_head_aggregation():
     from vlm_dflash.serving._sglang_visual_route import visual_probability_mass
 

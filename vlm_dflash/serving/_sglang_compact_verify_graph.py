@@ -29,11 +29,13 @@ class CompactGraphConfig:
         return cls(batches)
 
     def key(self, widths, block, page_size):
-        batch = len(widths)
+        return self.key_for_rows(len(widths), sum(widths), block, page_size)
+
+    def key_for_rows(self, batch, rows, block, page_size):
         if batch not in self.batches:
             return None
         step = min(block, page_size)
-        bucket = (sum(widths) + step - 1) // step * step
+        bucket = (rows + step - 1) // step * step
         return (batch, bucket) if bucket < batch * block else None
 
 
@@ -209,6 +211,12 @@ class CompactTargetGraphs:
     def clear(self):
         self.entries.clear()
         self.pool = None
+
+    def availability(self, pool, key):
+        entries = self.entries if pool is self.pool else {}
+        if key in entries:
+            return "warm"
+        return "cold" if len(entries) < MAX_GRAPHS else None
 
     def stats(self):
         return {"captures": self.captures, "replays": self.replays, "layout_changes": self.layout_changes,

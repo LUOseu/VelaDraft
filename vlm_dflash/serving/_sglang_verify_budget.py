@@ -9,7 +9,9 @@ from pathlib import Path
 import torch
 
 from ..utils import sha256_file
-from ._sglang_compact_verify_graph import CompactTargetGraphs, eager_compact_triton, validate_compact_triton
+from ._sglang_compact_verify_graph import (
+    CompactGraphConfig, CompactTargetGraphs, eager_compact_triton, validate_compact_triton,
+)
 from .calibrated_verification import (
     UnsupportedVerifierProfileError,
     VerificationCalibration,
@@ -57,30 +59,65 @@ class NativeCalibratedWidths:
     calibration: VerificationCalibration
     profiles: dict
     runtime_identity: dict
+    graph_config: CompactGraphConfig | None = None
+    graph_profiles: dict | None = None
+    capture_profiles: dict | None = None
+    capture_horizon: int = 1
 
     @classmethod
     def from_payload(cls, payload):
-        if payload.get("format") != "sglang-native-width-policy-v1":
+        version = payload.get("format")
+        if version not in ("sglang-native-width-policy-v1", "sglang-native-width-policy-v2"):
             raise ValueError("Unrecognized native width policy format.")
         block = payload["block_size"]
         bucket = payload["context_bucket_tokens"]
         if type(block) is not int or block < 2 or type(bucket) is not int or bucket < 1:
             raise ValueError("The native policy requires a block and a positive context bucket.")
-        profiles = {}
-        for entry in payload["profiles"]:
-            profile = VerifierCostProfile.from_payload(entry)
-            key = (profile.hardware, profile.batch_size, profile.context_bucket)
-            if key in profiles or max(profile.cost_by_total) > profile.batch_size * (block - 1):
-                raise ValueError("Duplicate native profile or measured total larger than its draft block.")
-            profiles[key] = profile
+        def read_profiles(field):
+            result = {}
+            for entry in payload[field]:
+                profile = VerifierCostProfile.from_payload(entry)
+                key = (profile.hardware, profile.batch_size, profile.context_bucket)
+                if key in result or max(profile.cost_by_total) > profile.batch_size * (block - 1):
+                    raise ValueError("Duplicate native profile or measured total larger than its draft block.")
+                result[key] = profile
+            return result
+
+        profiles = read_profiles("profiles")
         if not profiles:
             raise ValueError("The native policy requires measured verifier cost profiles.")
         identity = payload["runtime_identity"]
-        if set(identity) != {"target_config_sha256", "draft_config_sha256", "draft_checkpoint_sha256",
-                             "dtype", "page_size", "visual_route", "visual_route_backend"}:
+        fields = {"target_config_sha256", "draft_config_sha256", "draft_checkpoint_sha256",
+                  "dtype", "page_size", "visual_route", "visual_route_backend"}
+        graph_aware = version.endswith("-v2")
+        if graph_aware:
+            fields.update(("attention_backend", "graph_batches"))
+        if set(identity) != fields:
             raise ValueError("Missing native verifier calibration runtime identity.")
         calibration = VerificationCalibration.from_payload(payload["calibration"])
-        return cls(block, bucket, calibration, profiles, identity)
+        if not graph_aware:
+            return cls(block, bucket, calibration, profiles, identity)
+        sizes = identity["graph_batches"]
+        if (identity["attention_backend"] != "triton" or not isinstance(sizes, list) or not sizes
+                or any(type(n) is not int or n < 1 for n in sizes) or sorted(set(sizes)) != sizes
+                or type(identity["page_size"]) is not int or identity["page_size"] < 1):
+            raise ValueError("A graph-aware native policy requires Triton and unique positive graph batch sizes.")
+        graph_config = CompactGraphConfig(tuple(sizes))
+        graph = read_profiles("graph_profiles")
+        capture = read_profiles("capture_profiles")
+        horizon = payload["capture_horizon"]
+        if type(horizon) is not int or horizon < 1 or not graph:
+            raise ValueError("A graph-aware policy requires steady measurements and a positive capture horizon.")
+        for table in (graph, capture):
+            for key, profile in table.items():
+                n = profile.batch_size
+                reference = profiles.get(key)
+                if (reference is None or n * (block - 1) not in reference.cost_by_total
+                        or not set(profile.cost_by_total) <= reference.cost_by_total.keys()
+                        or any(graph_config.key_for_rows(n, n + total, block, identity["page_size"]) is None
+                               for total in profile.cost_by_total)):
+                    raise ValueError("A graph cost needs a matching eager profile and a compact graph shape.")
+        return cls(block, bucket, calibration, profiles, identity, graph_config, graph, capture, horizon)
 
     def validate_runtime(self, server_args, target_dtype, route, route_backend):
         target = Path(server_args.model_path)
@@ -101,6 +138,44 @@ class NativeCalibratedWidths:
     def profile_for(self, hardware, lengths):
         bound = ((max(lengths) + self.context_bucket_tokens - 1) // self.context_bucket_tokens) * self.context_bucket_tokens
         return self.profiles.get((hardware, len(lengths), f"prefix-le-{bound}"))
+
+    def dispatch_profile(self, eager, graphs=None, pool=None):
+        """Use the measured costs available for the current graph cache.
+
+        Passing no cache gives the optimistic hot profile for the full-width shortcut.
+        """
+        key = (eager.hardware, eager.batch_size, eager.context_bucket)
+        hot = (self.graph_profiles or {}).get(key)
+        if hot is None:
+            return eager, set()
+        n = eager.batch_size
+        page_size = self.runtime_identity["page_size"]
+
+        def shape(total):
+            return self.graph_config.key_for_rows(n, n + total, self.block_size, page_size)
+
+        cold = (self.capture_profiles or {}).get(key)
+        measured_captures = {}
+        if cold is not None:
+            for total, cost in cold.cost_by_total.items():
+                graph_key = shape(total)
+                measured_captures[graph_key] = max(cost, measured_captures.get(graph_key, 0.))
+        costs = dict(eager.cost_by_total)
+        graph_totals = set()
+        for total, hot_cost in hot.cost_by_total.items():
+            graph_key = shape(total)
+            state = "warm" if graphs is None else graphs.availability(pool, graph_key)
+            if state == "cold" and graph_key in measured_captures:
+                setup = max(0., measured_captures[graph_key] - hot_cost)
+                cost = hot_cost + setup / self.capture_horizon
+            elif state == "warm":
+                cost = hot_cost
+            else:
+                continue
+            if cost < costs[total]:
+                costs[total] = cost
+                graph_totals.add(total)
+        return (replace(eager, cost_by_total=costs), graph_totals) if graph_totals else (eager, graph_totals)
 
     def widths_from_features(self, profile, features):
         requests = [VerificationRequest(mass, margin, 0, self.block_size - 1) for mass, margin in features]
@@ -206,13 +281,19 @@ class NativeVerifyBudget:
     def __init__(self, policy, graph_config=None):
         self.policy = policy
         self.capture_features = isinstance(policy, NativeCalibratedWidths)
+        if self.capture_features and graph_config is not None and policy.graph_config != graph_config:
+            raise ValueError("The native policy and configured compact graph batch sizes differ.")
         self.featureless_profiles = (
-            {key for key, profile in policy.profiles.items() if policy.full_width_feature_invariant(profile)}
+            {key for key, profile in policy.profiles.items()
+             if policy.full_width_feature_invariant(
+                 policy.dispatch_profile(profile)[0] if graph_config is not None else profile
+             )}
             if self.capture_features else set()
         )
         self.hardware = None
         self.calibrated_batches = self.unprofiled_batches = self.featureless_full_batches = 0
         self.profile_histogram = Counter()
+        self.graph_budget_modes = Counter()
         self.clear()
         self.compacted_batches = self.mixed_batches = self.fallback_batches = 0
         self.target_rows = self.rectangular_rows = 0
@@ -220,9 +301,10 @@ class NativeVerifyBudget:
         self.graphs = None if graph_config is None else CompactTargetGraphs(graph_config)
 
     def validate_attention(self, backend):
-        if type(backend).__name__ == "FlashInferAttnBackend" and self.graphs is None:
+        requires_triton = self.graphs is not None or getattr(self.policy, "graph_config", None) is not None
+        if type(backend).__name__ == "FlashInferAttnBackend" and not requires_triton:
             return
-        if isinstance(self.policy, VerificationWidths):
+        if isinstance(self.policy, VerificationWidths) or requires_triton:
             validate_compact_triton(backend)
             return
         raise ValueError("The calibrated verification policy requires direct eager FlashInfer attention.")
@@ -231,6 +313,7 @@ class NativeVerifyBudget:
         self.layout = self.logits = None
         self.last_widths = None
         self.profile = None
+        self.graph_totals = set()
         self.direct_full_width = False
         self.active_features = False
         self.first_slot_margins = None
@@ -246,11 +329,15 @@ class NativeVerifyBudget:
         if isinstance(self.policy, NativeCalibratedWidths):
             self.policy.validate_runtime(server_args, target_dtype, route, route_backend)
 
-    def begin_proposal(self, lengths):
+    def begin_proposal(self, lengths, pool=None):
         if not self.capture_features:
             return False
         if isinstance(self.policy, NativeCalibratedWidths):
             self.profile = self.policy.profile_for(self.hardware, lengths)
+            if self.profile is not None and self.graphs is not None:
+                if pool is None:
+                    raise ValueError("Graph-aware width selection requires the live target KV pool.")
+                self.profile, self.graph_totals = self.policy.dispatch_profile(self.profile, self.graphs, pool)
             self.direct_full_width = self.profile is not None and (
                 self.profile.hardware, self.profile.batch_size, self.profile.context_bucket
             ) in self.featureless_profiles
@@ -296,6 +383,7 @@ class NativeVerifyBudget:
             "calibrated_batches": self.calibrated_batches, "unprofiled_batches": self.unprofiled_batches,
             "featureless_full_batches": self.featureless_full_batches,
             "profile_histogram": dict(self.profile_histogram),
+            "graph_budget_modes": dict(self.graph_budget_modes),
             "compact_target_graph": None if self.graphs is None else self.graphs.stats(),
         }
 
@@ -341,17 +429,30 @@ class NativeVerifyBudget:
                 raise RuntimeError("Native compact verification requires a dense request-major input block.")
             if min(widths) == block:
                 output = original_forward(batch, *args, **kwargs)
+                if self.graphs is not None and self.capture_features:
+                    self.graph_budget_modes["full"] += 1
                 self._record(widths, block)
                 return output
 
             layout = PackedRows.make(widths, block, batch.input_ids.device)
             compact = compact_forward_batch(batch, runner, layout)
-            if self.graphs is not None:
+            use_graph = self.graphs is not None and (
+                not self.capture_features or sum(widths) - count in self.graph_totals
+            )
+            if use_graph:
                 prefix = [worker._vela_text.requests[req].prefix_len for req in schedule.reqs]
+                captures = self.graphs.captures
                 output = self.graphs.run(runner, original_forward, compact, layout, prefix,
                                          worker._vela_router, *args, **kwargs)
+                if self.capture_features:
+                    if not output.can_run_graph:
+                        raise RuntimeError("The graph budget selected an unavailable target execution.")
+                    mode = "capture" if self.graphs.captures > captures else "replay"
+                    self.graph_budget_modes[mode] += 1
             elif type(runner.attn_backend).__name__ == "TritonAttnBackend":
                 output = eager_compact_triton(original_forward, runner.attn_backend, compact, layout, *args, **kwargs)
+                if self.graphs is not None:
+                    self.graph_budget_modes["eager"] += 1
             else:
                 output = original_forward(compact, *args, **kwargs)
             fields = output.logits_output

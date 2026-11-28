@@ -553,8 +553,8 @@ class _VelaWorker:
         self._vela_layers = layers
         widths = verification_policy(os.environ.get(VERIFY_WIDTH_ENV), os.environ.get(VERIFY_CALIBRATION_ENV))
         compact_graph = CompactGraphConfig.parse(os.environ.get(COMPACT_GRAPH_ENV))
-        if compact_graph is not None and os.environ.get(VERIFY_WIDTH_ENV) is None:
-            raise ValueError(f"{COMPACT_GRAPH_ENV} requires the static per-request width policy.")
+        if compact_graph is not None and widths is None:
+            raise ValueError(f"{COMPACT_GRAPH_ENV} requires a static or graph-aware calibrated width policy.")
         self._vela_verify_budget = None if widths is None else NativeVerifyBudget(widths, compact_graph)
         self._vela_route = VisualRoute.parse(os.environ.get(ROUTE_ENV))
         self._vela_route_backend = os.environ.get(BACKEND_ENV, "torch")
@@ -786,7 +786,9 @@ class _VelaWorker:
         block_size = self.block_size
         if self._vela_router is not None and self._vela_verify_budget is not None:
             lengths = [self._vela_text.requests[request].prefix_len for request in batch.reqs]
-            self._vela_router.measure_mass = self._vela_verify_budget.begin_proposal(lengths)
+            self._vela_router.measure_mass = self._vela_verify_budget.begin_proposal(
+                lengths, self.model_runner.token_to_kv_pool,
+            )
         round_ = self._vela_text.proposal(
             self.model_runner, batch, self._vela_layers, block_size, self._vela_route, self._vela_router,
         )
