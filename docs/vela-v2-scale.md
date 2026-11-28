@@ -107,7 +107,7 @@ Qwen3-VL 投影续训可用 `--teacher-hidden-capture selected` 压低教师预�
 | 视觉分片混合精度 | 真实 135,168 行单卡视频用 BF16 计算、FP32 梯度归约和 master，匹配整步中位数 7.317 到 3.536 s、峰值 43.11 到 30.99 GiB。双 Gloo 真实数据组完成两步常驻 AdamW，warm-start 已验证保留 FP32 权重。 [混合精度实测](../research/vela_v2_sharded_bf16_4090/REPORT.md) | 真多卡 NCCL 混合精度下的持续训练、链路与长程数值 |
 | 视觉特征缓冲与混合长度 | 真实 128K 上，省去拼接后 BF16 整步峰值 30.99 到 27.77 GiB。单卡 32K/128K 交替时，回到短样本的峰值为 16.09 GiB。双 Gloo 32K/64K 集中筛选将另一 rank 的分片加载从 2 降到 1。双 Gloo 16K/32K 长度分组将归约到达差从 4.16 降至 0.88 s，整步吞吐提高 5.8%。 [缓冲对照](../research/vela_v2_packed_visual_4090/REPORT.md) · [集中筛选](../research/vela_v2_mixed_video_4090/REPORT.md) · [长度分组](../research/vela_v2_length_buckets_gloo/REPORT.md) | 多 GPU 混合批量的 I/O、归约等待、整步收益及等时学习质量 |
 | 视觉分片训练状态恢复 | 恢复状态含 FP32 master、AdamW、各 rank 数据游标与 RNG。两 rank 捕获数据已验证数据分组和跳样下的精确续训。单卡 CUDA 在写入中退出后从已提交状态恢复，最终张量与连续训练逐字节一致。 [故障注入与归档](../research/vela_v2_sharded_resume_4090/REPORT.md) | 发布权重在多 GPU 上的实际 checkpoint 开销和长程恢复 |
-| 精确性和组件消融 | HF 严格串行五种子在原面板各 80/80 一致，OCRBench 子集三种子各 48/48 一致并有作者评分。原生大并发保存了实际分歧 | 同目标的 Qwen3.5-9B、Qwen3.6-35B-A3B、完整任务打分及四 drafter 的端到端七模块消融 |
+| 精确性和组件消融 | HF 严格串行五种子在原面板各 80/80 一致，OCRBench 子集三种子各 48/48 一致并有作者评分。SGLang 混合视频的投影与路由借用各 2/4 与原生 AR 完全一致，不路由借用为 3/4。请求完整 logits 后，投影与路由借用的首差均复现，四处都保留相同前二候选并出现平分或分差变化。 [原生首差诊断](../research/vela_v2_sglang_video_native_parity_4090/REPORT.md) | 隔离 verifier 数值路径和实际批次对首差的影响，再补 Qwen3.5-9B、Qwen3.6-35B-A3B、完整任务打分及四 drafter 的端到端七模块消融 |
 
 开发期以可复算的模块读数推进。路线图中的性能目标随各自对照记录，逐 token、梯度与缓存所有权用各自的正确性检查报告。
 

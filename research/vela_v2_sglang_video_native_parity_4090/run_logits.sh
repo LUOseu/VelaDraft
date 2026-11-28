@@ -2,7 +2,6 @@
 set -euo pipefail
 work=$1
 shift
-shift
 base=${VELA_ASSET_ROOT:-/root/autodl-tmp/veladraft-v2}
 videos=${VELA_VIDEO_ASSETS:-/tmp/vela-sglang-video-4090}
 envdir=${VELA_SGLANG_ENV:-/tmp/vela-sglang-v0523}

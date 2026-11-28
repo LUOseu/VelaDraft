@@ -1,0 +1,302 @@
+{
+  "instrumentation_deltas": {
+    "ar-logprobs": {
+      "exact_requests": 4,
+      "first_differences": []
+    },
+    "borrowed-logprobs": {
+      "exact_requests": 4,
+      "first_differences": []
+    },
+    "projected-logprobs": {
+      "exact_requests": 4,
+      "first_differences": []
+    }
+  },
+  "logprob_output_positions": {
+    "ar-logprobs": {
+      "355-2": 64,
+      "355-3": 64,
+      "625-1": 64,
+      "625-2": 64
+    },
+    "borrowed-logprobs": {
+      "355-2": 64,
+      "355-3": 64,
+      "625-1": 64,
+      "625-2": 64
+    },
+    "projected-logprobs": {
+      "355-2": 64,
+      "355-3": 64,
+      "625-1": 64,
+      "625-2": 64
+    }
+  },
+  "normal": {
+    "borrowed-routed": {
+      "exact_requests": 2,
+      "first_differences": [
+        {
+          "actual_token_id": 320,
+          "output_position": 15,
+          "reference_token_id": 518,
+          "session": "625-1",
+          "visual_tokens": 37632
+        },
+        {
+          "actual_token_id": 15,
+          "output_position": 64,
+          "reference_token_id": 24,
+          "session": "355-3",
+          "visual_tokens": 18816
+        }
+      ]
+    },
+    "borrowed-unrouted": {
+      "exact_requests": 3,
+      "first_differences": [
+        {
+          "actual_token_id": 20,
+          "output_position": 63,
+          "reference_token_id": 19,
+          "session": "355-3",
+          "visual_tokens": 18816
+        }
+      ]
+    },
+    "projected": {
+      "exact_requests": 2,
+      "first_differences": [
+        {
+          "actual_token_id": 758,
+          "output_position": 57,
+          "reference_token_id": 18265,
+          "session": "625-1",
+          "visual_tokens": 37632
+        },
+        {
+          "actual_token_id": 20,
+          "output_position": 63,
+          "reference_token_id": 19,
+          "session": "355-3",
+          "visual_tokens": 18816
+        }
+      ]
+    }
+  },
+  "original_ar_decisions": {
+    "355-3:63": {
+      "committed_id": 19,
+      "gap": 0.0,
+      "top": [
+        [
+          20,
+          -0.9252381324768066
+        ],
+        [
+          19,
+          -0.9252381324768066
+        ]
+      ]
+    },
+    "355-3:64": {
+      "committed_id": 24,
+      "gap": 0.125,
+      "top": [
+        [
+          24,
+          -1.5304700136184692
+        ],
+        [
+          15,
+          -1.6554700136184692
+        ]
+      ]
+    },
+    "625-1:15": {
+      "committed_id": 518,
+      "gap": 0.25,
+      "top": [
+        [
+          518,
+          -1.0643868446350098
+        ],
+        [
+          320,
+          -1.3143868446350098
+        ]
+      ]
+    },
+    "625-1:57": {
+      "committed_id": 18265,
+      "gap": 0.25,
+      "top": [
+        [
+          18265,
+          -0.5841037034988403
+        ],
+        [
+          758,
+          -0.8341037034988403
+        ]
+      ]
+    }
+  },
+  "with_logprobs": {
+    "borrowed-logprobs": {
+      "exact_requests": 2,
+      "first_differences": [
+        {
+          "actual_decision": {
+            "committed_id": 320,
+            "gap": 0.0,
+            "top": [
+              [
+                518,
+                -1.2338579893112183
+              ],
+              [
+                320,
+                -1.2338579893112183
+              ]
+            ]
+          },
+          "actual_token_id": 320,
+          "output_position": 15,
+          "reference_decision": {
+            "committed_id": 518,
+            "gap": 0.25,
+            "top": [
+              [
+                518,
+                -1.0643868446350098
+              ],
+              [
+                320,
+                -1.3143868446350098
+              ]
+            ]
+          },
+          "reference_token_id": 518,
+          "same_top_two_ids": true,
+          "session": "625-1",
+          "visual_tokens": 37632
+        },
+        {
+          "actual_decision": {
+            "committed_id": 15,
+            "gap": 0.0,
+            "top": [
+              [
+                24,
+                -1.5764174461364746
+              ],
+              [
+                15,
+                -1.5764174461364746
+              ]
+            ]
+          },
+          "actual_token_id": 15,
+          "output_position": 64,
+          "reference_decision": {
+            "committed_id": 24,
+            "gap": 0.125,
+            "top": [
+              [
+                24,
+                -1.5304700136184692
+              ],
+              [
+                15,
+                -1.6554700136184692
+              ]
+            ]
+          },
+          "reference_token_id": 24,
+          "same_top_two_ids": true,
+          "session": "355-3",
+          "visual_tokens": 18816
+        }
+      ]
+    },
+    "projected-logprobs": {
+      "exact_requests": 2,
+      "first_differences": [
+        {
+          "actual_decision": {
+            "committed_id": 758,
+            "gap": 0.0,
+            "top": [
+              [
+                18265,
+                -0.7004179358482361
+              ],
+              [
+                758,
+                -0.7004179358482361
+              ]
+            ]
+          },
+          "actual_token_id": 758,
+          "output_position": 57,
+          "reference_decision": {
+            "committed_id": 18265,
+            "gap": 0.25,
+            "top": [
+              [
+                18265,
+                -0.5841037034988403
+              ],
+              [
+                758,
+                -0.8341037034988403
+              ]
+            ]
+          },
+          "reference_token_id": 18265,
+          "same_top_two_ids": true,
+          "session": "625-1",
+          "visual_tokens": 37632
+        },
+        {
+          "actual_decision": {
+            "committed_id": 20,
+            "gap": 0.125,
+            "top": [
+              [
+                20,
+                -0.8516901731491089
+              ],
+              [
+                19,
+                -0.9766901731491089
+              ]
+            ]
+          },
+          "actual_token_id": 20,
+          "output_position": 63,
+          "reference_decision": {
+            "committed_id": 19,
+            "gap": 0.0,
+            "top": [
+              [
+                20,
+                -0.9252381324768066
+              ],
+              [
+                19,
+                -0.9252381324768066
+              ]
+            ]
+          },
+          "reference_token_id": 19,
+          "same_top_two_ids": true,
+          "session": "355-3",
+          "visual_tokens": 18816
+        }
+      ]
+    }
+  }
+}
