@@ -20,7 +20,7 @@ arms=("$@")
 if ((${#arms[@]} == 0)); then arms=(32k-serial 32k-tree 64k-tree); fi
 for arm in "${arms[@]}"; do
   case "$arm" in
-    32k-serial|32k-tree|64k-tree|64k-steady) ;;
+    32k-serial|32k-tree|32k-chunk|64k-tree|64k-steady|64k-chunk) ;;
     *) printf 'Unknown arm %s\n' "$arm" >&2; exit 2 ;;
   esac
   size=${arm%-*}
@@ -30,17 +30,17 @@ for arm in "${arms[@]}"; do
   capture="$captures/625-32k/capture_summary.json"
   steps=2
   rope=0
+  mlp=0
   if [[ "$size" == "64k" ]]; then
     frames="$long/625-512-frames.npy"
     media="$long/625-512-media.json"
     capture="$long/final-capture64-selected/capture_summary.json"
     steps=1
     rope=32768
-    if [[ "$mode" == "steady" ]]; then
-      mode=tree
-      steps=2
-    fi
   fi
+  if [[ "$mode" == "steady" || "$mode" == "chunk" ]]; then steps=2; fi
+  if [[ "$mode" == "chunk" ]]; then mlp=8192; fi
+  if [[ "$mode" == "steady" || "$mode" == "chunk" ]]; then mode=tree; fi
   out="$work/raw/$arm"
   mkdir "$out"
   cp "$capture" "$out/capture.json"
@@ -58,6 +58,7 @@ PY
     --checkpoint "$base/assets/dflash/ckpt_final.pt" --run-dir "$scratch" --save-weights-only \
     --objective on_policy_tv --teacher-mode "$mode" --teacher-hidden-capture selected \
     --video-rope-chunk-rows "$rope" --steps "$steps" --anchors 4 --branches 2 --horizon 7 \
+    --teacher-mlp-chunk-rows "$mlp" \
     --set train.lr=0.00002 --set train.seed=42 --set train.grad_accumulation_steps=1 \
     --set train.optimizer_fused=true --set drafter.attention_backend=vela_attn --set drafter.vela_backward=kv_owner \
     > "$out/train.log" 2>&1 || rc=$?

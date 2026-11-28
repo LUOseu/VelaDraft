@@ -206,6 +206,30 @@ def test_selected_video_teacher_keeps_only_draft_taps_and_matches_branch_scores(
 
 
 @torch.no_grad()
+def test_chunked_teacher_mlp_preserves_native_video_prefill_and_handles_tail():
+    from tests.test_video_feature_capture import _video_row
+    from vlm_dflash.target.branch_scoring import prefill_branch_teacher
+
+    model = _tiny_model()
+    request = _video_row(2)["inputs"]
+    reference = prefill_branch_teacher(model, request, hidden_layer_ids=(1,))
+    mlp = model.model.language_model.layers[0].mlp
+    lengths = []
+    with mlp.gate_proj.register_forward_pre_hook(lambda _, args: lengths.append(args[0].size(1))):
+        actual = prefill_branch_teacher(model, request, hidden_layer_ids=(1,), mlp_chunk_rows=5)
+        tokens = request["input_ids"].size(1)
+        assert lengths == [5] * (tokens // 5) + [tokens % 5]
+        prefill_branch_teacher(model, request, hidden_layer_ids=(1,))
+        assert lengths[-1] == tokens
+    for got, expected in zip(actual.hidden_states, reference.hidden_states, strict=True):
+        if expected is not None:
+            torch.testing.assert_close(got, expected, atol=2e-6, rtol=2e-5)
+    for got, expected in zip(actual.past_key_values.layers, reference.past_key_values.layers, strict=True):
+        torch.testing.assert_close(got.keys, expected.keys, atol=2e-6, rtol=2e-5)
+        torch.testing.assert_close(got.values, expected.values, atol=2e-6, rtol=2e-5)
+
+
+@torch.no_grad()
 def test_full_vocabulary_proposals_match_native_cached_generation():
     from vlm_dflash.target.branch_scoring import prefill_branch_teacher, score_teacher_branches
 

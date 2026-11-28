@@ -112,10 +112,11 @@ def _reference_rows(state, ids, anchors, width):
     return state.hidden_states[-1][0, positions].clone(), ids[0, positions + 1]
 
 
-def _prefill(model, model_inputs, candidates, probe_config, priority, *, replay_anchors, hidden_layer_ids=None):
+def _prefill(model, model_inputs, candidates, probe_config, priority, *, replay_anchors, hidden_layer_ids=None,
+             mlp_chunk_rows=0):
     prefill = (partial(prefill_gdn_branch_teacher, anchors=replay_anchors)
                if model.config.model_type in GDN_MODEL_TYPES
-               else partial(prefill_branch_teacher, hidden_layer_ids=hidden_layer_ids))
+               else partial(prefill_branch_teacher, hidden_layer_ids=hidden_layer_ids, mlp_chunk_rows=mlp_chunk_rows))
     if not priority:
         return prefill(model, model_inputs), None
     ids = model_inputs["input_ids"][0]
@@ -155,7 +156,7 @@ def _borrowed_anchor_states(draft, target, state, ids, anchors, *, horizon, opti
 
 def _objective(model, draft, model_inputs, candidates, args, generator, probe_config, teacher_mode, backend, backward,
                *, borrowed_visual=None, contiguous_context=False, dspark_confidence_coef=0.0,
-               teacher_hidden_capture="all"):
+               teacher_hidden_capture="all", teacher_mlp_chunk_rows=0):
     ids = model_inputs["input_ids"]
     head = model.lm_head
     selector = getattr(draft, "candidate_selector", None)
@@ -171,6 +172,7 @@ def _objective(model, draft, model_inputs, candidates, args, generator, probe_co
     state, priorities = _prefill(
         model, model_inputs, candidates, probe_config, args.edr_visual_priority, replay_anchors=replay_anchors,
         hidden_layer_ids=draft.target_layer_ids if teacher_hidden_capture == "selected" else None,
+        mlp_chunk_rows=teacher_mlp_chunk_rows,
     )
     hybrid = isinstance(state, GDNBranchState)
     metrics = {}
@@ -339,6 +341,8 @@ def _validate_args(args):
     rope_chunk = getattr(args, "video_rope_chunk_rows", 0)
     if rope_chunk < 0 or (rope_chunk and getattr(args, "video_panel", None) is None):
         raise ValueError("--video-rope-chunk-rows must be nonnegative and requires --video-panel when set.")
+    if getattr(args, "teacher_mlp_chunk_rows", 0) < 0:
+        raise ValueError("--teacher-mlp-chunk-rows must be nonnegative.")
     priority = args.edr_visual_priority
     if not math.isfinite(priority) or priority < 0 or priority and args.objective != "edr":
         raise ValueError("--edr-visual-priority is a finite nonnegative EDR-only option.")
@@ -521,6 +525,9 @@ def _run_locked(args, *, borrowed_visual=None):
     model_type = contract["target"]["model_type"]
     video_panel = getattr(args, "video_panel", None)
     rope_chunk = getattr(args, "video_rope_chunk_rows", 0)
+    mlp_chunk = getattr(args, "teacher_mlp_chunk_rows", 0)
+    if mlp_chunk and model_type != "qwen3_vl":
+        raise ValueError("Chunked teacher MLP prefill requires Qwen3-VL.")
     teacher_hidden_capture = getattr(args, "teacher_hidden_capture", "all")
     if teacher_hidden_capture == "selected" and (model_type != "qwen3_vl" or borrowed_visual is not None):
         raise ValueError("Selected teacher hidden capture requires Qwen3-VL with projected draft context.")
@@ -582,6 +589,8 @@ def _run_locked(args, *, borrowed_visual=None):
         opts["teacher_hidden_capture"] = teacher_hidden_capture
     if video_panel is not None:
         opts.update(reference_source="native_video", video_rope_chunk_rows=rope_chunk)
+    if mlp_chunk:
+        opts["teacher_mlp_chunk_rows"] = mlp_chunk
     if algorithm.name == "dspark":
         opts["dspark_confidence_coef"] = dspark_confidence_coef
     if borrowed_visual is not None:
@@ -772,6 +781,7 @@ def _run_locked(args, *, borrowed_visual=None):
                     model, draft, inputs, candidates, args, rng, probe_config, teacher_mode, backend, backward,
                     borrowed_visual=borrowed_visual, contiguous_context=contiguous_context,
                     dspark_confidence_coef=dspark_confidence_coef, teacher_hidden_capture=teacher_hidden_capture,
+                    teacher_mlp_chunk_rows=mlp_chunk,
                 )
             if video_panel is not None:
                 counts["video_tokens"] = prepared["meta"]["video_tokens"]

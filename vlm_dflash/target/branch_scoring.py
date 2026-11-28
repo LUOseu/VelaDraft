@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from functools import partial
+from threading import RLock, get_ident
+from unittest.mock import patch
 
 import torch
 from transformers.cache_utils import Cache, DynamicCache, DynamicLayer
 
 from ..adapters import adapter_for_model
+
+_mlp_patch_lock = RLock()
 
 
 @dataclass(frozen=True, eq=False)
@@ -40,8 +46,31 @@ class _PrefixCache(Cache):
                 torch.cat((layer.values[..., :self.length, :], value_states), dim=-2))
 
 
+def _mlp_by_rows(forward, chunk_rows, owner, hidden_states):
+    if hidden_states.size(-2) <= chunk_rows or get_ident() != owner:
+        return forward(hidden_states)
+    output = torch.empty_like(hidden_states)
+    for start in range(0, hidden_states.size(-2), chunk_rows):
+        rows = slice(start, start + chunk_rows)
+        output[..., rows, :] = forward(hidden_states[..., rows, :])
+    return output
+
+
+@contextmanager
+def _chunked_prefill_mlp(layers, chunk_rows):
+    if not chunk_rows:
+        yield
+        return
+    with _mlp_patch_lock, ExitStack() as patched:
+        owner = get_ident()
+        for layer in layers:
+            mlp = layer.mlp
+            patched.enter_context(patch.object(mlp, "forward", partial(_mlp_by_rows, mlp.forward, chunk_rows, owner)))
+        yield
+
+
 @torch.no_grad()
-def prefill_branch_teacher(model, trunk_inputs: dict, *, hidden_layer_ids=None) -> BranchTeacherState:
+def prefill_branch_teacher(model, trunk_inputs: dict, *, hidden_layer_ids=None, mlp_chunk_rows=0) -> BranchTeacherState:
     """Run the vision and text stacks once on a complete multimodal reference row.
 
     Accepts Qwen3-VL processor tensors, optionally with the original [3,1,S]
@@ -53,6 +82,8 @@ def prefill_branch_teacher(model, trunk_inputs: dict, *, hidden_layer_ids=None) 
     """
     if getattr(model.config, "model_type", None) != "qwen3_vl" or model.training:
         raise ValueError("The branch teacher requires a Qwen3-VL target in eval mode.")
+    if mlp_chunk_rows < 0:
+        raise ValueError("Teacher MLP chunk rows must be nonnegative.")
     core = model.model
     config = core.language_model.config
     if (any(t != "full_attention" for t in (getattr(config, "layer_types", None) or []))
@@ -97,15 +128,17 @@ def prefill_branch_teacher(model, trunk_inputs: dict, *, hidden_layer_ids=None) 
         raise ValueError("Explicit positions must match the original unpacked text and media coordinates.")
     # Supplying the positions bypasses HF's model-wide rope_deltas state.
     args["position_ids"] = position4
-    if hidden_layer_ids is None:
-        output = core(**args, use_cache=True, output_hidden_states=True, return_dict=True)
-        hidden_states = output.hidden_states
-    else:
-        adapter = adapter_for_model(model)
-        with adapter.capture_hidden_layers(model, hidden_layer_ids, include_final=True) as captured:
-            output = core(**args, use_cache=True, output_hidden_states=False, return_dict=True)
-        # Index zero is the initial embedding. Decoder layer i has index i + 1.
-        hidden_states = (None, *(captured.get(i) for i in range(len(core.language_model.layers))))
+    layers = core.language_model.layers
+    with _chunked_prefill_mlp(layers, mlp_chunk_rows):
+        if hidden_layer_ids is None:
+            output = core(**args, use_cache=True, output_hidden_states=True, return_dict=True)
+            hidden_states = output.hidden_states
+        else:
+            adapter = adapter_for_model(model)
+            with adapter.capture_hidden_layers(model, hidden_layer_ids, include_final=True) as captured:
+                output = core(**args, use_cache=True, output_hidden_states=False, return_dict=True)
+            # Index zero is the initial embedding. Decoder layer i has index i + 1.
+            hidden_states = (None, *(captured.get(i) for i in range(len(layers))))
     cache = output.past_key_values
     if not isinstance(cache, DynamicCache) or any(type(layer) is not DynamicLayer for layer in cache.layers):
         raise ValueError("Branch scoring requires full-attention DynamicCache layers.")
