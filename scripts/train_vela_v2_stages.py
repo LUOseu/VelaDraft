@@ -47,6 +47,8 @@ def _parse_args(argv):
     parser.add_argument("--edr-visual-priority", type=float, default=0.0, help="Stage 1 visual sampling priority")
     parser.add_argument("--borrowed-visual-layers", type=int, nargs="+", help="Stage 2 Qwen3-VL target layer per draft layer")
     parser.add_argument("--borrowed-visual-budget", type=int, help="Stage 2 number of preceding image rows to borrow")
+    parser.add_argument("--borrowed-anchor-execution", choices=("serial", "packed"), default="serial",
+                        help="Stage 2 execution of anchors with borrowed visual KV")
     parser.add_argument("--set", action="append", default=[], help="Train config override applied to both stages")
     args = parser.parse_args(argv)
     if min(args.edr_steps, args.tv_steps, args.anchors, args.branches, args.chunk_rows) < 1 or args.save_every < 0:
@@ -62,6 +64,8 @@ def _parse_args(argv):
         parser.error("borrowed visual layers and budget must be supplied together")
     if layers is not None and (min(layers) < 0 or budget < 1):
         parser.error("borrowed visual KV requires zero-based layers and a positive budget")
+    if layers is None and args.borrowed_anchor_execution != "serial":
+        parser.error("--borrowed-anchor-execution requires Stage 2 borrowed visual KV")
     return args
 
 
@@ -86,6 +90,8 @@ def _build_plan(args, root):
     if args.borrowed_visual_layers is not None:
         tv_options.extend(("--borrowed-visual-layers", *map(str, args.borrowed_visual_layers),
                            "--borrowed-visual-budget", str(args.borrowed_visual_budget)))
+        if args.borrowed_anchor_execution != "serial":
+            tv_options.extend(("--borrowed-anchor-execution", args.borrowed_anchor_execution))
     stages = []
     for name, objective, steps, start, options in (
         (EDR, "edr", args.edr_steps, checkpoint, edr_options),

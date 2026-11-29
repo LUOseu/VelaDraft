@@ -120,6 +120,7 @@ def test_staged_cli_runs_real_local_edr_then_borrowed_tv(tmp_path):
     command = [sys.executable, str(script), *argv[1:argv.index("--steps")], "--run-dir", str(run),
                "--edr-steps", "1", "--tv-steps", "1", "--edr-visual-priority", "0.5",
                "--borrowed-visual-layers", "2", "--borrowed-visual-budget", "2",
+               "--borrowed-anchor-execution", "packed",
                "--set", "capture.visual_probe.layer_ids=[1,2]"]
     subprocess.run(command, check=True, cwd=tmp_path)
     results = read_json(run / "stage_results.json")
@@ -132,3 +133,4 @@ def test_staged_cli_runs_real_local_edr_then_borrowed_tv(tmp_path):
     assert tv["on_policy_training"]["initial_step"] == edr["step"] == tv["step"] == 1
     assert tv["objective_profile"] == "on_policy_tv" and tv["training_attention_backend"] == "gathered_sdpa"
     assert tv["on_policy_training"]["borrowed_visual_kv"]["target_layer_ids"] == [2]
+    assert tv["on_policy_training"]["borrowed_visual_kv"]["anchor_execution"] == "packed"

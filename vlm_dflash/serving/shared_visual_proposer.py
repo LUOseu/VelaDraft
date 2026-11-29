@@ -20,11 +20,14 @@ class _BorrowedVisualRound:
     slots: torch.Tensor
     materialize_reference: bool
     visual_logit_biases: tuple[float, ...] | None = None
+    visibility: torch.Tensor | None = None
 
     def attend(self, index, q, local_k, local_v, scale):
         pk, pv = self.pages[index]
         bias = self.visual_logit_biases[index] if self.visual_logit_biases is not None else 0.
         if not self.materialize_reference:
+            if self.visibility is not None:
+                raise ValueError("Per-query borrowed visibility requires gathered SDPA.")
             return shared_visual_kv_attention(q, pk, pv, self.slots, local_k, local_v, scale=scale, visual_logit_bias=bias)
         # Independent SDPA comparator on the same target representation. Only
         # the comparator builds separate visual K/V tensors and concatenates them.
@@ -38,10 +41,11 @@ class _BorrowedVisualRound:
                 local = local.repeat_interleave(common_heads // local.size(1), 1)
             return torch.cat((visual, local), 2)
         k, v = gather_and_join(pk, local_k), gather_and_join(pv, local_v)
-        mask = None
+        mask = self.visibility
         if bias and take.numel():
-            mask = torch.zeros((1, k.size(2)), dtype=q.dtype, device=q.device)
-            mask[:, :take.numel()] = bias
+            offsets = torch.zeros((1, k.size(2)), dtype=q.dtype, device=q.device)
+            offsets[:, :take.numel()] = bias
+            mask = offsets if mask is None else offsets.masked_fill(~mask, -torch.inf)
         return F.scaled_dot_product_attention(q, k, v, attn_mask=mask, scale=scale, enable_gqa=q.size(1) != common_heads)
 
 

@@ -163,6 +163,8 @@ def _borrowed_anchor_states(draft, target, state, ids, anchors, *, horizon, opti
     # The first N images in physical order also determine the first N visible
     # rows at every shorter prefix. Future positions remain invisible.
     slots = _visual_slots(~state.text_mask, seq, None)[:, :options["visual_budget"]]
+    if options.get("anchor_execution") == "packed":
+        return _packed_borrowed_anchor_states(draft, target, state, ids, anchors, pages, slots, horizon=horizon)
     rows = []
     for anchor in anchors.tolist():
         text = state.text_mask[:anchor].nonzero().flatten()
@@ -171,6 +173,38 @@ def _borrowed_anchor_states(draft, target, state, ids, anchors, *, horizon, opti
         output = _draft_round(draft, target, state, ids, anchor, text, borrowed)
         rows.append(output[:, 1:horizon + 1])
     return torch.cat(rows)
+
+
+def _packed_borrowed_anchor_states(draft, target, state, ids, anchors, pages, slots, *, horizon):
+    from ..serving.shared_visual_proposer import _BorrowedVisualRound
+
+    block = draft.block_size
+    if not anchors.numel() or not 1 <= horizon < block:
+        raise ValueError("Packed borrowed training requires text anchors and a valid draft horizon.")
+    end = anchors.max()
+    text = (state.text_mask & (torch.arange(ids.size(1), device=ids.device) < end)).nonzero().flatten()
+    slots = slots[:, slots[0] < end]
+    target_hidden = torch.cat([state.hidden_states[layer + 1].index_select(1, text) for layer in draft.target_layer_ids], -1)
+    offsets = torch.arange(block, device=ids.device)
+    noise = ids.new_full((anchors.numel(), block), draft.mask_token_id)
+    noise[:, 0] = ids[0, anchors]
+    with torch.no_grad():
+        embeddings = target.get_input_embeddings()(noise.flatten().unsqueeze(0))
+        if not torch.equal(embeddings[:, ::block], state.hidden_states[0].index_select(1, anchors)):
+            raise ValueError("The anchor token embeddings differ from this verifier request.")
+    noise_positions = (anchors[:, None] + offsets).flatten()
+    positions = torch.cat((text, noise_positions)).unsqueeze(0)
+    multimodal = None
+    if draft.spatial_rope_enabled:
+        noise_mrope = state.position_ids.index_select(-1, anchors).unsqueeze(-1) + offsets
+        multimodal = torch.cat((state.position_ids.index_select(-1, text), noise_mrope.flatten(2)), -1)
+    cutoff = anchors.repeat_interleave(block)[:, None]
+    noise_blocks = torch.arange(anchors.numel(), device=ids.device).repeat_interleave(block)
+    visibility = torch.cat((slots < cutoff, text[None] < cutoff, noise_blocks[:, None] == noise_blocks[None]), dim=1)
+    borrowed = _BorrowedVisualRound(pages, slots, materialize_reference=True, visibility=visibility)
+    output = draft(position_ids=positions, multimodal_position_ids=multimodal, target_hidden=target_hidden,
+                   noise_embedding=embeddings, borrowed_visual_kv=borrowed)
+    return output.reshape(anchors.numel(), block, -1)[:, 1:horizon + 1]
 
 
 def _objective(model, draft, model_inputs, candidates, args, generator, probe_config, teacher_mode, backend, backward,
@@ -383,7 +417,10 @@ def _validate_args(args):
 def _borrowed_visual_options(args):
     layers = getattr(args, "borrowed_visual_layers", None)
     budget = getattr(args, "borrowed_visual_budget", None)
+    execution = getattr(args, "borrowed_anchor_execution", "serial")
     if layers is None and budget is None:
+        if execution != "serial":
+            raise ValueError("--borrowed-anchor-execution requires borrowed visual KV training.")
         return None
     if not layers or budget is None:
         raise ValueError("Set --borrowed-visual-layers and --borrowed-visual-budget together.")
@@ -391,7 +428,10 @@ def _borrowed_visual_options(args):
         raise ValueError("Borrowed visual KV requires a positive budget and zero-based target layer indices.")
     if args.objective not in ("on_policy_tv", "off_policy_tv"):
         raise ValueError("Borrowed visual KV training requires on_policy_tv or off_policy_tv.")
-    return {"target_layer_ids": list(layers), "visual_budget": budget, "selection": "first_prefix_image_rows"}
+    options = {"target_layer_ids": list(layers), "visual_budget": budget, "selection": "first_prefix_image_rows"}
+    if execution != "serial":
+        options["anchor_execution"] = execution
+    return options
 
 
 @contextmanager

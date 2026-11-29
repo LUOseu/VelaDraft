@@ -946,6 +946,8 @@ def build_parser() -> argparse.ArgumentParser:
     opd.add_argument("--borrowed-visual-layers", type=int, nargs="+",
                      help="Qwen3-VL target KV layer indices in draft-layer order for borrowed-KV TV adaptation")
     opd.add_argument("--borrowed-visual-budget", type=int, help="maximum prefix image rows per borrowed-KV draft round")
+    opd.add_argument("--borrowed-anchor-execution", choices=("serial", "packed"), default="serial",
+                     help="Share text projection across all anchors in borrowed-KV TV training")
     opd.add_argument("--set", action="append", default=[])
     opd.set_defaults(func=cmd_train_opd)
 

@@ -1,6 +1,7 @@
 """Adapt fixed-anchor TV on the same native visual KV used during serving."""
 
 from types import SimpleNamespace
+from copy import deepcopy
 
 import pytest
 import torch
@@ -9,6 +10,30 @@ from tests.test_branch_scoring import _tiny_model, _two_image_trunk
 from tests.test_shared_visual_proposer import tiny_draft
 from tests.test_train_opd_gdn import _write_opd_inputs
 from vlm_dflash.target.branch_scoring import prefill_branch_teacher
+
+
+def test_packed_borrowed_anchors_match_serial_outputs_and_gradients():
+    from vlm_dflash.dflash.train_opd import _borrowed_anchor_states
+
+    model, serial, request = _tiny_model(), tiny_draft().train(), _two_image_trunk()
+    packed = deepcopy(serial)
+    state = prefill_branch_teacher(model, request)
+    ids, anchors = request["input_ids"], torch.tensor([16, 8, 1])
+    options = {"target_layer_ids": [2, 0], "visual_budget": 5}
+    counts = []
+    with packed.fc.register_forward_pre_hook(lambda *args: counts.append(1)):
+        actual = _borrowed_anchor_states(packed, model, state, ids, anchors, horizon=3,
+                                         options={**options, "anchor_execution": "packed"})
+    expected = _borrowed_anchor_states(serial, model, state, ids, anchors, horizon=3, options=options)
+    assert counts == [1]
+    torch.testing.assert_close(actual, expected, rtol=3e-5, atol=3e-5)
+    weights = torch.linspace(-1., 1., actual.numel()).reshape_as(actual)
+    (actual * weights).square().sum().backward()
+    (expected * weights).square().sum().backward()
+    for (name, actual_param), (other, expected_param) in zip(packed.named_parameters(), serial.named_parameters(), strict=True):
+        assert name == other
+        torch.testing.assert_close(actual_param.grad, expected_param.grad, rtol=2e-4, atol=2e-4, msg=name)
+    assert all(parameter.grad is None for parameter in model.parameters())
 
 
 def test_materialized_training_round_matches_the_borrowed_serving_round_and_backpropagates():
@@ -69,7 +94,8 @@ def test_borrowed_on_policy_tv_reuses_the_vision_prefill_and_cached_branch_teach
     assert all(param.grad is None for param in model.parameters())
 
 
-def test_borrowed_bf16_continuation_binds_resume_and_preserves_float32_masters(tmp_path):
+@pytest.mark.parametrize("execution", ("serial", "packed"))
+def test_borrowed_bf16_continuation_binds_resume_and_preserves_float32_masters(tmp_path, execution):
     from transformers import Qwen3VLForConditionalGeneration
 
     from vlm_dflash.cli import main
@@ -82,11 +108,14 @@ def test_borrowed_bf16_continuation_binds_resume_and_preserves_float32_masters(t
     model = Qwen3VLForConditionalGeneration(config).eval()
     argv = _write_opd_inputs(tmp_path, model, dtype="bfloat16", draft_layers=2)
     common = argv + ["--objective", "off_policy_tv", "--borrowed-visual-layers", "2", "0",
-                     "--borrowed-visual-budget", "2", "--set", "drafter.attention_backend=vela_attn"]
+                     "--borrowed-visual-budget", "2", "--borrowed-anchor-execution", execution,
+                     "--set", "drafter.attention_backend=vela_attn"]
     run = tmp_path / "resumed"
     split = common + ["--run-dir", str(run)]
     assert main(split + ["--stop-after", "1"]) == 0
-    for changed in (["--borrowed-visual-budget", "3"], ["--borrowed-visual-layers", "0", "2"]):
+    other_execution = "packed" if execution == "serial" else "serial"
+    for changed in (["--borrowed-visual-budget", "3"], ["--borrowed-visual-layers", "0", "2"],
+                    ["--borrowed-anchor-execution", other_execution]):
         with pytest.raises(ValueError, match="OPD resume requires"):
             main(split + ["--resume", *changed])
     assert main(split + ["--resume"]) == 0
@@ -95,6 +124,8 @@ def test_borrowed_bf16_continuation_binds_resume_and_preserves_float32_masters(t
     final, other = [torch.load(folder / "train" / "ckpt_final.pt", weights_only=True) for folder in (run, continuous)]
     assert all(torch.equal(weight, other["model"][name]) for name, weight in final["model"].items())
     expected = {"target_layer_ids": [2, 0], "visual_budget": 2, "selection": "first_prefix_image_rows"}
+    if execution == "packed":
+        expected["anchor_execution"] = "packed"
     assert final["on_policy_training"]["borrowed_visual_kv"] == expected
     assert final["training_attention_backend"] == "gathered_sdpa" and final["attention_backend"] == "sdpa"
     progress = torch.load(run / "train" / "opd_last.pt", weights_only=True)
