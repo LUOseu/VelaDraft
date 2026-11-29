@@ -270,9 +270,13 @@ def test_replay_policy_binds_execution_and_the_full_prefix_bucket_multiset(tmp_p
     offered, totals = graph_policy.dispatch_profile(measured, graph, pool)
     assert offered.cost_by_total[5] == pytest.approx(.009)
     assert totals == {5}
+    short, totals = graph_policy.dispatch_profile(measured, graph, pool, remaining_tokens=(4, 256))
+    assert short == measured and not totals
+    long, totals = graph_policy.dispatch_profile(measured, graph, pool, remaining_tokens=(256, None))
+    assert long.cost_by_total[5] == pytest.approx(.009) and totals == {5}
     graph.pool = pool
     graph.entries[(2, 7)] = object()
-    offered, totals = graph_policy.dispatch_profile(measured, graph, pool)
+    offered, totals = graph_policy.dispatch_profile(measured, graph, pool, remaining_tokens=(4, 256))
     assert offered.cost_by_total[5] == .008 and totals == {5}
     NativeVerifyBudget(graph_policy, graph.config, decode_replay=True)
     with pytest.raises(ValueError, match="batch sizes"):

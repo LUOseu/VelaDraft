@@ -804,9 +804,16 @@ class _VelaWorker:
             )
         block_size = self.block_size
         if self._vela_router is not None and self._vela_verify_budget is not None:
+            budget = self._vela_verify_budget
             lengths = [self._vela_text.requests[request].prefix_len for request in batch.reqs]
-            self._vela_router.measure_mass = self._vela_verify_budget.begin_proposal(
-                lengths, self.model_runner.token_to_kv_pool,
+            remaining = None
+            if budget.decode_replay and budget.graphs is not None and budget.capture_features:
+                remaining = tuple(
+                    None if req.sampling_params.max_new_tokens is None else
+                    max(0, req.sampling_params.max_new_tokens - len(req.output_ids)) for req in batch.reqs
+                )
+            self._vela_router.measure_mass = budget.begin_proposal(
+                lengths, self.model_runner.token_to_kv_pool, remaining_tokens=remaining,
             )
         round_ = self._vela_text.proposal(
             self.model_runner, batch, self._vela_layers, block_size, self._vela_route, self._vela_router,

@@ -2,8 +2,10 @@
 
 from collections import Counter
 from dataclasses import dataclass, replace
-from itertools import product
+from functools import cached_property
+from itertools import accumulate, product
 import json
+from operator import mul
 from pathlib import Path
 
 import torch
@@ -17,6 +19,7 @@ from .calibrated_verification import (
     VerificationCalibration,
     VerificationRequest,
     VerifierCostProfile,
+    _predict,
     select_verification_widths,
 )
 
@@ -176,7 +179,7 @@ class NativeCalibratedWidths:
         sizes = lengths if self.uses_decode_replay else (max(lengths),)
         return self.profiles.get((hardware, len(lengths), replay_context_bucket(sizes, self.context_bucket_tokens)))
 
-    def dispatch_profile(self, eager, graphs=None, pool=None):
+    def dispatch_profile(self, eager, graphs=None, pool=None, *, remaining_tokens=None):
         """Use the measured costs available for the current graph cache.
 
         Passing no cache gives the optimistic hot profile for the full-width shortcut.
@@ -200,12 +203,22 @@ class NativeCalibratedWidths:
                 measured_captures[graph_key] = max(cost, measured_captures.get(graph_key, 0.))
         costs = dict(eager.cost_by_total)
         graph_totals = set()
+        remaining = None
+        if self.uses_decode_replay and remaining_tokens is not None:
+            if len(remaining_tokens) != n:
+                raise ValueError("Supply one remaining output budget per live request.")
+            remaining = min((v for v in remaining_tokens if v is not None), default=None)
         for total, hot_cost in hot.cost_by_total.items():
             graph_key = shape(total)
             state = "warm" if graphs is None else graphs.availability(pool, graph_key)
             if state == "cold" and graph_key in measured_captures:
                 setup = max(0., measured_captures[graph_key] - hot_cost)
-                cost = hot_cost + setup / self.capture_horizon
+                horizon = self.capture_horizon
+                if remaining is not None:
+                    largest_offer = min(total, self.block_size - 1)
+                    progress = self._fastest_progress_by_offer[largest_offer]
+                    horizon = min(horizon, max(1, int(remaining / progress)))
+                cost = hot_cost + setup / horizon
             elif state == "warm":
                 cost = hot_cost
             else:
@@ -214,6 +227,25 @@ class NativeCalibratedWidths:
                 costs[total] = cost
                 graph_totals.add(total)
         return (replace(eager, cost_by_total=costs), graph_totals) if graph_totals else (eager, graph_totals)
+
+    def _feature_representatives(self):
+        pooled = ((None, None),)
+        if not self.calibration.strata:
+            return pooled
+        visual = self.calibration.visual_mass_threshold
+        margin = self.calibration.margin_threshold
+        return (*product((0., visual) if visual else (0.,), (0., margin) if margin else (0.,)), *pooled)
+
+    @cached_property
+    def _fastest_progress_by_offer(self):
+        # Estimate reuse within the current cohort. The earliest finishing
+        # request can have the largest feasible offer and fastest stratum.
+        largest_offer = self.block_size - 1
+        survival = [
+            tuple(accumulate(_predict(self.calibration, VerificationRequest(a, b, 0, largest_offer)).conditional_success, mul))
+            for a, b in self._feature_representatives()
+        ]
+        return tuple(1. + max(sum(row[:offer]) for row in survival) for offer in range(self.block_size))
 
     def widths_from_features(self, profile, features):
         requests = [VerificationRequest(mass, margin, 0, self.block_size - 1) for mass, margin in features]
@@ -241,12 +273,9 @@ class NativeCalibratedWidths:
             widths = self.widths_from_features(profile, [pooled] * profile.batch_size)
             if not self.calibration.strata:
                 return widths
-            visual = self.calibration.visual_mass_threshold
-            margin = self.calibration.margin_threshold
-            strata = tuple(product((0., visual) if visual else (0.,), (0., margin) if margin else (0.,)))
             # Missing either runtime feature uses the same pooled prediction.
             if all(self.widths_from_features(profile, features) == widths
-                   for features in product((*strata, pooled), repeat=profile.batch_size)):
+                   for features in product(self._feature_representatives(), repeat=profile.batch_size)):
                 return widths
         except UnsupportedVerifierProfileError:
             pass
@@ -378,7 +407,7 @@ class NativeVerifyBudget:
         if isinstance(self.policy, NativeCalibratedWidths):
             self.policy.validate_runtime(server_args, target_dtype, route, route_backend, decode_replay=self.decode_replay)
 
-    def begin_proposal(self, lengths, pool=None):
+    def begin_proposal(self, lengths, pool=None, *, remaining_tokens=None):
         if not self.capture_features:
             return False
         if isinstance(self.policy, NativeCalibratedWidths):
@@ -391,7 +420,9 @@ class NativeVerifyBudget:
                 else:
                     if pool is None:
                         raise ValueError("Graph-aware width selection requires the live target KV pool.")
-                    self.profile, self.graph_totals = self.policy.dispatch_profile(self.profile, self.graphs, pool)
+                    self.profile, self.graph_totals = self.policy.dispatch_profile(
+                        self.profile, self.graphs, pool, remaining_tokens=remaining_tokens,
+                    )
                     # A width decision proved under hot pricing may change when
                     # a graph is absent, capturing, or evicted.
                     dispatch_key = (*key, tuple(sorted(self.profile.cost_by_total.items())))

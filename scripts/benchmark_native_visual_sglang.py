@@ -466,9 +466,10 @@ def run(args):
         sessions = load_sessions(source, args.images_dir, args.limit)
     if not sessions:
         raise ValueError("No input questions or sessions selected.")
-    stop_ids = target_stop_token_ids(args.target)
+    ignore_eos = getattr(args, "ignore_eos", False)
+    stop_ids = [] if ignore_eos else target_stop_token_ids(args.target)
     sampling = {"temperature": 0.0, "top_k": 1, "top_p": 1.0, "min_p": 0.0, "max_new_tokens": args.new_tokens,
-                "stop_token_ids": stop_ids, "ignore_eos": False, "sampling_seed": args.seed}
+                "stop_token_ids": stop_ids, "ignore_eos": ignore_eos, "sampling_seed": args.seed}
     draft = args.draft
     draft_weights = draft / "model.safetensors" if draft is not None else None
     target_metadata = ("preprocessor_config.json", "processor_config.json", "tokenizer_config.json", "tokenizer.json",
@@ -611,6 +612,7 @@ def parse_args(argv=None):
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--warmup", type=int, default=8, help="Number of untimed requests for the whole arm.")
     parser.add_argument("--new-tokens", type=int, default=32)
+    parser.add_argument("--ignore-eos", action="store_true", help="Keep generating to the configured token cap.")
     parser.add_argument("--diagnostic-top-logprobs", type=int, default=0,
                         help="Retain native top log probabilities per output token. Zero keeps the normal serving path.")
     parser.add_argument("--speculative-tokens", type=int, help="Proposal width excluding the anchor. Defaults to the draft width.")
