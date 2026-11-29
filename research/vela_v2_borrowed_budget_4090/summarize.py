@@ -11,8 +11,7 @@ from statistics import quantiles
 
 BASELINE_ARMS = ("projected_kv", "projected_budget", "borrowed_kv")
 CONTROL_ARMS = ("projected_budget", "borrowed_sdpa", "borrowed_kv")
-BACKENDS = {"projected_kv": "sdpa", "projected_budget": "sdpa", "borrowed_sdpa": "gathered_sdpa",
-            "borrowed_kv": "shared_visual_triton"}
+BORROWED_BACKENDS = {"borrowed_sdpa": "gathered_sdpa", "borrowed_kv": "shared_visual_triton"}
 SEEDS = (42, 43)
 MODES = ("off", "on")
 CONTROLS = ("dataset", "identity", "config_file_sha256", "effective_config_sha256", "source_sha256",
@@ -24,7 +23,7 @@ def read(raw, name):
         return source.read()
 
 
-def rollout(report, arms):
+def rollout(report, arms, *, projected_backend="flex_attention"):
     if (not report["passed"] or not report["complete"] or tuple(report["arms"]) != arms
             or report["block_size"] != 8 or report["max_new_tokens"] != 32 or report["borrowed_visual_limit"] != 128
             or report["native_kv_target_layer_ids"] != [1, 17, 33]
@@ -51,7 +50,7 @@ def rollout(report, arms):
                     or item["new_tokens"] != len(row["target_tokens"]) or item["new_tokens"] != 32
                     or item["verify_steps"] != len(rounds)
                     or item["first_draft_cache_rows"] != [text + local_visual + 8] * 3
-                    or item["draft_attention_backends"] != [BACKENDS[arm]] * 3
+                    or item["draft_attention_backends"] != [BORROWED_BACKENDS.get(arm, projected_backend)] * 3
                     or sum(event["accepted_tokens"] for event in rounds) != item["accepted_tokens"]):
                 raise ValueError(f"Invalid parity, draft cache or acceptance trace for {row['id']}/{arm}.")
             results[arm].append((item["new_tokens"], len(rounds), per_slot))
@@ -126,7 +125,7 @@ def summarize(raw):
     baseline = json.loads(read(raw, "baseline.rollout.json"))
     prompts, release = rollout(baseline, BASELINE_ARMS)
     control = json.loads(read(raw, "representation-control.rollout.json"))
-    control_prompts, controlled = rollout(control, CONTROL_ARMS)
+    control_prompts, controlled = rollout(control, CONTROL_ARMS, projected_backend="sdpa")
     if (control_prompts != prompts or control["checkpoint"]["sha256"] != baseline["checkpoint"]["sha256"]
             or any(control[key] != baseline[key] for key in CONTROLS if key != "source_sha256")):
         raise ValueError("The borrowed SDPA control changed the workload, checkpoint or runtime.")

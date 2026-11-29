@@ -22,6 +22,7 @@ from vlm_dflash.config import apply_overrides, load_config
 from vlm_dflash.contract import contract_defaults_from_config, resolve_contract
 from vlm_dflash.data.sharegpt import load_sharegpt, row_image_names, row_image_paths
 from vlm_dflash.dflash.draft_model import build_target_layer_ids
+from vlm_dflash.dflash.factory import model_attention_implementation
 from vlm_dflash.eval.accept import summarize_samples
 from vlm_dflash.eval.run import (
     _stops, _target_head_is_tied, check_checkpoint_algorithm, check_checkpoint_feature_mode,
@@ -173,6 +174,9 @@ def run(args) -> int:
     algorithm = get_algorithm("dflash")
     algorithm.configure_verify_backend(False)
     draft, checkpoint = algorithm.load_decoder(args.checkpoint)
+    draft_backend = getattr(args, "draft_attention_backend", None)
+    if draft_backend is not None:
+        draft.config._attn_implementation = model_attention_implementation(draft_backend)
     check_checkpoint_algorithm(args.checkpoint.name, checkpoint, algorithm)
     assert_identity(identity, checkpoint["identity"], "shared visual generation checkpoint")
     model, processor = load_target(cfg, contract, device=args.device)
@@ -302,6 +306,8 @@ def main() -> int:
     parser.add_argument("--limit", type=int, default=16, help="Number of image-disjoint validation prompts.")
     parser.add_argument("--new-tokens", "--max-new-tokens", type=int, default=32, help="Greedy generation cap per request.")
     parser.add_argument("--target-layer-ids", type=int, nargs="+", help="Ordered native KV source layer per draft layer.")
+    parser.add_argument("--draft-attention-backend", choices=("flex_attention", "sdpa"),
+                        help="Override the projected arm's checkpoint attention backend.")
     parser.add_argument("--visual-limit", type=int, help="Borrow the first N prompt image positions. Default uses all.")
     parser.add_argument("--arms", choices=(*ARMS, PROJECTED_BUDGET, BORROWED_REFERENCE), nargs="+", default=ARMS,
                         help="Include projected_budget to project the same positions selected by --visual-limit.")

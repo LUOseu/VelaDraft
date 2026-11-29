@@ -15,4 +15,5 @@ flock 9
   --dataset-run "$prepared" --checkpoint "$base/assets/dflash/ckpt_final.pt" \
   --output "$work/raw/representation-control.rollout.json" \
   --limit 16 --new-tokens 32 --visual-limit 128 --target-layer-ids 1 17 33 --warmup 0 --repeats 1 \
+  --draft-attention-backend sdpa \
   --arms projected_budget borrowed_sdpa borrowed_kv > "$work/raw/representation-control.eval.log" 2>&1
