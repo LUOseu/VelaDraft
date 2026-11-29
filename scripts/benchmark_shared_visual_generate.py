@@ -33,6 +33,7 @@ from vlm_dflash.utils import sha256_file, sha256_json, write_json
 
 ARMS = ("projected_kv", "borrowed_kv")
 PROJECTED_BUDGET = "projected_budget"
+BORROWED_REFERENCE = "borrowed_sdpa"
 SOURCES = (
     "scripts/benchmark_shared_visual_generate.py",
     "vlm_dflash/dflash/draft_model.py",
@@ -87,7 +88,8 @@ def heldout_panel(dataset_run: Path, limit: int):
 
 @torch.inference_mode()
 def measure_rollout(model, draft, adapter, prompt, *, max_new_tokens, stop_ids, visual_tokens,
-                    borrowed_layers=None, borrowed_positions=None, visual_round_config=None, projected_positions=None):
+                    borrowed_layers=None, borrowed_positions=None, visual_round_config=None, projected_positions=None,
+                    borrowed_reference=False):
     inputs = prompt["inputs"]
     input_ids = inputs["input_ids"]
     device = input_ids.device
@@ -101,6 +103,8 @@ def measure_rollout(model, draft, adapter, prompt, *, max_new_tokens, stop_ids, 
         extra["visual_round_config"] = visual_round_config
     if projected_positions is not None:
         extra["projected_visual_positions"] = projected_positions
+    if borrowed_reference:
+        extra["borrowed_visual_reference"] = True
     cache_rows = []
 
     def observe_cache(_module, _args, kwargs, _out):
@@ -255,12 +259,13 @@ def run(args) -> int:
             order = arms[offset:] + arms[:offset]
             pair = {"order": list(order)}
             for arm in order:
-                borrowed = arm == "borrowed_kv"
+                borrowed = arm in ("borrowed_kv", BORROWED_REFERENCE)
                 pair[arm] = measure_rollout(
                     model, draft, adapter, prompt, max_new_tokens=args.new_tokens, stop_ids=stop_ids,
                     visual_tokens=visual_positions.numel(), borrowed_layers=mapping if borrowed else None,
                     borrowed_positions=positions if borrowed else None,
                     projected_positions=positions if arm == PROJECTED_BUDGET else None,
+                    borrowed_reference=arm == BORROWED_REFERENCE,
                 )
             if repeat >= 0:
                 sample["pairs"].append(pair)
@@ -298,7 +303,7 @@ def main() -> int:
     parser.add_argument("--new-tokens", "--max-new-tokens", type=int, default=32, help="Greedy generation cap per request.")
     parser.add_argument("--target-layer-ids", type=int, nargs="+", help="Ordered native KV source layer per draft layer.")
     parser.add_argument("--visual-limit", type=int, help="Borrow the first N prompt image positions. Default uses all.")
-    parser.add_argument("--arms", choices=(*ARMS, PROJECTED_BUDGET), nargs="+", default=ARMS,
+    parser.add_argument("--arms", choices=(*ARMS, PROJECTED_BUDGET, BORROWED_REFERENCE), nargs="+", default=ARMS,
                         help="Include projected_budget to project the same positions selected by --visual-limit.")
     parser.add_argument("--warmup", type=int, default=1, help="Number of discarded warmup pairs per prompt.")
     parser.add_argument("--repeats", type=int, default=1, help="Measured pairs per prompt.")

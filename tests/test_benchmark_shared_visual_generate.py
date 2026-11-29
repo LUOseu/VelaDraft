@@ -59,6 +59,12 @@ def test_rollout_measures_exact_greedy_and_observes_text_only_cache(monkeypatch)
     assert set(projected["draft_attention_backends"]) == {"sdpa"}
     assert set(borrowed["draft_attention_backends"]) == {"shared_visual_cpu"}
 
+    gathered = measure_rollout(*args, **metrics, borrowed_layers=(2, 0), borrowed_positions=visual_positions[1:3],
+                               borrowed_reference=True)
+    assert gathered["token_exact"] and gathered["cache_geometry_verified"]
+    assert gathered["first_draft_cache_rows"] == borrowed["first_draft_cache_rows"]
+    assert set(gathered["draft_attention_backends"]) == {"gathered_sdpa"}
+
     positions = []
 
     def record_positions(_model, _args, kwargs):
