@@ -58,7 +58,7 @@ def summarize(raw):
             width = 8 if name == "full" else WIDTH_BY_VIDEO_TOKENS[visual]
             if name == "compact":
                 caps = meta["spec_cap_lens_histogram"]
-                if len(caps) != 9 or caps[width] != rounds or sum(caps) != rounds:
+                if not width < len(caps) <= 9 or caps[width] != rounds or sum(caps) != rounds:
                     raise ValueError(f"Unexpected per-request width for {name}/{session}.")
             expected_rows += width * rounds
             compact_rows += width * rounds if width < 8 else 0

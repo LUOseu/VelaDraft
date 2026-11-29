@@ -1,0 +1,110 @@
+{
+  "arms": {
+    "compact": {
+      "budget": {
+        "calibrated_batches": 0,
+        "compact_target_graph": null,
+        "compacted_batches": 81,
+        "draft_width_histogram": {
+          "1": 81,
+          "7": 71
+        },
+        "fallback_batches": 0,
+        "featureless_full_batches": 0,
+        "graph_budget_modes": {},
+        "mixed_batches": 37,
+        "profile_histogram": {},
+        "rectangular_rows": 1216,
+        "target_rows": 730,
+        "unprofiled_batches": 0
+      },
+      "output_tokens_per_second": 3.449876249363553,
+      "rectangular_rows_at_realized_rounds": 1216,
+      "replay": {
+        "batches": 115,
+        "batches_by_request_count": {
+          "1": 78,
+          "2": 37
+        },
+        "compact_batches": 81,
+        "compact_rows": 458,
+        "mixed_width_batches": 37,
+        "rows": 730
+      },
+      "requests": {
+        "355-2": {
+          "verify_rounds": 33,
+          "visual_tokens": 18816,
+          "width": 8
+        },
+        "355-3": {
+          "verify_rounds": 38,
+          "visual_tokens": 18816,
+          "width": 8
+        },
+        "625-1": {
+          "verify_rounds": 39,
+          "visual_tokens": 37632,
+          "width": 2
+        },
+        "625-2": {
+          "verify_rounds": 42,
+          "visual_tokens": 37632,
+          "width": 2
+        }
+      },
+      "rows_saved": 486,
+      "tpot_p50_ms": 229.7837691943324,
+      "vs_deterministic_ar": {
+        "exact_requests": 4,
+        "identical_positions": 256
+      }
+    },
+    "full": {
+      "budget": null,
+      "output_tokens_per_second": 3.4049404905563785,
+      "rectangular_rows_at_realized_rounds": 1128,
+      "replay": {
+        "batches": 98,
+        "batches_by_request_count": {
+          "1": 55,
+          "2": 43
+        },
+        "rows": 1128
+      },
+      "requests": {
+        "355-2": {
+          "verify_rounds": 33,
+          "visual_tokens": 18816,
+          "width": 8
+        },
+        "355-3": {
+          "verify_rounds": 38,
+          "visual_tokens": 18816,
+          "width": 8
+        },
+        "625-1": {
+          "verify_rounds": 34,
+          "visual_tokens": 37632,
+          "width": 8
+        },
+        "625-2": {
+          "verify_rounds": 36,
+          "visual_tokens": 37632,
+          "width": 8
+        }
+      },
+      "rows_saved": 0,
+      "tpot_p50_ms": 237.82106221372646,
+      "vs_deterministic_ar": {
+        "exact_requests": 4,
+        "identical_positions": 256
+      }
+    }
+  },
+  "compact_vs_full": {
+    "exact_requests": 4,
+    "identical_positions": 256
+  },
+  "deterministic_ar_tokens_per_second": 3.276667609099139
+}
