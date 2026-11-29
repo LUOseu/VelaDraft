@@ -1,4 +1,4 @@
-"""Reference visual-shard forward/backward for a single DFlash request."""
+"""Visual-shard attention for a single DFlash request."""
 
 from __future__ import annotations
 
@@ -92,6 +92,7 @@ def visual_sharded_attention(
     *,
     group=None,
     chunk_rows=256,
+    fused_visual=False,
 ):
     """Run exact attention while keeping visual K/V sharded and local state owned.
 
@@ -107,6 +108,10 @@ def visual_sharded_attention(
     while the visual score maxima are reduced. Text, noise, and visual K/V
     remain local to their owners.
     Every rank must participate in synchronized forward and backward calls.
+
+    ``fused_visual=True`` streams the visual segment on NVIDIA CUDA and
+    differentiates its output and softmax normalizer in a fused backward.
+    Other devices and fp64 use the chunked PyTorch implementation.
     """
     if query.ndim != 3 or not query.size(0) or not query.size(2) or chunk_rows < 1:
         raise ValueError("Expected [Hq,Q,D] with positive head dimensions and chunk_rows.")
@@ -190,19 +195,27 @@ def visual_sharded_attention(
             all_queries = _GatheredQueries.apply(padded, all_queries, group, rank)
     else:
         all_queries, all_cutoffs = private_query, cutoffs.unsqueeze(0)
-    visual_out, visual_lse = None, None
-    for key, value, pos in zip(
-        visual_key.split(chunk_rows, dim=1),
-        visual_value.split(chunk_rows, dim=1),
-        visual_positions.split(chunk_rows),
-        strict=True,
-    ):
-        visible = pos < all_cutoffs[..., None]
-        state = checkpoint(_attention_state, all_queries, key, value, visible, scale, use_reentrant=False)
-        if visual_out is None:
-            visual_out, visual_lse = state
-        else:
-            visual_out, visual_lse = _combine(visual_out, visual_lse, *state)
+    use_fused = (fused_visual and query.is_cuda and torch.version.hip is None and precision == torch.float32
+                 and query.size(-1) <= 256 and visual_positions.numel() > 0)
+    if use_fused:
+        from ._visual_sharded_triton import cuda_visual_shard_state
+
+        visual_out, visual_lse = cuda_visual_shard_state(all_queries, visual_key, visual_value, all_cutoffs,
+                                                       visual_positions, scale)
+    else:
+        visual_out, visual_lse = None, None
+        for key, value, pos in zip(
+            visual_key.split(chunk_rows, dim=1),
+            visual_value.split(chunk_rows, dim=1),
+            visual_positions.split(chunk_rows),
+            strict=True,
+        ):
+            visible = pos < all_cutoffs[..., None]
+            state = checkpoint(_attention_state, all_queries, key, value, visible, scale, use_reentrant=False)
+            if visual_out is None:
+                visual_out, visual_lse = state
+            else:
+                visual_out, visual_lse = _combine(visual_out, visual_lse, *state)
 
     global_peak = visual_lse.detach().clone()
     pending = None

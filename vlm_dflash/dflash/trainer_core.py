@@ -271,9 +271,9 @@ class DFlashTrainerModule(nn.Module):
             raise ValueError("attention_memory_budget_gb must be positive when set.")
         self.vela_backward = vela_backward
         if vela_backward not in ("atomic", "kv_owner") or (
-            vela_backward == "kv_owner" and (self.attention_backend != "vela_attn" or visual_top_k)
+            vela_backward == "kv_owner" and self.attention_backend != "vela_attn"
         ):
-            raise ValueError("vela_backward=kv_owner requires exact vela_attn")
+            raise ValueError("vela_backward=kv_owner requires vela_attn")
         self.vela_contiguous_context = vela_contiguous_context
         if vela_contiguous_context and self.attention_backend != "vela_attn":
             raise ValueError("vela_contiguous_context requires vela_attn")

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from threading import RLock, get_ident
 from unittest.mock import patch
@@ -22,18 +22,75 @@ class BranchTeacherState:
 
     hidden_states: tuple[torch.Tensor | None, ...]
     position_ids: torch.Tensor  # original Qwen MRoPE coordinates [3, 1, S]
-    past_key_values: DynamicCache
+    past_key_values: DynamicCache | None
     text_mask: torch.Tensor  # [S]
     _model: torch.nn.Module
     input_ids: torch.Tensor  # [1, S], kept even when embeddings are not captured
+    visual_ranking: torch.Tensor | None = None
+    native_visual_kv: dict[int, tuple[torch.Tensor, torch.Tensor]] | None = None
+
+
+class _ReservedTailLayer(DynamicLayer):
+    """Hold an immutable trunk view and a separate append-only branch workspace."""
+
+    def __init__(self, capacity):
+        super().__init__()
+        self.capacity = capacity
+        self.tail_writes = 0
+
+    def update(self, key_states, value_states, *args, **kwargs):
+        if self.is_initialized:
+            raise RuntimeError("The reserved teacher trunk must be prefetched in one call.")
+        self.lazy_initialization(key_states, value_states)
+        length = key_states.size(-2)
+
+        def reserve(tensor):
+            storage = tensor.new_empty((*tensor.shape[:-2], length + self.capacity, tensor.size(-1)))
+            storage[..., :length, :].copy_(tensor)
+            return storage
+
+        self.key_storage, self.value_storage = reserve(key_states), reserve(value_states)
+        self.keys = self.key_storage[..., :length, :]
+        self.values = self.value_storage[..., :length, :]
+        return self.keys, self.values
+
+    def write_tail(self, key_states, value_states):
+        start = self.keys.size(-2)
+        end = start + key_states.size(-2)
+        self.key_storage[..., start:end, :].copy_(key_states)
+        self.value_storage[..., start:end, :].copy_(value_states)
+        self.tail_writes += 1
+        return self.key_storage[..., :end, :], self.value_storage[..., :end, :]
+
+
+class _ReservedTailCache(DynamicCache):
+    def __init__(self, config, capacity):
+        super().__init__(config=config)
+        self.layers = [_ReservedTailLayer(capacity) for _ in self.layers]
+        self.capacity = capacity
+        self._tail_lock = RLock()
+        self._tail_event = None
+
+    @contextmanager
+    def use_tail(self, device):
+        with self._tail_lock:
+            stream = torch.cuda.current_stream(device) if device.type == "cuda" else None
+            if stream is not None and self._tail_event is not None:
+                stream.wait_event(self._tail_event)
+            try:
+                yield
+            finally:
+                if stream is not None:
+                    self._tail_event = stream.record_event()
 
 
 class _PrefixCache(Cache):
     """Expose a trunk prefix to one decoder forward; appended K/V die after each layer."""
 
-    def __init__(self, trunk: DynamicCache, length: int):
+    def __init__(self, trunk: DynamicCache, length: int, *, reserved=False):
         super().__init__(layers=trunk.layers)
         self.length = length
+        self.reserved = reserved
 
     def get_seq_length(self, layer_idx=0):
         return self.length
@@ -43,6 +100,8 @@ class _PrefixCache(Cache):
 
     def update(self, key_states, value_states, layer_idx, *args, **kwargs):
         layer = self.layers[layer_idx]
+        if self.reserved:
+            return layer.write_tail(key_states, value_states)
         return (torch.cat((layer.keys[..., :self.length, :], key_states), dim=-2),
                 torch.cat((layer.values[..., :self.length, :], value_states), dim=-2))
 
@@ -71,7 +130,8 @@ def _chunked_prefill_mlp(layers, chunk_rows):
 
 
 @torch.no_grad()
-def prefill_branch_teacher(model, trunk_inputs: dict, *, hidden_layer_ids=None, mlp_chunk_rows=0) -> BranchTeacherState:
+def prefill_branch_teacher(model, trunk_inputs: dict, *, hidden_layer_ids=None, mlp_chunk_rows=0,
+                           branch_tail_rows=0) -> BranchTeacherState:
     """Run the vision and text stacks once on a complete multimodal reference row.
 
     Accepts Qwen3-VL processor tensors, optionally with the original [3,1,S]
@@ -83,8 +143,8 @@ def prefill_branch_teacher(model, trunk_inputs: dict, *, hidden_layer_ids=None, 
     """
     if getattr(model.config, "model_type", None) != "qwen3_vl" or model.training:
         raise ValueError("The branch teacher requires a Qwen3-VL target in eval mode.")
-    if mlp_chunk_rows < 0:
-        raise ValueError("Teacher MLP chunk rows must be nonnegative.")
+    if mlp_chunk_rows < 0 or branch_tail_rows < 0:
+        raise ValueError("Teacher MLP chunk rows and branch capacity must be nonnegative.")
     core = model.model
     config = core.language_model.config
     if (any(t != "full_attention" for t in (getattr(config, "layer_types", None) or []))
@@ -129,11 +189,16 @@ def prefill_branch_teacher(model, trunk_inputs: dict, *, hidden_layer_ids=None, 
         raise ValueError("Explicit positions must match the original unpacked text and media coordinates.")
     # Supplying the positions bypasses HF's model-wide rope_deltas state.
     args["position_ids"] = position4
+    if branch_tail_rows:
+        args["past_key_values"] = _ReservedTailCache(config, branch_tail_rows)
     layers = core.language_model.layers
     with _chunked_prefill_mlp(layers, mlp_chunk_rows):
         if hidden_layer_ids is None:
             output = core(**args, use_cache=True, output_hidden_states=True, return_dict=True)
             hidden_states = output.hidden_states
+        elif not hidden_layer_ids:
+            output = core(**args, use_cache=True, output_hidden_states=False, return_dict=True)
+            hidden_states = (None,) * len(layers) + (output.last_hidden_state,)
         else:
             adapter = adapter_for_model(model)
             with adapter.capture_hidden_layers(model, hidden_layer_ids, include_final=True) as captured:
@@ -141,9 +206,32 @@ def prefill_branch_teacher(model, trunk_inputs: dict, *, hidden_layer_ids=None, 
             # Index zero is the initial embedding. Decoder layer i has index i + 1.
             hidden_states = (None, *(captured.get(i) for i in range(len(layers))))
     cache = output.past_key_values
-    if not isinstance(cache, DynamicCache) or any(type(layer) is not DynamicLayer for layer in cache.layers):
+    if not isinstance(cache, DynamicCache) or any(
+        type(layer) not in (DynamicLayer, _ReservedTailLayer) for layer in cache.layers
+    ):
         raise ValueError("Branch scoring requires full-attention DynamicCache layers.")
     return BranchTeacherState(hidden_states, positions, cache, expected_types[0].eq(0), model, ids.clone())
+
+
+@torch.no_grad()
+def prefill_prompt_route(model, trunk_inputs, prompt_tail, route_layers, **kwargs):
+    """Rank visual rows with the verifier's causal final prompt query, with no LM-head call."""
+    from .visual_probe import SinglePassVisualProbe, VisualProbeConfig, summarize_visual_attention
+
+    ids = trunk_inputs["input_ids"][0]
+    relative = ids.eq(model.config.image_token_id) | ids.eq(model.config.video_token_id)
+    positions = relative.nonzero().flatten()
+    query = torch.as_tensor(prompt_tail, dtype=torch.long, device="cpu").reshape(1)
+    valid_keys = torch.ones_like(ids, dtype=torch.bool)
+    config = VisualProbeConfig(tuple(route_layers), top_k=max(1, positions.numel()))
+    probe = SinglePassVisualProbe(config, [query], [positions], [valid_keys])
+    with probe.observe(model):
+        state = prefill_branch_teacher(model, trunk_inputs, **kwargs)
+    layers = [probe.layers[index][0] for index in config.layer_ids]
+    ranking = summarize_visual_attention(layers, query, positions, valid_keys, top_k=config.top_k,
+                                         query_chunk_size=1)["visual_topk_indices"][0]
+    ranking = ranking[ranking >= 0].to(device=ids.device, dtype=torch.long)
+    return replace(state, visual_ranking=ranking)
 
 
 def _tree_suffix(model, state, anchors, tokens):
@@ -171,16 +259,26 @@ def _tree_suffix(model, state, anchors, tokens):
             parent = node
         paths.append(path)
 
-    prefix = max(roots) + 1
+    cache = state.past_key_values
+    reserved = isinstance(cache, _ReservedTailCache) and len(nodes) <= cache.capacity
+    prefix = cache.get_seq_length() if reserved else max(roots) + 1
     root_ids = anchors.new_tensor(roots)
     coords = state.position_ids.index_select(2, root_ids) + anchors.new_tensor(depths)
     dtype = state.hidden_states[-1].dtype
     mask = torch.full((len(nodes), prefix + len(nodes)), -torch.inf, dtype=dtype, device=anchors.device)
     mask[:, :prefix].masked_fill_(torch.arange(prefix, device=anchors.device) <= root_ids[:, None], 0)
     mask[anchors.new_tensor(rows), prefix + anchors.new_tensor(ancestors)] = 0
-    out = model.model.language_model(input_ids=anchors.new_tensor([nodes]), position_ids=coords,
-                                     attention_mask=mask[None, None], past_key_values=_PrefixCache(state.past_key_values, prefix),
-                                     use_cache=False, output_hidden_states=False, return_dict=True)
+    def forward():
+        return model.model.language_model(input_ids=anchors.new_tensor([nodes]), position_ids=coords,
+                                          attention_mask=mask[None, None],
+                                          past_key_values=_PrefixCache(cache, prefix, reserved=reserved),
+                                          use_cache=False, output_hidden_states=False, return_dict=True)
+
+    if reserved:
+        with cache.use_tail(anchors.device):
+            out = forward()
+    else:
+        out = forward()
     hidden = out.last_hidden_state[0]
     return hidden[torch.tensor(paths, dtype=torch.long, device=hidden.device)]
 

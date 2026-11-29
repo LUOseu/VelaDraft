@@ -9,6 +9,7 @@ from .native_visual_kv import _sglang_pages, _sglang_slots
 
 ROUTE_ENV = "VELA_SGLANG_VISUAL_ROUTE"
 BACKEND_ENV = "VELA_SGLANG_VISUAL_ROUTE_BACKEND"
+FUSED_ROUTE_ENV = "VELA_SGLANG_VISUAL_ROUTE_FUSED"
 _ROUTE_LOGIT_LIMIT = 8 * 1024 * 1024
 
 
@@ -60,13 +61,33 @@ def _rank(logits, positions, budget):
 def _ordered_positions(scores, positions, max_budget, budgets=None):
     # Stable ties favor earlier logical positions. Present chosen rows in their
     # original order and keep any missing selections padded at the end.
-    order = scores.argsort(dim=-1, descending=True, stable=True)[..., :max_budget]
+    order = scores.argsort(dim=-1, descending=True, stable=True)
+    return _selected_positions(order, positions, max_budget, budgets)
+
+
+def _selected_positions(order, positions, max_budget, budgets):
+    order = order[..., :max_budget]
     chosen = positions.gather(-1, order)
     if budgets is not None:
         chosen.masked_fill_(torch.arange(order.size(-1), device=order.device) >= budgets[:, None], -1)
     sentinel = torch.iinfo(positions.dtype).max
     ordered = chosen.masked_fill(chosen < 0, sentinel).sort(dim=-1).values
     return ordered.masked_fill_(ordered == sentinel, -1)
+
+
+def _ambiguous_boundary(ordered_scores, budgets):
+    width = ordered_scores.size(1)
+    if width < 2:
+        return False
+    cutoff = budgets.clamp(1, width - 1)[:, None]
+    last_kept = ordered_scores.gather(1, cutoff - 1).squeeze(1)
+    first_dropped = ordered_scores.gather(1, cutoff).squeeze(1)
+    # Values within this float32 rounding margin use the original selector,
+    # preserving its stable tie order independently of the reduction layout.
+    gap = last_kept - first_dropped
+    margin = 2.e-5 * last_kept + 1.e-9
+    ambiguous = (first_dropped != -torch.inf) & ~(gap > margin)
+    return bool((ambiguous & (budgets > 0) & (budgets < width)).any())
 
 
 def select_visual_positions(query, keys, positions, budget, scale):
@@ -105,10 +126,13 @@ def _visual_groups(lengths, max_rows):
 
 
 class NativeVisualRouter:
-    def __init__(self, route, layer, backend="torch"):
+    def __init__(self, route, layer, backend="torch", *, fused=False):
         self.route = route
         self.layer = layer
         self.backend = backend
+        self.fused = fused
+        self.fused_groups = 0
+        self.fused_fallback_groups = 0
         self.measure_mass = False
         self.batch_visual_mass = None
         self.pending = None
@@ -277,14 +301,23 @@ class NativeVisualRouter:
 
     def _score_group(self, runner, pages, request_rows, cutoffs, queries, positions, budgets, *,
                      prefix_lengths=None, mass_out=None):
-        from ._sglang_visual_route_triton import paged_visual_logits
+        from ._sglang_visual_route_triton import paged_visual_logits, paged_visual_scores
 
         logical = torch.nn.utils.rnn.pad_sequence(positions, batch_first=True, padding_value=-1)
         table = runner.req_to_token_pool.req_to_token
         page_size = runner.token_to_kv_pool.page_size
         queries = torch.stack(queries)
+        budget_tensor = logical.new_tensor(budgets)
+        max_budget = max(budgets)
         if prefix_lengths is None:
             slots = _sglang_slots(logical, table, request_rows, cutoffs, page_size=page_size, num_pages=pages.size(0))
+            if self.fused and 1 < slots.size(1) <= 131_072:
+                scores = paged_visual_scores(queries, pages, slots, self.scale)
+                ordered_scores, order = scores.sort(dim=-1, descending=True, stable=True)
+                if not _ambiguous_boundary(ordered_scores, budget_tensor):
+                    self.fused_groups += 1
+                    return _selected_positions(order, logical.masked_fill(slots < 0, -1), max_budget, budget_tensor)
+                self.fused_fallback_groups += 1
             logits = paged_visual_logits(queries, pages, slots, self.scale)
         else:
             prefix = torch.arange(max(prefix_lengths), device=logical.device).expand(logical.size(0), -1)
@@ -296,4 +329,4 @@ class NativeVisualRouter:
             logits = full_logits.gather(2, safe[:, None].expand(-1, full_logits.size(1), -1))
             logits.masked_fill_(slots[:, None] < 0, -torch.inf)
             mass_out.copy_(visual_probability_mass(full_logits, logits))
-        return rank_visual_batch(logits, logical.masked_fill(slots < 0, -1), logical.new_tensor(budgets), max(budgets))
+        return rank_visual_batch(logits, logical.masked_fill(slots < 0, -1), budget_tensor, max_budget)

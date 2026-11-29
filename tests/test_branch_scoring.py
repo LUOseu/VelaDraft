@@ -125,6 +125,59 @@ def test_earlier_anchor_cannot_see_a_future_image_text_or_sibling():
     assert not torch.allclose(first[1], second[1])
 
 
+@pytest.mark.parametrize("backend", ("sdpa", "eager"))
+def test_tree_reuses_reserved_tail_without_changing_trunk(backend):
+    from vlm_dflash.target.branch_scoring import prefill_branch_teacher, score_teacher_branches
+
+    model, trunk = _tiny_model(), _two_image_trunk()
+    model.set_attn_implementation(backend)
+    anchors = torch.tensor([8, 8, 13 + 2])
+    paths = torch.tensor([[11, 14, 17], [11, 16, 17], [21, 22, 23]])
+    plain = prefill_branch_teacher(model, trunk)
+    reserved = prefill_branch_teacher(model, trunk, branch_tail_rows=6)
+    expected = score_teacher_branches(model, plain, anchors, paths)
+    for _ in range(2):
+        torch.testing.assert_close(score_teacher_branches(model, reserved, anchors, paths), expected,
+                                   rtol=2e-5, atol=2e-6)
+    for actual, original in zip(reserved.past_key_values.layers, plain.past_key_values.layers, strict=True):
+        assert actual.tail_writes == 2
+        assert actual.keys.untyped_storage().nbytes() > actual.keys.numel() * actual.keys.element_size()
+        torch.testing.assert_close(actual.keys, original.keys, rtol=0, atol=0)
+        torch.testing.assert_close(actual.values, original.values, rtol=0, atol=0)
+
+
+@torch.no_grad()
+def test_prompt_route_and_compact_cache_preserve_native_rows(tmp_path):
+    from vlm_dflash.target.branch_scoring import prefill_branch_teacher, prefill_prompt_route
+    from vlm_dflash.target.teacher_prefill_cache import ReferencePrefillCache
+
+    model, trunk = _tiny_model(), _two_image_trunk()
+    query = 15
+    state = prefill_prompt_route(model, trunk, query, (0, 1), hidden_layer_ids=(0,))
+    assert sorted(state.visual_ranking.tolist()) == [2, 3, 4, 5, 10, 11, 12, 13]
+    changed = dict(trunk, input_ids=trunk["input_ids"].clone())
+    changed["input_ids"][0, query + 1:] = torch.tensor([21, 22])
+    second = prefill_prompt_route(model, changed, query, (0, 1), hidden_layer_ids=(0,))
+    torch.testing.assert_close(state.visual_ranking, second.visual_ranking)
+    route_only = prefill_prompt_route(model, trunk, query, (0, 1), hidden_layer_ids=())
+    torch.testing.assert_close(route_only.visual_ranking, state.visual_ranking)
+    assert all(tensor is None for tensor in route_only.hidden_states[:-1])
+    prepared = {"full_ids": trunk["input_ids"][0], "meta": {"loss_mask": torch.arange(18) > query}}
+    identity = {"source": "test"}
+    cache = ReferencePrefillCache(tmp_path, identity, create=True)
+    cache.save("reference", prepared, state, (1,), hidden_layer_ids=(0,))
+    cache.commit(1.0)
+    saved = ReferencePrefillCache(tmp_path, identity).get("reference")
+    restored, _ = saved.restore(model, torch.device("cpu"))
+    native = prefill_branch_teacher(model, trunk).past_key_values.layers[1]
+    positions = (~state.text_mask).nonzero().flatten()
+    keys, values = restored.native_visual_kv[1]
+    torch.testing.assert_close(keys, native.keys.index_select(2, positions).transpose(1, 2))
+    torch.testing.assert_close(values, native.values.index_select(2, positions).transpose(1, 2))
+    torch.testing.assert_close(restored.hidden_states[1], state.hidden_states[1])
+    assert restored.past_key_values is None and restored.hidden_states[-1] is None
+
+
 @pytest.mark.parametrize("include_images", (False, True))
 @torch.no_grad()
 def test_native_video_branches_match_independent_prefixes(include_images):

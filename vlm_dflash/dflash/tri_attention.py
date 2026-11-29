@@ -11,6 +11,9 @@ from dataclasses import dataclass
 import torch
 
 
+GROUPED_FORWARD_TILES = ((32, 32), (32, 64), (64, 32), (64, 64), (64, 128), (128, 64), (128, 128))
+
+
 @dataclass(frozen=True)
 class TriAttentionSpec:
     """Half-open intervals into context_indices, or the routed list for visual rows."""
@@ -25,6 +28,7 @@ class TriAttentionSpec:
     context_docs: torch.Tensor | None = None
     anchor_docs: torch.Tensor | None = None
     context_run_ends: torch.Tensor | None = None  # [B,S], exclusive end of each sorted offset's unit-stride run
+    image_mask: torch.Tensor | None = None  # [B,S], visual rows in original context order
 
     @property
     def batch_size(self) -> int:
@@ -70,8 +74,8 @@ def build_tri_attention_spec(
     if backward_mode not in ("atomic", "kv_owner"):
         raise ValueError("backward_mode must be atomic or kv_owner")
     owner = backward_mode == "kv_owner"
-    if owner and (routed_visual_indices is not None or block_size > 64):
-        raise ValueError("kv_owner requires the exact, unrouted layout and block size <= 64")
+    if owner and block_size > 64:
+        raise ValueError("kv_owner requires block size <= 64")
     if image_mask.ndim != 2 or image_mask.size(0) != anchor_positions.size(0):
         raise ValueError("image_mask must have shape [B, S] on the original context")
     if block_size <= 0 or anchor_positions.dtype not in (torch.int32, torch.int64):
@@ -156,7 +160,8 @@ def build_tri_attention_spec(
         run_ends = run_ends.flip((1,)).cummin(1).values.flip((1,))
     return TriAttentionSpec(indices, bounds.int().contiguous(), block_size, causal, routes,
                             backward_mode, prefix, ctx_doc_id.contiguous() if owner and ctx_doc_id is not None else None,
-                            anchor_doc_id.contiguous() if owner and anchor_doc_id is not None else None, run_ends)
+                            anchor_doc_id.contiguous() if owner and anchor_doc_id is not None else None, run_ends,
+                            image_mask.contiguous())
 
 
 def tri_attention_backend(query: torch.Tensor) -> str:
@@ -215,12 +220,20 @@ def _reference(q, k, v, spec, scale):
 
 def tri_attention(
     query: torch.Tensor, key: torch.Tensor, value: torch.Tensor, spec: TriAttentionSpec, *, scale: float | None = None,
-    grouped_forward: bool = False,
+    grouped_forward: bool = False, frozen_visual_kv: bool = False, forward_tile: tuple[int, int] | str | None = None,
 ) -> torch.Tensor:
     """Post-RoPE Q [B,Hq,Q,D], K/V [B,Hkv,S+Q,D] -> attention [B,Hq,Q,D].
 
     On NVIDIA CUDA, ``grouped_forward`` packs query heads with a shared K/V
-    head in the forward tile.
+    head in the forward tile. For grouped exact attention, ``forward_tile``
+    can set (query rows, key rows) explicitly or select ``"auto"`` to benchmark
+    candidate tiles on Ampere and newer GPUs with fp16 or bf16 inputs. The
+    default tile remains available during CUDA graph capture.
+
+    Enable ``frozen_visual_kv`` only when the visual rows of post-RoPE K/V
+    come from a frozen source. This gives those rows zero gradient while
+    differentiating through visual attention for Q and retaining the ordinary
+    K/V gradients for text and noise rows. The default trains all K/V rows.
     """
     if query.ndim != 4 or key.ndim != 4 or value.shape != key.shape:
         raise ValueError("expected Q and matching K/V with four axes [B,H,T,D]")
@@ -233,11 +246,22 @@ def tri_attention(
         raise ValueError("Q, K and V must share a floating-point dtype")
     if not (query.device == key.device == value.device == spec.context_indices.device == spec.segment_bounds.device):
         raise ValueError("Q, K, V and attention metadata must be on one device")
+    if frozen_visual_kv and spec.ctx_len and spec.image_mask is None:
+        raise ValueError("frozen_visual_kv requires a spec with the original image mask")
+    if forward_tile is not None:
+        if not grouped_forward or spec.routed_visual_indices is not None:
+            raise ValueError("forward_tile requires grouped exact attention")
+        if forward_tile != "auto" and forward_tile not in GROUPED_FORWARD_TILES:
+            raise ValueError(f"forward_tile must be 'auto' or one of {GROUPED_FORWARD_TILES}")
     if query.numel() == 0:
         return query + (key.sum() + value.sum()) * 0
     scale = dim ** -0.5 if scale is None else float(scale)
     if tri_attention_backend(query) == "torch":
+        if frozen_visual_kv and spec.ctx_len:
+            mask = torch.nn.functional.pad(spec.image_mask, (0, rows))[:, None, :, None]
+            key, value = (torch.where(mask, t.detach(), t) if t.requires_grad else t for t in (key, value))
         return _reference(query, key, value, spec, scale)
     from ._tri_attention_triton import cuda_tri_attention
 
-    return cuda_tri_attention(query, key, value, spec, scale, grouped_forward=grouped_forward)
+    return cuda_tri_attention(query, key, value, spec, scale, grouped_forward=grouped_forward,
+                              frozen_visual_kv=frozen_visual_kv, forward_tile=forward_tile)

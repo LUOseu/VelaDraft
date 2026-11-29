@@ -9,7 +9,7 @@ from typing import ClassVar
 
 import torch
 
-from .shared_visual_kv import shared_visual_kv_attention
+from .shared_visual_kv import _resolved_visual_kv_attention, shared_visual_kv_attention
 from .visual_page_table import (
     _keep_first_visual_slots,
     resolve_visual_slot_ids,
@@ -27,12 +27,14 @@ class NativeVisualRound:
     The page-view tuple follows the draft's layer order. Keep the scheduler's
     page ownership and device residency valid through the last attention read.
     Bind a fresh round after the scheduler changes the row order or mapping.
+    Slots produced by the request binders are read-only for that round.
     """
 
     pages: tuple[tuple[torch.Tensor, torch.Tensor], ...]
     slots: torch.Tensor
     local_visibility: torch.Tensor | None = None
     active_widths: torch.Tensor | None = None
+    _slots_resolved: bool = False
     materialize_reference: ClassVar[bool] = False
 
     def attend(
@@ -49,7 +51,8 @@ class NativeVisualRound:
         if not 0 <= layer_index < len(self.pages):
             raise IndexError("No target visual cache bound for this draft layer")
         key, value = self.pages[layer_index]
-        return shared_visual_kv_attention(
+        attend = _resolved_visual_kv_attention if self._slots_resolved else shared_visual_kv_attention
+        return attend(
             query,
             key,
             value,
@@ -153,7 +156,7 @@ def borrow_vllm_v1_visual_round(
         num_pages=num_pages,
         null_block_count=target_block_table.blocks_per_kv_block,
     )
-    return NativeVisualRound(pages, slots, local_visibility)
+    return NativeVisualRound(pages, slots, local_visibility, _slots_resolved=True)
 
 
 def _sglang_pages(buffer, layout, size, page_size):
@@ -274,4 +277,4 @@ def borrow_sglang_visual_round(
         page_size=page_size,
         num_pages=pages[0][0].size(0),
     )
-    return NativeVisualRound(pages, slots, local_visibility)
+    return NativeVisualRound(pages, slots, local_visibility, _slots_resolved=True)

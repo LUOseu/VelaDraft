@@ -7,7 +7,7 @@ import json
 import os
 from bisect import bisect_left
 from copy import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import wraps
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,7 +17,7 @@ from torch.nn.utils.rnn import pad_sequence
 from transformers.cache_utils import DynamicCache
 
 from ..utils import sha256_file
-from .native_visual_kv import NativeVisualRound, borrow_vllm_v1_visual_round
+from .native_visual_kv import borrow_vllm_v1_visual_round
 
 _MARKER = "vela_native_visual"
 _PINNED_VERSION = "0.22.1"
@@ -211,7 +211,7 @@ class CompactTextDraft:
         noise_ids = torch.full((1, offsets.numel()), self.draft.mask_token_id, dtype=torch.long, device=device)
         # A discarded prefill chunk can supply a padding anchor.
         noise_ids[0, 0] = anchors[row].clamp_min(0)
-        view = {"borrowed_visual_kv": NativeVisualRound(bound.pages, bound.slots[row:row + 1])} if bound else {}
+        view = {"borrowed_visual_kv": replace(bound, slots=bound.slots[row:row + 1])} if bound else {}
         output = self.draft(
             position_ids=positions, multimodal_position_ids=axes,
             noise_embedding=self.embed_tokens(noise_ids), target_hidden=context,
@@ -257,7 +257,9 @@ class CompactTextDraft:
             visible = torch.cat((visible_past, visible_context, torch.ones_like(noise_ids, dtype=torch.bool)), dim=-1)
         if bound is not None:
             local = None if visible is None else visible[:, None, :].expand(-1, block, -1)
-            attention["borrowed_visual_kv"] = NativeVisualRound(bound.pages, bound.slots.index_select(0, rows), local)
+            attention["borrowed_visual_kv"] = replace(
+                bound, slots=bound.slots.index_select(0, rows), local_visibility=local,
+            )
         elif visible is not None:
             width = visible.size(-1)
             # Keep each row aligned for the CUDA efficient SDPA bias kernel.

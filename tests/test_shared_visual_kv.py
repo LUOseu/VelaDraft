@@ -182,6 +182,45 @@ def test_cuda_graph_replay_preserves_the_effective_visual_and_local_widths():
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires NVIDIA CUDA and Triton")
+@pytest.mark.parametrize(("splits", "stages"), [(2, 1), (4, 2), (8, 3)])
+def test_cuda_split_kv_respects_attention_widths_and_empty_partitions(splits, stages, monkeypatch):
+    pytest.importorskip("triton")
+    from vlm_dflash.serving import _shared_visual_kv_triton as kernel
+    from vlm_dflash.serving.shared_visual_kv import _resolved_visual_kv_attention
+
+    rng = torch.Generator(device="cuda").manual_seed(721)
+    store = torch.randn((26, 2, 8, 2, 48), device="cuda", dtype=torch.bfloat16, generator=rng)
+    q = torch.randn((2, 6, 5, 48), device="cuda", dtype=store.dtype, generator=rng)
+    lk, lv = (torch.randn((2, 3, 74, 48), device="cuda", dtype=store.dtype, generator=rng) for _ in range(2))
+    slots = torch.randperm(208, device="cuda", generator=rng)[:194].repeat(2, 1)
+    slots[1].fill_(-1)
+    visibility = torch.ones((2, 5, 74), device="cuda", dtype=torch.bool)
+    visibility[1, 0] = False
+    widths = torch.tensor([153, 74], device="cuda", dtype=torch.int32)
+    pk, pv = store[:, 0], store[:, 1]
+    monkeypatch.setattr(kernel, "_configured_launch", lambda: (splits, stages))
+
+    def run():
+        return _resolved_visual_kv_attention(
+            q, pk, pv, slots, lk, lv, local_visibility=visibility, active_widths=widths, visual_logit_bias=1.5,
+        )
+
+    run()
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        captured = run()
+    for visual, local in ((153, 74), (76, 31), (1, 0), (0, 0)):
+        widths.copy_(torch.tensor([visual, local], device="cuda"))
+        graph.replay()
+        expected = independent(
+            q, pk, pv, slots[:, :visual], lk[:, :, :local], lv[:, :, :local],
+            visibility[:, :, :local], visual_logit_bias=1.5,
+        )
+        torch.testing.assert_close(captured, expected, atol=0.02, rtol=0.015)
+        assert torch.count_nonzero(captured[1, :, 0]).item() == 0
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires NVIDIA CUDA and Triton")
 def test_cuda_decode_multi_tile_gqa_without_tensor_page_gather():
     pytest.importorskip("triton")
     from torch.utils._python_dispatch import TorchDispatchMode

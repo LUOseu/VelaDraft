@@ -368,6 +368,8 @@ class Qwen3DFlashAttention(nn.Module):
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attention_dropout
         self.vela_grouped_forward = bool((getattr(config, "dflash_config", None) or {}).get("vela_grouped_forward", False))
+        tile = (getattr(config, "dflash_config", None) or {}).get("vela_forward_tile")
+        self.vela_forward_tile = tuple(tile) if isinstance(tile, (list, tuple)) else tile
         self.is_causal = False
         self.q_proj = nn.Linear(
             config.hidden_size, config.num_attention_heads * self.head_dim, bias=config.attention_bias
@@ -466,7 +468,8 @@ class Qwen3DFlashAttention(nn.Module):
             attn_output = borrowed_visual_kv.attend(self.layer_idx, q, k, v, self.scaling).transpose(1, 2).contiguous()
             attn_weights = None
             backend_info = {"requested_backend": "hf_shared_visual_kv",
-                            "effective_backend": ("gathered_sdpa" if borrowed_visual_kv.materialize_reference else
+                            "effective_backend": ("frozen_visual_shard" if getattr(borrowed_visual_kv, "frozen_prefix", None) is not None else
+                                                  "gathered_sdpa" if borrowed_visual_kv.materialize_reference else
                                                   "shared_visual_triton" if q.is_cuda else "shared_visual_cpu"),
                             "chunks": 0, "activation_checkpointing": False, "fallback_reason": None}
         elif isinstance(attention_mask, VisualShardSpec):
@@ -475,6 +478,7 @@ class Qwen3DFlashAttention(nn.Module):
                 q[0], attention_mask.cutoffs, k[0, :, :visual_rows], v[0, :, :visual_rows],
                 attention_mask.visual_positions, k[0, :, visual_rows:], v[0, :, visual_rows:],
                 attention_mask.local_visibility, group=attention_mask.group, chunk_rows=attention_mask.chunk_rows,
+                fused_visual=attention_mask.fused_visual,
             )
             attn_output = attn_output.transpose(0, 1).unsqueeze(0).contiguous()
             attn_weights = None
@@ -489,7 +493,7 @@ class Qwen3DFlashAttention(nn.Module):
             if past_key_values is not None or dropout:
                 raise ValueError("vela_attn training requires zero attention dropout and no KV cache")
             attn_output = tri_attention(q, k, v, attention_mask, scale=self.scaling,
-                                        grouped_forward=self.vela_grouped_forward)
+                                        grouped_forward=self.vela_grouped_forward, forward_tile=self.vela_forward_tile)
             attn_output = attn_output.transpose(1, 2).contiguous()
             attn_weights = None
             backend_info = {

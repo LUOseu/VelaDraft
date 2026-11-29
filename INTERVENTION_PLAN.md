@@ -5,26 +5,35 @@
 ## P0 借用视觉 K/V 生死判决
 
 - 将 step-75000 权重的历史 −0.262 AL 视为换表示后的留出差距。Q 与目标 K/V 的表示失配是待验证解释。全高层映射与足量适配是本实验变量。
-- 两臂使用同一份随机初始化、同一文本捕获层、DFlash 架构、种子、参考顺序、优化器、上下文预算和监督槽。借用使用 `[24,28,33]` 的原始目标 K/V。投影从同一批可见视觉位置生成草稿 K/V。默认共同预算为前 128 个视觉行，修改预算时两臂必须同步。两臂都用打包锚点与参考 token 交叉熵，从头学习各自部署的表示。短 OCR 答案可从提示末尾预测首个答案 token，损失在答案尾部或监督间隙截断。
+- 四臂使用同一份随机初始化、文本捕获层、参考顺序、打包锚点和参考 CE。比较 Full Projected、Top-K Projected、Full Borrowed、Top-K Borrowed。借用使用 `[24,28,33]` 的原始目标 K/V。Top-K 在两个臂中依据相同的提示末 token 注意力从视觉位置选取，再按原位置访问。短 OCR 答案从提示末尾预测首个答案 token，损失在答案尾部或监督间隙截断。
 - 长程训练至少使用 10,000 个实际提供监督的不同图文样本并包含 OCR 和 Chart 数据。统计基于真实训练日志。OCRBench、ChartQA、ALLaVA 各用至少 100 张内容互斥留出图。两臂都用 SDPA 草稿注意力、贪婪续写和逐 token AR 对齐，报告每组 AL、组间等权平均、配对图像区间及实际生成长度。72 小时资源窗口内，以等权平均的 Projected − Borrowed AL 判定。差值 ≤0.03 进入高并发容量验证，>0.10 转向 Top-K 加共享投影或低秩视觉 K/V 压缩，中间区域保留未决。区间用于说明点估计的精度。
 
 在有相应数据和 checkpoint 空间的节点生成并执行计划。三个留出路径分别是可供项目现有 `heldout_panel` 读取的 prepared run，含 `data/val.jsonl`、`data/data.jsonl` 和 `data/meta.json`。训练 run 需含 `regen/target_data.jsonl`、`data/meta.json` 与图像文件。训练的 `source`、`dataset` 或 `id` 需要能识别 OCR/Chart 来源。
 
 ```bash
 python scripts/run_p0_borrowed_pair.py prepare --work "$P0" --config "$CFG" \
-  --train "$TRAIN" --ocrbench "$OCR" --chartqa "$CHART" --allava "$ALLAVA"
+  --train "$TRAIN" --ocrbench "$OCR" --chartqa "$CHART" --allava "$ALLAVA" \
+  --scaled --epochs 3 --grad-accumulation-steps 8 --anchors 32 --visual-budget 128 \
+  --reference-prefill-cache "$P0/reference-cache" --gpu-hour-budget "$P0_GPU_HOURS" --quality-target 2.5
 python scripts/run_p0_borrowed_pair.py run --work "$P0" --stage init
-python scripts/run_p0_borrowed_pair.py run --work "$P0" --stage train-projected
-python scripts/run_p0_borrowed_pair.py run --work "$P0" --stage train-borrowed
-for arm in projected borrowed; do
+python scripts/run_p0_borrowed_pair.py run --work "$P0" --stage prepare-reference-cache
+for arm in projected_full projected_topk borrowed_full borrowed_topk; do
+  python scripts/run_p0_borrowed_pair.py run --work "$P0" --stage "train-$arm"
   for panel in ocrbench chartqa allava; do
+    for point in 25 50 75 100; do
+      python scripts/run_p0_borrowed_pair.py run --work "$P0" --stage "eval-$arm-$panel-$point"
+    done
     python scripts/run_p0_borrowed_pair.py run --work "$P0" --stage "eval-$arm-$panel"
   done
 done
 python scripts/run_p0_borrowed_pair.py summarize --work "$P0"
 ```
 
-两臂可在匹配的独立节点执行。恢复时在同一计划的 `train-*` 阶段追加 `--resume`。汇总会核验共同父权重摘要、实际监督样本、工作量、留出图像哈希及实际评分 checkpoint。当前 4090 的 64 条再生短图试验只用于开发，通过独立的 1,024 步运行脚本执行。其 16 图读数不进入上述判决。
+单卡顺序执行四臂。恢复时在同一计划的 `train-*` 阶段追加 `--resume`。每臂计入一次完整的共享准备分配时间，并分别报告优化器计时、实际分配 GPU-hours 和评估成本。若训练先达到 epoch 上限，跳过未到达的时间点并保留最终评估。缓存需要为每条样本的选中层隐状态及深层视觉 K/V 准备磁盘空间，可先用 `scripts/smoke_p0_single_gpu.py` 验证路径与样本缓存字节数。正式判决使用共享预算下的 Projected 与 Borrowed 匹配对照。
+
+需要计入共同再生时，用 `python -m scripts.p0_time_to_quality --receipt "$REGEN_RECEIPT" --artifact "$TRAIN/regen/target_data.jsonl" -- <再生命令>` 记录生成的文件与 GPU 分配时长。准备计划时追加 `--common-preparation-receipt "$REGEN_RECEIPT"`，全部方法计入这笔共同成本。
+
+竞品可通过 `scripts/run_p0_competitors.py` 注册固定 Git 版本的适配器，使用同一计划、实际分配计时和留出集 token 校验。MMFlash 的准备阶段需同时记录有图与无图 Visual-KL；评测需带精确的 prompt fingerprint、目标输出及验证轮数。原生 SGLang/vLLM 的速度表仍需固定引擎并实跑各方法，训练侧总账可以独立验收。
 
 ## P1 高并发吞吐交叉点
 
@@ -40,3 +49,14 @@ python scripts/run_p0_borrowed_pair.py summarize --work "$P0"
 | 8 卡 NCCL 长视频 VS-CSBP | 同节点可用 8 卡、链路拓扑及已捕获的 32K/64K/128K 视频特征。使用 `scripts/train_visual_sharded.py --backend nccl --context-parallel-size 8 --profile-phases` | 各 rank 梯度与参数一致性、实际 NCCL 通信、掉卡/续训、最慢 rank 的整步时间和每卡峰值 |
 | Qwen3.5-9B 与 Qwen3.6-35B-A3B | 冻结目标版本、DFlash 家族对照、相同多模态输入与输出协议 | 训练收敛、同模型 MMFlash/Uni-LaSpec 对照、各引擎原生 AR 与投机吞吐 |
 | 数万样本 Time-to-Quality | 统一再生与视频混训数据，冻结留出集与真实 GPU 小时预算 | 学习曲线、达到同质量的总时间、端到端与教师分支阶段分别计时 |
+
+单卡可用 `scripts/benchmark_tri_attention.py` 比较 exact 组内共享、自动调参和 routed owner。Routed 对照统一传入 `--routed-k`，例如 `--routed-k 256 --arms flex tri tri_owner`。exact 对照可选择 `--arms flex tri_grouped tri_grouped_64x32 tri_grouped_auto`。硬件计数器使用 Nsight Compute 原始 CSV，GPU 未开放计数器时保留 CUDA 事件时间与算子正确性记录。
+
+双卡或八卡接入后可逐个执行 32K、64K、128K 合成上下文排雷。真实视频对照改为传入同一份 `--features`、`--contract`、`--checkpoint`，按实测视觉长度报告。每一配置独立目录，恢复沿用原精度、rank 数和模型摘要。
+
+```bash
+python scripts/run_visual_sharded_matrix.py --ranks "$NCCL_RANKS" --out "$RUNS/shard-fused" --fused-visual
+python scripts/run_visual_sharded_matrix.py --ranks "$NCCL_RANKS" --out "$RUNS/shard-baseline"
+```
+
+矩阵启动器会在 60 秒内核对可见设备和 NCCL 支持，之后启动进程组。中断后重跑同一命令，已完成的配置跳过，其余配置从最近提交的状态恢复。捕获数据用 `--capture-manifest` 传入按上下文长度索引的特征库、contract、初始权重与 SHA-256。

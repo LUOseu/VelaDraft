@@ -947,8 +947,20 @@ def build_parser() -> argparse.ArgumentParser:
                      help="Qwen3-VL target KV layer indices in draft-layer order for borrowed-KV TV adaptation")
     opd.add_argument("--borrowed-visual-budget", type=int, help="maximum prefix image rows per borrowed-KV draft round")
     opd.add_argument("--projected-visual-budget", type=int, help="Project only the first N visual rows visible at each anchor")
+    opd.add_argument("--visual-selection", choices=("prefix", "full", "topk_attn"), default="prefix",
+                     help="Select all, prefix or causal final-prompt attention-ranked visual rows")
+    opd.add_argument("--visual-route-layers", type=int, nargs="+", default=(24, 28, 33),
+                     help="Zero-based verifier layers used for the attention ranking")
+    opd.add_argument("--checkpoint-milestone-steps", type=int, nargs="+", default=(),
+                     help="Also export weights at these completed optimizer steps")
+    opd.add_argument("--reference-prefill-cache", type=Path,
+                     help="Shared Stage 1 store of draft taps, visual K/V and prompt attention rankings")
+    opd.add_argument("--prepare-reference-prefill-cache", action="store_true",
+                     help="Extract the frozen Stage 1 reference cache and exit before optimizer setup")
     opd.add_argument("--borrowed-anchor-execution", choices=("serial", "packed"), default="serial",
                      help="Share text projection across all anchors in borrowed-KV TV training")
+    opd.add_argument("--borrowed-frozen-visual-backward", action="store_true",
+                     help="Differentiate visual attention only through Q while preserving local text/noise gradients")
     opd.add_argument("--set", action="append", default=[])
     opd.set_defaults(func=cmd_train_opd)
 

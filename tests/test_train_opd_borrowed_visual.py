@@ -76,6 +76,41 @@ def test_p0_visual_arms_start_at_same_seeded_weights_and_record_budget(tmp_path)
         assert any(not torch.equal(value, payload["model"][key].to(value.dtype)) for key, value in cp["model"].items())
 
 
+def test_stage_one_cache_is_shared_by_routed_and_full_training(tmp_path):
+    from transformers import Qwen3VLForConditionalGeneration
+
+    from vlm_dflash.cli import main
+    from vlm_dflash.utils import read_json, read_jsonl, sha256_file
+
+    config = _tiny_model().config
+    config.text_config.num_hidden_layers = 5
+    config.text_config.vocab_size = 65
+    config.text_config.rope_parameters["mrope_interleaved"] = True
+    argv = _write_opd_inputs(tmp_path, Qwen3VLForConditionalGeneration(config).eval(), dtype="bfloat16", draft_layers=2)
+    cache = tmp_path / "cache"
+    base = argv + ["--objective", "reference_ce", "--teacher-hidden-capture", "selected",
+                   "--set", "drafter.attention_backend=sdpa", "--set", "train.grad_accumulation_steps=2",
+                   "--save-weights-only", "--reference-prefill-cache", str(cache), "--visual-route-layers", "2", "4"]
+    borrowed = ["--borrowed-visual-layers", "2", "4", "--borrowed-anchor-execution", "packed"]
+    assert main(base + borrowed + ["--visual-selection", "full", "--borrowed-visual-budget", "0",
+                                   "--prepare-reference-prefill-cache", "--run-dir", str(tmp_path / "extract")]) == 0
+    manifest = cache / "manifest.json"
+    assert read_json(manifest)["committed"]
+    for name, flags in (
+        ("full", ["--visual-selection", "full"]),
+        ("projected", ["--visual-selection", "topk_attn", "--projected-visual-budget", "2"]),
+        ("borrowed", borrowed + ["--visual-selection", "topk_attn", "--borrowed-visual-budget", "2"]),
+    ):
+        run = tmp_path / name / "train"
+        assert main(base + flags + ["--run-dir", str(run.parent), "--checkpoint-milestone-steps", "1", "2"]) == 0
+        journal = read_jsonl(run / "train_log.jsonl")
+        assert len(journal) == 2
+        assert all(batch["teacher_prefill_cache"] == "hit" for update in journal for batch in update["micro_batches"])
+        assert (run / "ckpt_step0000001.pt").is_file()
+        summary = read_json(run / "train_summary.json")
+        assert summary["run"]["options"]["reference_prefill_cache_sha256"] == sha256_file(manifest)
+
+
 def test_packed_borrowed_anchors_match_serial_outputs_and_gradients():
     from vlm_dflash.dflash.train_opd import _borrowed_anchor_states
 
@@ -98,6 +133,28 @@ def test_packed_borrowed_anchors_match_serial_outputs_and_gradients():
         assert name == other
         torch.testing.assert_close(actual_param.grad, expected_param.grad, rtol=2e-4, atol=2e-4, msg=name)
     assert all(parameter.grad is None for parameter in model.parameters())
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires CUDA"))])
+def test_frozen_native_visual_backward_preserves_draft_gradients(device):
+    from vlm_dflash.dflash.train_opd import _borrowed_anchor_states
+
+    model, reference = _tiny_model().to(device), tiny_draft().to(device).train()
+    fused = deepcopy(reference)
+    trunk = {name: tensor.to(device) for name, tensor in _two_image_trunk().items()}
+    state = prefill_branch_teacher(model, trunk)
+    anchors = torch.tensor([8, 16], device=device)
+    options = {"target_layer_ids": [2, 0], "visual_budget": 5, "anchor_execution": "packed"}
+    wanted = _borrowed_anchor_states(reference, model, state, trunk["input_ids"], anchors, horizon=3, options=options)
+    got = _borrowed_anchor_states(fused, model, state, trunk["input_ids"], anchors, horizon=3,
+                                  options={**options, "frozen_visual_backward": True})
+    torch.testing.assert_close(got, wanted, rtol=3e-5, atol=3e-5)
+    assert fused.layers[0].self_attn.last_attention_backend_info["effective_backend"] == "frozen_visual_shard"
+    wanted.square().sum().backward()
+    got.square().sum().backward()
+    for actual, expected in zip(fused.parameters(), reference.parameters(), strict=True):
+        torch.testing.assert_close(actual.grad, expected.grad, rtol=4e-4, atol=4e-4)
 
 
 def test_materialized_training_round_matches_the_borrowed_serving_round_and_backpropagates():

@@ -76,8 +76,12 @@ def test_owner_backward_dispatch_is_explicit_and_resume_compatible():
     assert training_plan_digest(cfg, "dflash") != training_plan_digest(
         {"drafter": {"attention_backend": "vela_attn"}}, "dflash"
     )
-    with pytest.raises(ValueError, match="vela_backward"):
-        validate_runtime_config({"drafter": {**cfg["drafter"], "visual_top_k": 16}})
+    routed = {"drafter": {**cfg["drafter"], "visual_top_k": 16}}
+    validate_runtime_config(routed)
+    assert training_plan_digest(routed, "dflash") != training_plan_digest(cfg, "dflash")
+    exact_tiled = {"drafter": {**cfg["drafter"], "vela_grouped_forward": True, "vela_forward_tile": "auto"}}
+    validate_runtime_config(exact_tiled)
+    assert training_plan_digest(exact_tiled, "dflash") != training_plan_digest(cfg, "dflash")
     with pytest.raises(ValueError, match="vela_backward"):
         validate_runtime_config({"drafter": {"attention_backend": "flex_attention", "vela_backward": "kv_owner"}})
 

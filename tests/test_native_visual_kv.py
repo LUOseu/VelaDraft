@@ -94,6 +94,26 @@ def _compare_with_gathered(round_cache, expected_slots):
         )
 
 
+def test_resolved_round_keeps_slot_order_without_layer_validation(monkeypatch):
+    from vlm_dflash.serving.native_visual_kv import borrow_sglang_visual_round
+    from vlm_dflash.serving import shared_visual_kv
+
+    layers = tuple((torch.randn(24, 2, 4, dtype=torch.float64),) * 2 for _ in range(2))
+    table = torch.tensor([[0, 0, 0, 0], [9, 5, 9, 20]])
+    lengths = torch.tensor([4])
+    runner, batch, _ = _sglang_batch(table, torch.tensor([1]), lengths, layers, "nhd")
+    bound = borrow_sglang_visual_round(
+        runner, batch, (7, 8), torch.tensor([[2, 1, 0, 3]]),
+        committed_lens=lengths, anchor_positions=lengths,
+    )
+
+    def unexpected_validation(*_args):
+        pytest.fail("resolved slots were validated in a draft attention layer")
+
+    monkeypatch.setattr(shared_visual_kv, "_valid_requests", unexpected_validation)
+    _compare_with_gathered(bound, torch.tensor([[9, 5, -1, 20]]))
+
+
 def test_visual_proposer_retains_runner_when_upstream_only_accepts_it():
     from vlm_dflash.serving.vllm_visual_worker import _MARKER, _VisualDFlashMixin
 

@@ -30,6 +30,7 @@ from vlm_dflash.eval.run import (
 )
 from vlm_dflash.provenance import assert_identity, identity_from_contract
 from vlm_dflash.target.load import load_target, require_single_device_target
+from vlm_dflash.target.branch_scoring import prefill_prompt_route
 from vlm_dflash.utils import sha256_file, sha256_json, write_json
 
 ARMS = ("projected_kv", "borrowed_kv")
@@ -46,6 +47,8 @@ SOURCES = (
     "vlm_dflash/serving/shared_visual_proposer.py",
     "vlm_dflash/serving/shared_visual_kv.py",
     "vlm_dflash/serving/_shared_visual_kv_triton.py",
+    "vlm_dflash/target/branch_scoring.py",
+    "vlm_dflash/target/visual_probe.py",
 )
 
 
@@ -205,6 +208,8 @@ def run(args) -> int:
     if len(mapping) != len(draft.layers) or any(not 0 <= layer < num_layers for layer in mapping):
         raise ValueError("Supply one in-range native target KV layer per draft layer.")
     arms = tuple(getattr(args, "arms", ARMS))
+    visual_selection = getattr(args, "visual_selection", "prefix")
+    route_layers = tuple(getattr(args, "visual_route_layers", (24, 28, 33)))
     candidate_mapping = tuple(getattr(args, "compare_target_layer_ids", None) or ())
     biases = getattr(args, "visual_logit_biases", None)
     if BORROWED_CANDIDATE in arms and (len(candidate_mapping) != len(draft.layers)
@@ -241,6 +246,7 @@ def run(args) -> int:
         "native_kv_target_layer_ids": list(mapping),
         "projected_feature_target_layer_ids": list(draft.target_layer_ids),
         "borrowed_visual_limit": args.visual_limit,
+        "visual_selection": visual_selection,
         "warmup_pairs_per_prompt": args.warmup,
         "measured_pairs_per_prompt": args.repeats,
         "samples": [],
@@ -261,6 +267,20 @@ def run(args) -> int:
         if not visual_positions.numel():
             raise ValueError(f"Validation row {prompt['id']!r} produced no image tokens.")
         positions = None if args.visual_limit is None else visual_positions[:args.visual_limit]
+        route_seconds = 0.0
+        if visual_selection == "topk_attn":
+            inputs = prompt["inputs"]
+            route_inputs = {"input_ids": inputs["input_ids"], **adapter.forward_kwargs_from_inputs(inputs)}
+            if "attention_mask" in inputs:
+                route_inputs["attention_mask"] = inputs["attention_mask"]
+            runtime.synchronize(device)
+            started = time.perf_counter()
+            state = prefill_prompt_route(model, route_inputs, inputs["input_ids"].size(1) - 1, route_layers,
+                                         hidden_layer_ids=())
+            positions = state.visual_ranking[:args.visual_limit].sort().values
+            runtime.synchronize(device)
+            route_seconds = time.perf_counter() - started
+            del state
         sample = {
             "id": prompt["id"],
             "images": images,
@@ -268,6 +288,8 @@ def run(args) -> int:
             "prompt_visual_tokens": visual_positions.numel(),
             "borrowed_visual_tokens": visual_positions.numel() if positions is None else positions.numel(),
             "target_tokens": prompt["tokens"],
+            "prompt_token_ids_sha256": sha256_json(prompt["inputs"]["input_ids"][0].tolist()),
+            "route_preparation_seconds": route_seconds,
             "target_wall_seconds": prompt["wall_seconds"],
             "pairs": [],
         }
@@ -326,6 +348,8 @@ def main() -> int:
     parser.add_argument("--draft-attention-backend", choices=("flex_attention", "sdpa"),
                         help="Override the projected arm's checkpoint attention backend.")
     parser.add_argument("--visual-limit", type=int, help="Borrow the first N prompt image positions. Default uses all.")
+    parser.add_argument("--visual-selection", choices=("full", "topk_attn", "prefix"), default="prefix")
+    parser.add_argument("--visual-route-layers", type=int, nargs="+", default=(24, 28, 33))
     parser.add_argument("--arms", choices=(*ARMS, PROJECTED_BUDGET, BORROWED_REFERENCE, BORROWED_CANDIDATE, BORROWED_BIAS),
                         nargs="+", default=ARMS,
                         help="Include projected_budget to project the same positions selected by --visual-limit.")
@@ -337,6 +361,9 @@ def main() -> int:
         parser.error("limit, repeats and new-tokens must be positive and warmup must be nonnegative")
     if args.visual_limit is not None and args.visual_limit < 0:
         parser.error("visual-limit must be nonnegative")
+    if (args.visual_selection == "full" and args.visual_limit is not None
+            or args.visual_selection == "topk_attn" and not args.visual_limit):
+        parser.error("Full selection uses no limit, while Top-K selection requires a positive limit.")
     if len(set(args.arms)) != len(args.arms) or (PROJECTED_BUDGET in args.arms and args.visual_limit is None):
         parser.error("arms must be unique and projected_budget requires --visual-limit")
     if BORROWED_CANDIDATE in args.arms and args.compare_target_layer_ids is None:

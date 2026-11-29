@@ -44,8 +44,17 @@ def test_visual_groups_bound_padding_and_exclude_text_only_requests():
     assert _visual_groups([3, 0, 32, 28, 16, 2], 48) == [[2], [3], [4], [0, 5]]
 
 
+def test_fused_route_ambiguity_requires_a_valid_candidate_at_the_budget_boundary():
+    from vlm_dflash.serving._sglang_visual_route import _ambiguous_boundary
+
+    scores = torch.tensor([[.8, .1, .1, 0.], [.4, .4, -torch.inf, -torch.inf], [0., 0., 0., 0.]])
+    assert not _ambiguous_boundary(scores, torch.tensor([1, 2, 4]))
+    assert _ambiguous_boundary(scores, torch.tensor([2, 2, 4]))
+
+
 @pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None, reason="requires NVIDIA CUDA")
-def test_batched_router_resolves_mixed_requests_in_native_row_order():
+@pytest.mark.parametrize("fused", [False, True])
+def test_batched_router_resolves_mixed_requests_in_native_row_order(fused):
     rng = torch.Generator(device="cuda").manual_seed(570)
     key = torch.randn((144, 2, 32), dtype=torch.bfloat16, device="cuda", generator=rng)
     table = torch.arange(80, device="cuda").repeat(6, 1) + 16
@@ -62,7 +71,7 @@ def test_batched_router_resolves_mixed_requests_in_native_row_order():
     ]
     route = VisualRoute.parse("attention:3:0")
     eager = NativeVisualRouter(route, 0, "torch")
-    triton = NativeVisualRouter(route, 0, "triton")
+    triton = NativeVisualRouter(route, 0, "triton", fused=fused)
     eager.scale = triton.scale = 32 ** -0.5
     expected = eager.select_batch(runner, batch, requests)
     actual = triton.select_batch(runner, batch, requests)
@@ -92,9 +101,43 @@ def test_batched_router_resolves_mixed_requests_in_native_row_order():
 
 
 @pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None, reason="requires NVIDIA CUDA")
+def test_fused_route_skips_materialized_head_logits_when_the_cutoff_is_clear(monkeypatch):
+    from vlm_dflash.serving import _sglang_visual_route_triton as kernel
+
+    keys = torch.arange(128, dtype=torch.float32, device="cuda").view(128, 1, 1).expand(-1, 2, 8)
+    slots = torch.arange(16, 112, device="cuda").view(1, -1)
+    pool = NS(get_kv_buffer=lambda _layer: (keys, keys), kv_cache_layout="nhd", size=112, page_size=16)
+    table = torch.cat((torch.zeros_like(slots), slots), dim=0)
+    runner = NS(token_to_kv_pool=pool, req_to_token_pool=NS(req_to_token=table))
+    batch = NS(req_pool_indices=slots.new_tensor([1]), seq_lens=slots.new_tensor([96]))
+    request = NS(visual_positions=tuple(range(96)), route_positions=None, route_query=keys.new_ones((4, 8)))
+    route = VisualRoute.parse("attention:4:0")
+    dense = NativeVisualRouter(route, 0, "triton")
+    fused = NativeVisualRouter(route, 0, "triton", fused=True)
+    dense.scale = fused.scale = 1. / 96.
+    expected = dense.select_batch(runner, batch, [request])
+
+    def unexpected_logits(*_args):
+        pytest.fail("clear fused route materialized the per-head logits")
+
+    monkeypatch.setattr(kernel, "paged_visual_logits", unexpected_logits)
+    selected = fused.select_batch(runner, batch, [request])
+    assert torch.equal(selected, expected)
+    assert selected.cpu().tolist() == [list(range(72, 96))]
+    assert (fused.fused_groups, fused.fused_fallback_groups) == (1, 0)
+
+    # Identical visual logits fall back to the established stable tie-break.
+    monkeypatch.undo()
+    request.route_query.zero_()
+    selected = fused.select_batch(runner, batch, [request])
+    assert selected.cpu().tolist() == [list(range(24))]
+    assert (fused.fused_groups, fused.fused_fallback_groups) == (1, 1)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None, reason="requires NVIDIA CUDA")
 @pytest.mark.parametrize("layout", ["nhd", "hnd"])
 def test_triton_route_logits_match_grouped_gathered_reference(layout):
-    from vlm_dflash.serving._sglang_visual_route_triton import paged_visual_logits
+    from vlm_dflash.serving._sglang_visual_route_triton import paged_visual_logits, paged_visual_scores
 
     rng = torch.Generator(device="cuda").manual_seed(11)
     if layout == "nhd":
@@ -113,6 +156,9 @@ def test_triton_route_logits_match_grouped_gathered_reference(layout):
     expected = (q.float().reshape(3, 2, 4, 80) @ gathered).reshape(3, 8, 48) * scale
     expected = expected.masked_fill(slots[:, None, :] < 0, -torch.inf)
     torch.testing.assert_close(actual, expected, rtol=2e-5, atol=2e-5)
+    expected_scores = expected.softmax(-1).nan_to_num_(0.).mean(1).masked_fill_(slots < 0, -torch.inf)
+    scores = paged_visual_scores(q, keys, slots, scale)
+    torch.testing.assert_close(scores, expected_scores, rtol=2e-5, atol=2e-6)
 
 
 @pytest.mark.parametrize("device", ["cpu", pytest.param(

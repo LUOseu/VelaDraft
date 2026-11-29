@@ -52,7 +52,7 @@ def test_qwen3vl_video_decode_routes_native_slots_and_keeps_draft_cache_text_onl
         nonlocal native_cache
         native_cache = output.past_key_values
 
-    kernel = impl.shared_visual_kv_attention
+    kernel = impl._resolved_visual_kv_attention
 
     def track_kernel(query, key, value, slots, local_key, local_value, **options):
         source = native_cache.layers[mapping[len(native_calls) % len(mapping)]]
@@ -60,7 +60,7 @@ def test_qwen3vl_video_decode_routes_native_slots_and_keeps_draft_cache_text_onl
         native_calls.append((key.size(1), local_key.size(2), slots[0].tolist()))
         return kernel(query, key, value, slots, local_key, local_value, **options)
 
-    monkeypatch.setattr(impl, "shared_visual_kv_attention", track_kernel)
+    monkeypatch.setattr(impl, "_resolved_visual_kv_attention", track_kernel)
     target_hook = target.register_forward_hook(track_target)
     try:
         actual, stats = draft.spec_generate(

@@ -10,8 +10,8 @@ import torch.nn.functional as F
 from transformers.cache_utils import DynamicCache, DynamicLayer
 from transformers.models.qwen3_vl.modeling_qwen3_vl import Qwen3VLForConditionalGeneration, Qwen3VLTextAttention
 
-from ..target.branch_scoring import BranchTeacherState
-from .shared_visual_kv import shared_visual_kv_attention
+from ..target.branch_scoring import BranchTeacherState, _ReservedTailLayer
+from .shared_visual_kv import _resolved_visual_kv_attention
 
 
 @dataclass(frozen=True, eq=False)
@@ -21,14 +21,25 @@ class _BorrowedVisualRound:
     materialize_reference: bool
     visual_logit_biases: tuple[float, ...] | None = None
     visibility: torch.Tensor | None = None
+    frozen_prefix: tuple[torch.Tensor, torch.Tensor] | None = None
 
     def attend(self, index, q, local_k, local_v, scale):
         pk, pv = self.pages[index]
         bias = self.visual_logit_biases[index] if self.visual_logit_biases is not None else 0.
+        if self.frozen_prefix is not None:
+            from ..dflash.visual_sharded_attention import visual_sharded_attention
+
+            cutoffs, positions = self.frozen_prefix
+            indices = self.slots[0].long()
+            keys, values = (page[0].detach().index_select(0, indices).transpose(0, 1) for page in (pk, pv))
+            output = visual_sharded_attention(q[0], cutoffs, keys, values, positions,
+                                               local_k[0], local_v[0], self.visibility,
+                                               fused_visual=True)
+            return output.unsqueeze(0)
         if not self.materialize_reference:
             if self.visibility is not None:
                 raise ValueError("Per-query borrowed visibility requires gathered SDPA.")
-            return shared_visual_kv_attention(q, pk, pv, self.slots, local_k, local_v, scale=scale, visual_logit_bias=bias)
+            return _resolved_visual_kv_attention(q, pk, pv, self.slots, local_k, local_v, scale=scale, visual_logit_bias=bias)
         # Independent SDPA comparator on the same target representation. Only
         # the comparator builds separate visual K/V tensors and concatenates them.
         take = self.slots[0][self.slots[0] >= 0].long()
@@ -99,7 +110,7 @@ def _native_pages(draft, target, cache, source_layers, *, seq, device):
             raise ValueError("target KV layer index is outside the verifier")
         cache_layer, attn = cache.layers[i], language.layers[i].self_attn
         local = draft_layer.self_attn
-        if (type(cache_layer) is not DynamicLayer or not cache_layer.is_initialized
+        if (type(cache_layer) not in (DynamicLayer, _ReservedTailLayer) or not cache_layer.is_initialized
                 or type(attn) is not Qwen3VLTextAttention or attn.layer_idx != i
                 or getattr(attn, "layer_type", None) not in (None, "full_attention")):
             raise ValueError("expected a native Qwen3-VL post-RoPE full-attention cache layer")

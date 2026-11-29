@@ -77,6 +77,7 @@ class ProposalGraph:
         self.embeds = torch.empty_like(input_embeds)
         self.borrowed = NativeVisualRound(
             proposal.borrowed.pages, self.slots, self.visible[:, None, :].expand(-1, block_size, -1), self.widths,
+            _slots_resolved=proposal.borrowed._slots_resolved,
         )
         self.batch_size = batch_size
         self.block_size = block_size
@@ -93,6 +94,8 @@ class ProposalGraph:
         text_width = proposal.text_width
         local_width = text_width + self.block_size
         visual_width = proposal.borrowed.slots.size(1)
+        if self.borrowed._slots_resolved and not proposal.borrowed._slots_resolved:
+            raise ValueError("Proposal graph requires positions resolved against the live target table.")
         self.embeds.copy_(input_embeds)
         self.positions.copy_(positions)
         self.slots[:, :visual_width].copy_(proposal.borrowed.slots)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+from functools import partial
 from numbers import Real
 
 import torch
@@ -74,6 +75,16 @@ def shared_visual_kv_attention(query, key_pages, value_pages, visual_slot_ids, l
     CUDA ``active_widths`` supplies the shared [visual, local] lengths in a
     device tensor when those axes have fixed storage capacity.
     """
+    return _shared_visual_kv_attention(
+        query, key_pages, value_pages, visual_slot_ids, local_key, local_value,
+        local_visibility=local_visibility, scale=scale, out=out, active_widths=active_widths,
+        visual_logit_bias=visual_logit_bias,
+    )
+
+
+def _shared_visual_kv_attention(query, key_pages, value_pages, visual_slot_ids, local_key, local_value, *,
+                                local_visibility=None, scale=None, out=None, active_widths=None,
+                                visual_logit_bias=0., resolved_slots=False):
     q, pk, pv, slots, lk, lv = query, key_pages, value_pages, visual_slot_ids, local_key, local_value
     if q.ndim != 4 or pk.ndim != 4 or lk.ndim != 4 or pk.shape != pv.shape or lk.shape != lv.shape:
         raise ValueError("expected rank-four query and matching pairs of paged and local K/V")
@@ -116,19 +127,21 @@ def shared_visual_kv_attention(query, key_pages, value_pages, visual_slot_ids, l
             raise ValueError("out must be contiguous, non-gradient storage with query's shape, dtype and device")
         if out.numel() and any(t.numel() and out.untyped_storage().data_ptr() == t.untyped_storage().data_ptr() for t in inputs):
             raise ValueError("out must not alias the target pages, local KV, queries or metadata")
-    if active_widths is None:
-        valid = _valid_requests(slots, pages * page_size)
-    else:
-        visual_width, local_width = active_widths.unbind()
-        valid = _valid_requests(slots.masked_fill(torch.arange(slots.size(1), device=q.device) >= visual_width, -1),
-                                pages * page_size)
-        valid &= (visual_width >= 0) & (visual_width <= slots.size(1)) & (local_width >= 0) & (local_width <= nlocal)
-    capturing = False
-    if q.is_cuda:
-        with torch.cuda.device(q.device):
-            capturing = torch.cuda.is_current_stream_capturing()
-    if not capturing and not bool(valid.all()):
-        raise ValueError("visual slot IDs must be unique, in range or -1 padding and active widths must fit capacity")
+    valid = None
+    if not resolved_slots:
+        if active_widths is None:
+            valid = _valid_requests(slots, pages * page_size)
+        else:
+            visual_width, local_width = active_widths.unbind()
+            active_slots = slots.masked_fill(torch.arange(slots.size(1), device=q.device) >= visual_width, -1)
+            valid = _valid_requests(active_slots, pages * page_size)
+            valid &= (visual_width >= 0) & (visual_width <= slots.size(1)) & (local_width >= 0) & (local_width <= nlocal)
+        capturing = False
+        if q.is_cuda:
+            with torch.cuda.device(q.device):
+                capturing = torch.cuda.is_current_stream_capturing()
+        if not capturing and not bool(valid.all()):
+            raise ValueError("visual slot IDs must be unique, in range or -1 padding and active widths must fit capacity")
     if not out.numel():
         return out
     if q.is_cuda:
@@ -139,3 +152,7 @@ def shared_visual_kv_attention(query, key_pages, value_pages, visual_slot_ids, l
     else:
         out.copy_(_reference(q, pk, pv, slots, lk, lv, local_visibility, float(scale), float(visual_logit_bias)))
     return out
+
+
+# Only request binders and their graph staging buffers supply resolved slots.
+_resolved_visual_kv_attention = partial(_shared_visual_kv_attention, resolved_slots=True)

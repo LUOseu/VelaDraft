@@ -286,6 +286,7 @@ class VisualShardSpec:
     local_visibility: torch.Tensor
     chunk_rows: int = 256
     group: torch.distributed.ProcessGroup | None = None
+    fused_visual: bool = False
 
 
 @dataclass(frozen=True)

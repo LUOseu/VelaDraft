@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Prepare, execute and audit the from-scratch borrowed/projected KV comparison."""
+"""Prepare, run, and audit matched visual KV training and time-to-quality campaigns."""
 
 from argparse import ArgumentParser
 from functools import cache
 import json
+import math
 from pathlib import Path
 import random
 import subprocess
@@ -12,6 +13,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from scripts.benchmark_shared_visual_generate import heldout_panel
+from scripts import p0_time_to_quality as ttq
 from vlm_dflash.config import load_config
 from vlm_dflash.data.sharegpt import load_sharegpt, row_image_paths, row_is_multi_turn
 from vlm_dflash.utils import read_json, read_jsonl, sha256_file, sha256_json
@@ -21,10 +23,19 @@ PANELS = ("ocrbench", "chartqa", "allava")
 ARMS = ("projected", "borrowed")
 EVAL_ARMS = {"projected": "projected_budget", "borrowed": "borrowed_sdpa"}
 EVAL_BACKENDS = {"projected": "sdpa", "borrowed": "gathered_sdpa"}
+SCALED_ARMS = {"projected_full": ("projected_kv", "full", False),
+               "projected_topk": ("projected_budget", "topk_attn", False),
+               "borrowed_full": ("borrowed_sdpa", "full", True),
+               "borrowed_topk": ("borrowed_sdpa", "topk_attn", True)}
+MILESTONES = (25, 50, 75, 100)
+DEEP_LAYERS = ("24", "28", "33")
 MIN_TRAIN = 10_000
 MIN_PANEL = 100
 SOURCES = ("scripts/init_dflash_reference.py", "scripts/benchmark_shared_visual_generate.py", "vlm_dflash/cli.py",
            "vlm_dflash/dflash/train_opd.py", "vlm_dflash/dflash/on_policy.py", "vlm_dflash/serving/shared_visual_proposer.py")
+SCALED_SOURCES = ("scripts/run_p0_borrowed_pair.py", "scripts/p0_time_to_quality.py", "scripts/run_p0_competitors.py",
+                  "vlm_dflash/target/branch_scoring.py", "vlm_dflash/target/teacher_prefill_cache.py",
+                  "vlm_dflash/target/visual_probe.py")
 
 
 def _panel_fingerprint(panel):
@@ -54,6 +65,87 @@ def _source_coverage(rows):
             "chart": sum("chart" in label for label in labels)}
 
 
+def _coverage_summary(ids, eligible_ids):
+    eligible = set(eligible_ids)
+    if not eligible:
+        raise ValueError("The planned training workload is empty.")
+    width = len(eligible)
+    for index in range(0, len(ids), width):
+        epoch = ids[index:index + width]
+        if set(epoch) - eligible or len(set(epoch)) != len(epoch):
+            raise ValueError(f"Training epoch {index // width + 1} recorded an unknown or duplicate supervised ID.")
+    epochs, remainder = divmod(len(ids), width)
+    return {"references": len(ids), "distinct_references": len(set(ids)), "complete_epochs": epochs,
+            "next_epoch_references": remainder}
+
+
+def _scaled_options(args, eligible_count):
+    fields = ("grad_accumulation_steps", "anchors", "epochs", "gpu_hour_budget", "reference_prefill_cache",
+              "quality_target", "common_preparation_receipt")
+    if not (getattr(args, "scaled", False) or any(getattr(args, name, None) is not None for name in fields)):
+        return None
+    if args.steps is not None:
+        raise ValueError("Scaled P0 uses --epochs to set the optimizer horizon. Omit --steps.")
+    accumulation = getattr(args, "grad_accumulation_steps", None)
+    anchors = getattr(args, "anchors", None)
+    epochs = getattr(args, "epochs", None)
+    budget = getattr(args, "gpu_hour_budget", None)
+    cache_dir = getattr(args, "reference_prefill_cache", None)
+    quality_target = getattr(args, "quality_target", None)
+    accumulation = 8 if accumulation is None else accumulation
+    anchors = 32 if anchors is None else anchors
+    epochs = 1 if epochs is None else epochs
+    if min(accumulation, anchors, epochs) < 1:
+        raise ValueError("Gradient accumulation, anchors, and epochs must be positive.")
+    if budget is not None and (not math.isfinite(budget) or budget <= 0):
+        raise ValueError("The GPU-hour budget must be finite and positive.")
+    if quality_target is not None and (not math.isfinite(quality_target) or quality_target <= 0):
+        raise ValueError("The AL quality target must be finite and positive.")
+    refs = eligible_count * epochs
+    return {"steps": (refs + accumulation - 1) // accumulation, "planned_training_references": refs,
+            "grad_accumulation_steps": accumulation, "anchors": anchors, "epochs": epochs,
+            "reference_prefill_cache": str(cache_dir.resolve()) if cache_dir else None,
+            "quality_target": quality_target,
+            "milestones": {str(pct): budget * (pct / 100) for pct in MILESTONES} if budget is not None else {}}
+
+
+def _scaled_commands(config, train_root, work, args, options, validation):
+    init = work / "random-init.pt"
+    common = ["--config", str(config), "--set", "drafter.attention_backend=sdpa", "--set", f"train.seed={args.seed}",
+              "--set", f"train.grad_accumulation_steps={options['grad_accumulation_steps']}"]
+    commands = {"init": ["scripts/init_dflash_reference.py", *common, "--seed", str(args.seed), "--output", str(init)]}
+    train = ["-m", "vlm_dflash", "train-opd", *common, "--dataset-run", str(train_root), "--checkpoint", str(init),
+             "--objective", "reference_ce", "--teacher-hidden-capture", "selected", "--anchors", str(options["anchors"]),
+             "--steps", str(options["steps"])]
+    if options["reference_prefill_cache"]:
+        train.extend(["--reference-prefill-cache", options["reference_prefill_cache"]])
+        commands["prepare-reference-cache"] = [*train, "--run-dir", str(work / "cache-preparation"),
+            "--borrowed-visual-layers", *DEEP_LAYERS, "--borrowed-visual-budget", "0", "--visual-selection", "full",
+            "--borrowed-anchor-execution", "packed", "--prepare-reference-prefill-cache"]
+    eval_stages = {}
+    for arm, (key, selection, borrowed) in SCALED_ARMS.items():
+        budget = str(args.visual_budget) if selection == "topk_attn" else "0"
+        controls = ["--visual-selection", selection]
+        if borrowed:
+            controls.extend(["--borrowed-visual-layers", *DEEP_LAYERS, "--borrowed-anchor-execution", "packed",
+                             "--borrowed-visual-budget", budget])
+        elif selection == "topk_attn":
+            controls.extend(["--projected-visual-budget", budget])
+        commands[f"train-{arm}"] = [*train, "--run-dir", str(work / arm), "--save-every", "500", *controls]
+        for panel, panel_plan in validation.items():
+            for milestone in (*options["milestones"], "final"):
+                stage = f"eval-{arm}-{panel}" if milestone == "final" else f"eval-{arm}-{panel}-{milestone}"
+                eval_stages[stage] = {"arm": arm, "panel": panel, "milestone": milestone}
+                controls = ["--visual-selection", selection]
+                if selection == "topk_attn":
+                    controls.extend(["--visual-limit", budget])
+                commands[stage] = ["scripts/benchmark_shared_visual_generate.py", *common,
+                    "--dataset-run", panel_plan["path"], "--output", str(work / f"{stage.removeprefix('eval-')}.json"),
+                    "--target-layer-ids", *DEEP_LAYERS, "--limit", str(args.panel_size), "--new-tokens", "128",
+                    "--draft-attention-backend", "sdpa", "--warmup", "0", *controls, "--arms", key]
+    return commands, eval_stages
+
+
 def prepare(args):
     config, train_root, work = (p.resolve() for p in (args.config, args.train, args.work))
     manifest = work / "plan.json"
@@ -66,7 +158,7 @@ def prepare(args):
     rows_path, meta = train_root / "regen/target_data.jsonl", train_root / "data/meta.json"
     rows, media = load_sharegpt(rows_path, meta_path=meta)
     eligible = [row for row in rows if _eligible(row, seq_length)]
-    eligible_ids = {row.get("id") for row in eligible}
+    eligible_ids = [row.get("id") for row in eligible]
     if None in eligible_ids or len({row.get("id") for row in rows}) != len(rows):
         raise ValueError("P0 requires unique training sample IDs.")
     if len(eligible_ids) < MIN_TRAIN:
@@ -84,8 +176,11 @@ def prepare(args):
         if train_media & panel_images:
             raise ValueError(f"P0 train and {panel_name} share image bytes.")
         validation[panel_name] = {"path": str(path), "provenance": provenance, "fingerprint": _panel_fingerprint(prompt_rows)}
-    steps = args.steps if args.steps is not None else len(eligible_ids)
-    if steps < MIN_TRAIN:
+    scaled = _scaled_options(args, len(eligible_ids))
+    if scaled and any(not row_image_paths(row, media) for row in eligible):
+        raise ValueError("Scaled P0 requires an image for every eligible regenerated training row.")
+    steps = scaled["steps"] if scaled else args.steps if args.steps is not None else len(eligible_ids)
+    if not scaled and steps < MIN_TRAIN:
         raise ValueError(f"At least {MIN_TRAIN:,} one-reference updates are needed for P0.")
     init = work / "random-init.pt"
     common = ["--config", str(config), "--set", "drafter.attention_backend=sdpa", "--set", f"train.seed={args.seed}"]
@@ -112,6 +207,15 @@ def prepare(args):
             "source_sha256": {path: digest(ROOT / path) for path in SOURCES},
             "validation": validation, "steps": steps, "visual_budget": args.visual_budget,
             "panel_size": args.panel_size, "initialization": {"mode": "random", "seed": args.seed}, "commands": commands}
+    if scaled:
+        commands, eval_stages = _scaled_commands(config, train_root, work, args, scaled, validation)
+        plan.update(scaled, commands=commands, evaluation_stages=eval_stages, eligible_train_ids=eligible_ids)
+        plan["source_sha256"].update({path: digest(ROOT / path) for path in SCALED_SOURCES})
+        common_receipt = getattr(args, "common_preparation_receipt", None)
+        if common_receipt is not None:
+            receipt = common_receipt.resolve()
+            plan["common_preparation_receipt"] = {"path": str(receipt), "sha256": digest(receipt)}
+            _common_preparation_seconds(plan)
     work.mkdir(parents=True, exist_ok=True)
     with manifest.open("x") as output:
         json.dump(plan, output, indent=2, sort_keys=True)
@@ -119,26 +223,180 @@ def prepare(args):
     print(manifest)
 
 
-def run_stage(work, stage, *, resume=False):
-    work = work.resolve()
-    plan = read_json(work / "plan.json")
+def _assert_plan_inputs(plan):
     if (sha256_file(plan["config_path"]) != plan["config_sha256"]
             or any(sha256_file(plan[f"train_{kind}_path"]) != plan[f"train_{kind}_sha256"] for kind in ("rows", "meta"))
             or any(sha256_file(ROOT / path) != digest for path, digest in plan["source_sha256"].items())):
         raise ValueError("The planned training manifest or source changed.")
-    if stage.startswith("eval-"):
-        _, arm, panel = stage.split("-")
-        _verified_training(work, plan, arm)
-        panel_plan = plan["validation"][panel]
-        prompts, _, provenance = heldout_panel(Path(panel_plan["path"]), plan["panel_size"])
-        if provenance != panel_plan["provenance"] or _panel_fingerprint(prompts) != panel_plan["fingerprint"]:
-            raise ValueError("The planned held-out split changed.")
-    command = plan["commands"][stage]
+
+
+def _assert_panel_inputs(plan, panel):
+    panel_plan = plan["validation"][panel]
+    prompts, _, provenance = heldout_panel(Path(panel_plan["path"]), plan["panel_size"])
+    if provenance != panel_plan["provenance"] or _panel_fingerprint(prompts) != panel_plan["fingerprint"]:
+        raise ValueError("The planned held-out split changed.")
+
+
+def _allocation_path(work, stage):
+    return work / "allocations" / f"{stage}.json"
+
+
+def _common_preparation_seconds(plan):
+    receipt = plan.get("common_preparation_receipt")
+    if receipt is None:
+        return 0.0
+    if sha256_file(receipt["path"]) != receipt["sha256"]:
+        raise ValueError("The common regeneration allocation receipt changed.")
+    allocation = read_json(receipt["path"])
+    ttq.gpu_seconds(allocation, artifact=Path(plan["train_rows_path"]))
+    return ttq.gpu_seconds(allocation)
+
+
+def _shared_preparation(work, plan):
+    common = _common_preparation_seconds(plan)
+    if not plan["reference_prefill_cache"]:
+        return {"wall_seconds": 0.0, "gpu_seconds": common}
+    path = Path(plan["reference_prefill_cache"]) / "manifest.json"
+    manifest = read_json(path)
+    if manifest.get("committed") is not True or not 0 < manifest["wall_seconds"] < math.inf:
+        raise ValueError("The shared reference preparation manifest is incomplete or does not record its duration.")
+    receipt = read_json(_allocation_path(work, "prepare-reference-cache"))
+    ttq.gpu_seconds(receipt, artifact=path)
+    return {"wall_seconds": manifest["wall_seconds"], "gpu_seconds": common + ttq.gpu_seconds(receipt)}
+
+
+def _time_thresholds(work, plan):
+    prep = _shared_preparation(work, plan)
+    budgets = [plan["milestones"][str(pct)] for pct in MILESTONES if str(pct) in plan["milestones"]]
+    return dict(zip(map(str, MILESTONES), ttq.training_clock(budgets, shared_gpu_seconds=prep["gpu_seconds"],
+                                                          train_gpu_count=1)))
+
+
+def _time_flags(work, plan):
+    targets = _time_thresholds(work, plan)
+    if not targets:
+        return []
+    return ["--time-budget-seconds", str(targets["100"]), "--time-milestones-seconds", *map(str, targets.values())]
+
+
+def _run_scaled_stage(work, plan, stage, command):
+    if stage == "init":
+        subprocess.run(command, cwd=ROOT, check=True)
+        return
+    cfg = load_config(plan["config_path"])
+    train_device = str((cfg.get("train") or {}).get("device", "cuda:0")).strip().lower()
+    if train_device.split(":", 1)[0] != "cuda":
+        raise ValueError("Scaled GPU-hour measurements require a CUDA training allocation.")
+    artifact_dir = artifact_pattern = None
+    if stage == "prepare-reference-cache":
+        artifact_dir, artifact_pattern = Path(plan["reference_prefill_cache"]), "manifest.json"
+    elif stage.startswith("train-"):
+        command.extend(_time_flags(work, plan))
+        artifact_dir, artifact_pattern = work / stage.removeprefix("train-") / "train", "ckpt_*.pt"
+    elif stage.startswith("eval-"):
+        evaluation = plan["evaluation_stages"][stage]
+        _assert_panel_inputs(plan, evaluation["panel"])
+        arm, milestone = evaluation["arm"], evaluation["milestone"]
+        training = _scaled_training(work, plan, arm)
+        path, step, _ = _scaled_checkpoint(work, plan, arm, milestone, training, _time_thresholds(work, plan))
+        if path is None:
+            raise ValueError(f"The {arm} arm has no checkpoint at {milestone}% of the budget; evaluate final instead.")
+        _verify_scaled_checkpoint(work, plan, arm, path, step)
+        command.extend(["--checkpoint", str(path)])
+        artifact_dir, artifact_pattern = work, f"{stage.removeprefix('eval-')}.json"
+    ttq.measure(command, cwd=ROOT, receipt_path=_allocation_path(work, stage), gpu_count=1,
+                artifact_dir=artifact_dir, artifact_pattern=artifact_pattern)
+
+
+def run_stage(work, stage, *, resume=False):
+    work = work.resolve()
+    plan = read_json(work / "plan.json")
+    _assert_plan_inputs(plan)
+    if stage not in plan["commands"]:
+        raise ValueError(f"Unknown P0 stage {stage!r}. Check the commands in plan.json.")
+    command = [sys.executable, *plan["commands"][stage]]
     if resume:
         if not stage.startswith("train-"):
             raise ValueError("Only training stages can resume.")
-        command = [*command, "--resume"]
-    subprocess.run([sys.executable, *command], cwd=ROOT, check=True)
+        command.append("--resume")
+    if "evaluation_stages" in plan:
+        _run_scaled_stage(work, plan, stage, command)
+        return
+    if stage.startswith("eval-"):
+        _, arm, panel = stage.split("-")
+        _verified_training(work, plan, arm)
+        _assert_panel_inputs(plan, panel)
+    subprocess.run(command, cwd=ROOT, check=True)
+
+
+def _scaled_training(work, plan, arm):
+    directory = work / arm / "train"
+    rows = read_jsonl(directory / "train_log.jsonl")
+    summary = read_json(directory / "train_summary.json")
+    if (not rows or [row["step"] for row in rows] != list(range(1, len(rows) + 1))
+            or len(rows) > plan["steps"] or len(rows) != summary["stopped_at"]
+            or summary["stop_reason"] not in ("steps", "time_budget")
+            or (summary["stop_reason"] == "steps" and len(rows) != plan["steps"])):
+        raise ValueError(f"The {arm} training journal does not match the planned optimizer horizon.")
+    accumulation = plan["grad_accumulation_steps"]
+    workload = [(item["id"], item["anchor_count"], item["supervised_reference_slots"])
+                for row in rows for item in row["micro_batches"]]
+    if (any(len(row["micro_batches"]) != accumulation for row in rows)
+            or any(not 0 < anchors <= plan["anchors"] or slots < anchors for _, anchors, slots in workload)):
+        raise ValueError(f"The {arm} training journal disagrees with the planned batch or supervision.")
+    coverage = _coverage_summary([item[0] for item in workload], plan["eligible_train_ids"])
+    if summary["stop_reason"] == "steps" and coverage["complete_epochs"] < plan["epochs"]:
+        raise ValueError(f"The {arm} arm finished its scheduler horizon without completing all planned epochs.")
+    return {"rows": rows, "summary": summary, "workload": workload,
+            "receipt": read_json(_allocation_path(work, f"train-{arm}"))}
+
+
+def _scaled_checkpoint(work, plan, arm, milestone, training, thresholds):
+    directory = work / arm / "train"
+    if milestone == "final":
+        path = directory / "ckpt_final.pt"
+        ttq.gpu_seconds(training["receipt"], artifact=path)
+        return path, len(training["rows"]), ttq.gpu_seconds(training["receipt"])
+    target = thresholds[milestone]
+    entries = [item for row in training["rows"] for item in row.get("time_milestones", ())
+               if item["target_seconds"] == target]
+    if not entries:
+        return None, None, None
+    (entry,) = entries
+    step = entry["step"]
+    name = f"ckpt_step{step:07d}.pt"
+    elapsed = training["rows"][step - 1]["completed_update_wall_seconds"]
+    previous_elapsed = training["rows"][step - 2]["completed_update_wall_seconds"] if step > 1 else 0.0
+    if (entry["checkpoint"] != name or not previous_elapsed < target <= elapsed
+            or entry["completed_update_wall_seconds"] != elapsed):
+        raise ValueError(f"The {arm}/{milestone} checkpoint does not match its synchronized update threshold.")
+    path = directory / name
+    return path, step, ttq.gpu_seconds(training["receipt"], artifact=path)
+
+
+def _verify_scaled_checkpoint(work, plan, arm, path, step):
+    import torch
+
+    checkpoint = torch.load(path, mmap=True, weights_only=True, map_location="cpu")
+    parent = checkpoint["base_checkpoint"]
+    options = checkpoint["on_policy_training"]
+    _, selection, borrowed = SCALED_ARMS[arm]
+    borrowed_options = options.get("borrowed_visual_kv")
+    invalid_borrowed = (not borrowed_options or borrowed_options["visual_budget"] != (0 if selection == "full" else plan["visual_budget"])
+                        or borrowed_options["target_layer_ids"] != list(map(int, DEEP_LAYERS))
+                        or borrowed_options["anchor_execution"] != "packed") if borrowed else borrowed_options is not None
+    expected_projected = plan["visual_budget"] if not borrowed and selection == "topk_attn" else None
+    expected_cache = sha256_file(Path(plan["reference_prefill_cache"]) / "manifest.json") if plan["reference_prefill_cache"] else None
+    if (parent["initialization"] != plan["initialization"] or parent["sha256"] != sha256_file(work / "random-init.pt")
+            or options["initial_step"] != 0 or checkpoint["step"] != step
+            or checkpoint["objective_profile"] != "reference_ce" or options["steps"] != plan["steps"]
+            or options["anchors"] != plan["anchors"] or options["references_per_update"] != plan["grad_accumulation_steps"]
+            or options.get("visual_selection") != selection or options.get("projected_visual_budget") != expected_projected
+            or invalid_borrowed
+            or options.get("reference_prefill_cache_sha256") != expected_cache):
+        raise ValueError(f"The {arm} weights do not match their planned training settings and initialization.")
+    return {"step": checkpoint["step"], "sha256": sha256_file(path), "identity": checkpoint["identity"],
+            "feature_source_digest": checkpoint["feature_source_digest"], "config_sha256": options["config_sha256"]}
 
 
 def _verified_training(work, plan, arm):
@@ -176,8 +434,158 @@ def _progress(rows):
     return sum(row[0] for row in rows) / sum(row[1] for row in rows)
 
 
+def _scaled_eval(work, plan, arm, panel, milestone, checkpoint):
+    stage = f"eval-{arm}-{panel}" if milestone == "final" else f"eval-{arm}-{panel}-{milestone}"
+    path = work / f"{stage.removeprefix('eval-')}.json"
+    receipt_path = _allocation_path(work, stage)
+    if not path.is_file() or not receipt_path.is_file():
+        return None
+    report = read_json(path)
+    if not report["complete"]:
+        return None
+    key, selection, borrowed = SCALED_ARMS[arm]
+    panel_plan = plan["validation"][panel]
+    expected_budget = plan["visual_budget"] if selection == "topk_attn" else None
+    if (not report["passed"] or report["checkpoint"]["step"] != checkpoint["step"]
+            or report["checkpoint"]["sha256"] != checkpoint["sha256"] or report["identity"] != checkpoint["identity"]
+            or report["arms"] != [key] or report["native_kv_target_layer_ids"] != list(map(int, DEEP_LAYERS))
+            or report["max_new_tokens"] != 128 or report["measured_pairs_per_prompt"] != 1
+            or report["visual_selection"] != selection or report["borrowed_visual_limit"] != expected_budget
+            or report["dataset"] != panel_plan["provenance"] or len(report["samples"]) != plan["panel_size"]
+            or _panel_fingerprint([(row, row["images"]) for row in report["samples"]]) != panel_plan["fingerprint"]):
+        raise ValueError(f"P0 evaluation controls differ for {arm}/{panel}/{milestone}.")
+    signature, result = [], []
+    backends = ["gathered_sdpa" if borrowed else "sdpa"] * 3
+    for sample in report["samples"]:
+        pair, = sample["pairs"]
+        rollout = pair[key]
+        if (rollout["tokens"] != sample["target_tokens"] or not rollout["cache_geometry_verified"]
+                or rollout["draft_attention_backends"] != backends or rollout["new_tokens"] != len(rollout["tokens"])
+                or rollout["verify_steps"] <= 0):
+            raise ValueError(f"P0 rollout did not match AR or the planned attention backend for {arm}/{panel}/{milestone}.")
+        signature.append((sample["id"], sample["images"], sample["prompt_tokens"], sample["prompt_token_ids_sha256"],
+                          sample["target_tokens"]))
+        result.append((rollout["new_tokens"], rollout["verify_steps"]))
+    counts = {"new_tokens": sum(item[0] for item in result), "verify_steps": sum(item[1] for item in result)}
+    counts["mean_al"] = _progress(result)
+    receipt = read_json(receipt_path)
+    ttq.gpu_seconds(receipt, artifact=path)
+    counts["evaluation_gpu_hours"] = ttq.gpu_seconds(receipt) / 3600
+    return counts, signature, result
+
+
+def _paired_quality_delta(projected, borrowed):
+    if any(panel not in projected or panel not in borrowed for panel in PANELS):
+        return None
+    panel_results, distributions = {}, []
+    for index, panel in enumerate(PANELS):
+        reference, treatment = projected[panel], borrowed[panel]
+        count = len(reference)
+        rng = random.Random(42 + index)
+        draws = []
+        for _ in range(4000):
+            indices = rng.choices(range(count), k=count)
+            draws.append(_progress([reference[i] for i in indices]) - _progress([treatment[i] for i in indices]))
+        distributions.append(draws)
+        ordered = sorted(draws)
+        panel_results[panel] = {"delta": _progress(reference) - _progress(treatment),
+                                "paired_image_95pct": [ordered[100], ordered[3899]]}
+    pooled = sorted(sum(draw) / len(PANELS) for draw in zip(*distributions, strict=True))
+    return {"panels": panel_results, "macro_delta": sum(p["delta"] for p in panel_results.values()) / len(PANELS),
+            "macro_paired_image_95pct": [pooled[100], pooled[3899]]}
+
+
+def _summarize_scaled(work, plan):
+    _assert_plan_inputs(plan)
+    report = {"quality_metric": "macro mean generated tokens per speculative verification round across held-out panels",
+              "requested_epochs": plan["epochs"], "planned_training_references": plan["planned_training_references"],
+              "target_al": plan["quality_target"], "arms": {}, "paired_comparisons": {}}
+    cache_enabled = bool(plan["reference_prefill_cache"])
+    if cache_enabled and not _allocation_path(work, "prepare-reference-cache").is_file():
+        return {**report, "status": "awaiting_shared_preparation"}
+    prep = _shared_preparation(work, plan)
+    report.update(shared_preparation_wall_seconds=prep["wall_seconds"], shared_preparation_gpu_hours=prep["gpu_seconds"] / 3600)
+    thresholds = _time_thresholds(work, plan)
+    scalars, expected_checkpoint, expected_workload = {}, None, None
+    signatures = {}
+    init_sha = sha256_file(work / "random-init.pt") if (work / "random-init.pt").is_file() else None
+    report["initial_checkpoint_sha256"] = init_sha
+    for arm in SCALED_ARMS:
+        directory = work / arm / "train"
+        if not (directory / "train_summary.json").is_file():
+            report["arms"][arm] = {"status": "awaiting_training"}
+            continue
+        training = _scaled_training(work, plan, arm)
+        all_work = training["workload"]
+        if expected_workload is not None:
+            paired_length = min(len(all_work), len(expected_workload))
+            if all_work[:paired_length] != expected_workload[:paired_length]:
+                raise ValueError(f"The {arm} arm used a different supervised sample order or amount of supervision.")
+        if expected_workload is None or len(all_work) > len(expected_workload):
+            expected_workload = all_work
+        points = {}
+        for milestone in (*thresholds, "final"):
+            nominal = plan["milestones"].get(milestone)
+            path, step, allocation = _scaled_checkpoint(work, plan, arm, milestone, training, thresholds)
+            if path is None:
+                points[milestone] = {"status": "budget_checkpoint_not_reached", "budget_gpu_hours": nominal}
+                continue
+            checkpoint = _verify_scaled_checkpoint(work, plan, arm, path, step)
+            comparison = {key: checkpoint[key] for key in ("identity", "feature_source_digest", "config_sha256")}
+            if expected_checkpoint is not None and comparison != expected_checkpoint:
+                raise ValueError("The P0 checkpoints used different teachers, configs or feature sources.")
+            expected_checkpoint = comparison
+            update_seconds = training["rows"][step - 1]["completed_update_wall_seconds"]
+            train_hours = (prep["gpu_seconds"] + allocation) / 3600
+            workload = all_work[:step * plan["grad_accumulation_steps"]]
+            point = {"optimizer_updates": step, "checkpoint_sha256": checkpoint["sha256"], "budget_gpu_hours": nominal,
+                     "training_gpu_hours": allocation / 3600, "allocated_gpu_hours_to_checkpoint": train_hours,
+                     "completed_update_wall_seconds": update_seconds, "gpu_hour_budget_overshoot":
+                         max(0.0, train_hours - nominal) if nominal is not None else None,
+                     "coverage": _coverage_summary([item[0] for item in workload], plan["eligible_train_ids"]),
+                     "panels": {}}
+            for panel in PANELS:
+                evaluated = _scaled_eval(work, plan, arm, panel, milestone, checkpoint)
+                if evaluated is None:
+                    continue
+                counts, signature, paired_rows = evaluated
+                if panel in signatures and signature != signatures[panel]:
+                    raise ValueError(f"P0 samples used different prompts or target outputs for {panel}.")
+                signatures[panel] = signature
+                point["panels"][panel] = counts
+                scalars.setdefault(milestone, {}).setdefault(arm, {})[panel] = paired_rows
+            if len(point["panels"]) == len(PANELS):
+                point["macro_mean_al"] = sum(item["mean_al"] for item in point["panels"].values()) / len(PANELS)
+                point["gpu_hours_through_evaluation"] = train_hours + sum(
+                    item["evaluation_gpu_hours"] for item in point["panels"].values())
+            point["status"] = "evaluated" if len(point["panels"]) == len(PANELS) else "awaiting_evaluation"
+            points[milestone] = point
+        target = plan["quality_target"]
+        reached = [{"milestone": milestone, "macro_mean_al": point["macro_mean_al"],
+                    "allocated_gpu_hours_to_checkpoint": point["allocated_gpu_hours_to_checkpoint"],
+                    "gpu_hours_through_evaluation": point["gpu_hours_through_evaluation"]}
+                   for milestone, point in points.items() if target is not None and point.get("macro_mean_al", -math.inf) >= target]
+        report["arms"][arm] = {"status": "trained", "stop_reason": training["summary"]["stop_reason"], "points": points,
+                              "first_measured_quality_target": min(reached, key=lambda p: p["allocated_gpu_hours_to_checkpoint"], default=None)}
+    pairs = {"full_projection_minus_full_borrowed": ("projected_full", "borrowed_full"),
+             "topk_projection_minus_topk_borrowed": ("projected_topk", "borrowed_topk"),
+             "full_projection_minus_topk_projection": ("projected_full", "projected_topk")}
+    for milestone, arms in scalars.items():
+        comparisons = {name: _paired_quality_delta(arms[left], arms[right]) for name, (left, right) in pairs.items()
+                       if left in arms and right in arms}
+        report["paired_comparisons"][milestone] = {key: result for key, result in comparisons.items() if result is not None}
+    return report
+
+
 def summarize(work):
     plan = read_json(work / "plan.json")
+    if "evaluation_stages" in plan:
+        from scripts.run_p0_competitors import summarize_registered
+
+        result = _summarize_scaled(work, plan)
+        result["competitors"] = summarize_registered(work.resolve())
+        print(json.dumps(result, indent=2, sort_keys=True, allow_nan=False))
+        return
     verified = {arm: _verified_training(work, plan, arm) for arm in ARMS}
     if verified["projected"][:3] != verified["borrowed"][:3]:
         raise ValueError("The paired jobs used different configs, sources, reference order or supervision work.")
@@ -235,13 +643,21 @@ def main():
     for name in ("config", "train", *PANELS, "work"):
         create.add_argument(f"--{name}", type=Path, required=True)
     create.add_argument("--steps", type=int)
+    create.add_argument("--scaled", action="store_true", help="Launch the full-context and attention top-k matrix.")
+    create.add_argument("--grad-accumulation-steps", type=int)
+    create.add_argument("--anchors", type=int)
+    create.add_argument("--epochs", type=int)
+    create.add_argument("--gpu-hour-budget", type=float, help="Charge shared preparation to each arm and evaluate four budget milestones.")
+    create.add_argument("--reference-prefill-cache", type=Path)
+    create.add_argument("--common-preparation-receipt", type=Path,
+                        help="Measured GPU allocation that produced the shared regenerated references.")
+    create.add_argument("--quality-target", type=float, help="Prespecify the held-out macro AL threshold for time to quality.")
     create.add_argument("--visual-budget", type=int, default=128)
     create.add_argument("--panel-size", type=int, default=MIN_PANEL)
     create.add_argument("--seed", type=int, default=42)
     execute = sub.add_parser("run")
     execute.add_argument("--work", type=Path, required=True)
-    execute.add_argument("--stage", required=True, choices=("init", *(f"train-{arm}" for arm in ARMS),
-                                                           *(f"eval-{arm}-{panel}" for arm in ARMS for panel in PANELS)))
+    execute.add_argument("--stage", required=True, help="Stage name from the prepared plan.json.")
     execute.add_argument("--resume", action="store_true")
     collect = sub.add_parser("summarize")
     collect.add_argument("--work", type=Path, required=True)

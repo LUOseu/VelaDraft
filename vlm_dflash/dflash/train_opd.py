@@ -23,7 +23,7 @@ from ..dspark.model import Qwen3DSparkDraftModel
 from ..dspark.on_policy import MarkovDraftBlock, confidence_objective
 from ..objectives import resolve_recipe
 from ..provenance import assert_identity, identity_from_contract
-from ..target.branch_scoring import prefill_branch_teacher, score_teacher_branches
+from ..target.branch_scoring import prefill_branch_teacher, prefill_prompt_route, score_teacher_branches
 from ..target.branch_scoring_gdn import (
     GDN_MODEL_TYPES,
     GDNBranchState,
@@ -34,7 +34,7 @@ from ..target.branch_scoring_gdn import (
 from ..target.load import load_target, require_single_device_target
 from ..target.sample_capture import extend_mm_token_type_ids, prepare_sample_record
 from ..target.video_inputs import chunked_vision_rope, load_video_panel, prepare_video_reference
-from ..target.teacher_prefill_cache import VideoTeacherPrefillCache, video_file_stamp
+from ..target.teacher_prefill_cache import ReferencePrefillCache, ReferencePrefillTransfer, VideoTeacherPrefillCache, video_file_stamp
 from ..target.visual_probe import SinglePassVisualProbe, visual_probe_from_config
 from ..utils import append_jsonl, read_jsonl, sha256_file, sha256_json, write_json
 from .factory import model_attention_implementation
@@ -150,10 +150,11 @@ def _reference_ce_rows(ids, anchors, loss_mask, horizon):
 
 
 def _prefill(model, model_inputs, candidates, probe_config, priority, *, replay_anchors, hidden_layer_ids=None,
-             mlp_chunk_rows=0):
+             mlp_chunk_rows=0, branch_tail_rows=0):
     prefill = (partial(prefill_gdn_branch_teacher, anchors=replay_anchors)
                if model.config.model_type in GDN_MODEL_TYPES
-               else partial(prefill_branch_teacher, hidden_layer_ids=hidden_layer_ids, mlp_chunk_rows=mlp_chunk_rows))
+               else partial(prefill_branch_teacher, hidden_layer_ids=hidden_layer_ids, mlp_chunk_rows=mlp_chunk_rows,
+                            **({"branch_tail_rows": branch_tail_rows} if branch_tail_rows else {})))
     if not priority:
         return prefill(model, model_inputs), None
     ids = model_inputs["input_ids"][0]
@@ -171,25 +172,42 @@ def _prefill(model, model_inputs, candidates, probe_config, priority, *, replay_
     return state, 1 + priority * proxy.to(ids.device)
 
 
+def _selected_visual(state, selection, budget):
+    if selection == "topk_attn":
+        if state.visual_ranking is None:
+            raise ValueError("Top-K selection requires a final-prompt attention ranking.")
+        return state.visual_ranking[:budget].sort().values
+    rows = (~state.text_mask).nonzero().flatten()
+    return rows if selection == "full" else rows[:budget]
+
+
 def _borrowed_anchor_states(draft, target, state, ids, anchors, *, horizon, options):
     from ..serving.shared_visual_proposer import (
-        _BorrowedVisualRound, _draft_round, _native_pages, _validate_borrowed_reference, _visual_slots,
+        _BorrowedVisualRound, _draft_round, _native_pages, _validate_borrowed_reference,
     )
 
     _validate_borrowed_reference(draft, target, state, ids)
     if not state.text_mask[anchors].all():
         raise ValueError("Borrowed visual KV requires known text anchors.")
     seq = ids.size(1)
-    pages = _native_pages(draft, target, state.past_key_values, options["target_layer_ids"], seq=seq, device=ids.device)
-    # The first N images in physical order also determine the first N visible
-    # rows at every shorter prefix. Future positions remain invisible.
-    slots = _visual_slots(~state.text_mask, seq, None)[:, :options["visual_budget"]]
+    slots = _selected_visual(state, options.get("visual_selection", "prefix"), options["visual_budget"])[None]
+    compact = state.native_visual_kv is not None
+    if compact:
+        pages = tuple(state.native_visual_kv[layer] for layer in options["target_layer_ids"])
+        visual_rows = (~state.text_mask).nonzero().flatten()
+    else:
+        pages = _native_pages(draft, target, state.past_key_values, options["target_layer_ids"], seq=seq, device=ids.device)
     if options.get("anchor_execution") == "packed":
         end = anchors.max()
         visible = torch.arange(seq, device=ids.device) < end
         text = (state.text_mask & visible).nonzero().flatten()
         slots = slots[:, slots[0] < end]
-        return _packed_anchor_states(draft, target, state, ids, anchors, text, horizon=horizon, pages=pages, slots=slots)
+        page_slots = torch.searchsorted(visual_rows, slots) if compact else slots
+        return _packed_anchor_states(draft, target, state, ids, anchors, text, horizon=horizon, pages=pages,
+                                     slots=slots, page_slots=page_slots,
+                                     frozen_visual_backward=options.get("frozen_visual_backward", False))
+    if compact:
+        raise ValueError("A compact reference cache requires packed borrowed anchors.")
     rows = []
     for anchor in anchors.tolist():
         text = state.text_mask[:anchor].nonzero().flatten()
@@ -200,7 +218,7 @@ def _borrowed_anchor_states(draft, target, state, ids, anchors, *, horizon, opti
     return torch.cat(rows)
 
 
-def _projected_anchor_states(draft, target, state, ids, anchors, *, horizon, budget):
+def _projected_anchor_states(draft, target, state, ids, anchors, *, horizon, budget, selection="prefix"):
     from ..serving.shared_visual_proposer import _validate_borrowed_reference
 
     _validate_borrowed_reference(draft, target, state, ids)
@@ -208,12 +226,14 @@ def _projected_anchor_states(draft, target, state, ids, anchors, *, horizon, bud
         raise ValueError("Budgeted projection requires known text anchors.")
     visible = torch.arange(ids.size(1), device=ids.device) < anchors.max()
     text = (state.text_mask & visible).nonzero().flatten()
-    visual = (~state.text_mask & visible).nonzero().flatten()[:budget]
+    visual = _selected_visual(state, selection, budget)
+    visual = visual[visible[visual]]
     context = torch.cat((text, visual)).sort().values
     return _packed_anchor_states(draft, target, state, ids, anchors, context, horizon=horizon)
 
 
-def _packed_anchor_states(draft, target, state, ids, anchors, context, *, horizon, pages=None, slots=None):
+def _packed_anchor_states(draft, target, state, ids, anchors, context, *, horizon, pages=None, slots=None, page_slots=None,
+                          frozen_visual_backward=False):
     from ..serving.shared_visual_proposer import _BorrowedVisualRound
 
     block = draft.block_size
@@ -237,9 +257,12 @@ def _packed_anchor_states(draft, target, state, ids, anchors, context, *, horizo
     borrowed, attention_mask = None, None
     if pages is None:
         attention_mask = visibility[None, None]
+    elif frozen_visual_backward:
+        borrowed = _BorrowedVisualRound(pages, page_slots, materialize_reference=True, visibility=visibility,
+                                        frozen_prefix=(cutoff[:, 0], slots[0]))
     else:
         visibility = torch.cat((slots < cutoff, visibility), dim=1)
-        borrowed = _BorrowedVisualRound(pages, slots, materialize_reference=True, visibility=visibility)
+        borrowed = _BorrowedVisualRound(pages, page_slots, materialize_reference=True, visibility=visibility)
     output = draft(position_ids=positions, multimodal_position_ids=multimodal, target_hidden=target_hidden,
                    noise_embedding=embeddings, attention_mask=attention_mask, borrowed_visual_kv=borrowed)
     return output.reshape(anchors.numel(), block, -1)[:, 1:horizon + 1]
@@ -248,7 +271,7 @@ def _packed_anchor_states(draft, target, state, ids, anchors, context, *, horizo
 def _objective(model, draft, model_inputs, candidates, args, generator, probe_config, teacher_mode, backend, backward,
                *, borrowed_visual=None, contiguous_context=False, dspark_confidence_coef=0.0,
                teacher_hidden_capture="all", teacher_mlp_chunk_rows=0, cached_prefill=None, store_prefill=None,
-               reference_loss_mask=None):
+               reference_loss_mask=None, prefetched_state=None):
     ids = model_inputs["input_ids"]
     head = model.lm_head
     selector = getattr(draft, "candidate_selector", None)
@@ -262,16 +285,23 @@ def _objective(model, draft, model_inputs, candidates, args, generator, probe_co
         if mode == "on_policy_tv":
             replay_anchors = selected
     metrics = {}
+    selection = getattr(args, "visual_selection", "prefix")
     if cached_prefill is None:
-        state, priorities = _prefill(
-            model, model_inputs, candidates, probe_config, args.edr_visual_priority, replay_anchors=replay_anchors,
-            hidden_layer_ids=draft.target_layer_ids if teacher_hidden_capture == "selected" else None,
-            mlp_chunk_rows=teacher_mlp_chunk_rows,
-        )
+        hidden_layers = draft.target_layer_ids if teacher_hidden_capture == "selected" else None
+        if selection == "topk_attn":
+            state = prefill_prompt_route(model, model_inputs, candidates[0], args.visual_route_layers,
+                                         hidden_layer_ids=hidden_layers, mlp_chunk_rows=teacher_mlp_chunk_rows)
+            priorities = None
+        else:
+            reserve = count * args.branches * (horizon - 1) if mode == "on_policy_tv" and teacher_mode == "tree" else 0
+            state, priorities = _prefill(
+                model, model_inputs, candidates, probe_config, args.edr_visual_priority, replay_anchors=replay_anchors,
+                hidden_layer_ids=hidden_layers, mlp_chunk_rows=teacher_mlp_chunk_rows, branch_tail_rows=reserve,
+            )
         if store_prefill is not None:
             metrics["teacher_prefill_cache"] = store_prefill(state, priorities)
     else:
-        state, priorities = cached_prefill.restore(model, ids.device)
+        state, priorities = cached_prefill.restore(model, ids.device) if prefetched_state is None else (prefetched_state, None)
         metrics["teacher_prefill_cache"] = "hit"
     hybrid = isinstance(state, GDNBranchState)
     if hybrid:
@@ -285,8 +315,9 @@ def _objective(model, draft, model_inputs, candidates, args, generator, probe_co
         if borrowed_visual is not None:
             return _borrowed_anchor_states(draft, model, state, ids, anchors, horizon=horizon, options=borrowed_visual)
         projected_budget = getattr(args, "projected_visual_budget", None)
-        if projected_budget is not None:
-            return _projected_anchor_states(draft, model, state, ids, anchors, horizon=horizon, budget=projected_budget)
+        if projected_budget is not None or selection == "full":
+            return _projected_anchor_states(draft, model, state, ids, anchors, horizon=horizon, budget=projected_budget,
+                                            selection=selection)
         return draft_anchor_states(
             draft, model, state, ids, anchors, horizon=horizon, backend=backend, backward_mode=backward,
             contiguous_context=contiguous_context,
@@ -444,6 +475,8 @@ def _validate_args(args):
         raise ValueError("--time-budget-seconds must be finite and positive.")
     if any(not math.isfinite(t) or t <= 0 for t in getattr(args, "time_milestones_seconds", ())):
         raise ValueError("--time-milestones-seconds must contain finite positive values.")
+    if any(step < 1 or step > args.steps for step in getattr(args, "checkpoint_milestone_steps", ())):
+        raise ValueError("--checkpoint-milestone-steps must fall within the planned optimizer horizon.")
     if not math.isfinite(args.temperature) or args.temperature <= 0:
         raise ValueError("Branch training requires a finite positive temperature.")
     rope_chunk = getattr(args, "video_rope_chunk_rows", 0)
@@ -467,19 +500,29 @@ def _borrowed_visual_options(args):
     layers = getattr(args, "borrowed_visual_layers", None)
     budget = getattr(args, "borrowed_visual_budget", None)
     execution = getattr(args, "borrowed_anchor_execution", "serial")
+    frozen_backward = getattr(args, "borrowed_frozen_visual_backward", False)
     if layers is None and budget is None:
+        if frozen_backward:
+            raise ValueError("Frozen visual backward requires borrowed target K/V.")
         if execution != "serial":
             raise ValueError("--borrowed-anchor-execution requires borrowed visual KV training.")
         return None
     if not layers or budget is None:
         raise ValueError("Set --borrowed-visual-layers and --borrowed-visual-budget together.")
-    if budget < 1 or min(layers) < 0:
+    selection = getattr(args, "visual_selection", "prefix")
+    if (budget < 1 and (selection != "full" or budget != 0)) or min(layers) < 0:
         raise ValueError("Borrowed visual KV requires a positive budget and zero-based target layer indices.")
     if args.objective not in ("on_policy_tv", "off_policy_tv", "reference_ce"):
         raise ValueError("Borrowed visual KV training requires on_policy_tv, off_policy_tv or reference_ce.")
     options = {"target_layer_ids": list(layers), "visual_budget": budget, "selection": "first_prefix_image_rows"}
+    if selection != "prefix":
+        options.update(visual_selection=selection, selection=selection)
     if execution != "serial":
         options["anchor_execution"] = execution
+    if frozen_backward:
+        if execution != "packed":
+            raise ValueError("Frozen visual backward requires packed anchors.")
+        options["frozen_visual_backward"] = True
     return options
 
 
@@ -651,12 +694,14 @@ def run(args):
 def _run_locked(args, *, borrowed_visual=None):
     time_budget = getattr(args, "time_budget_seconds", None)
     milestone_targets = sorted(set(getattr(args, "time_milestones_seconds", ())))
+    step_milestones = sorted(set(getattr(args, "checkpoint_milestone_steps", ())))
     weights_only = getattr(args, "save_weights_only", False)
     checkpoint_policy = "weights_only" if weights_only else "resumable"
     cfg = apply_overrides(load_config(args.config), args.set)
     backend = validate_opd_config(cfg)
     algorithm = get_algorithm(cfg.get("algorithm"))
-    training_backend = "gathered_sdpa" if borrowed_visual is not None else backend
+    training_backend = ("frozen_visual_shard" if borrowed_visual and borrowed_visual.get("frozen_visual_backward")
+                        else "gathered_sdpa" if borrowed_visual is not None else backend)
     device = _shared_training_device(cfg)
     train = cfg.get("train") or {}
     drafter = cfg["drafter"]
@@ -668,10 +713,33 @@ def _run_locked(args, *, borrowed_visual=None):
     contract = resolve_contract(cfg["target"]["model"], contract_defaults_from_config(cfg))
     model_type = contract["target"]["model_type"]
     projected_budget = getattr(args, "projected_visual_budget", None)
+    selection = getattr(args, "visual_selection", "prefix")
+    reference_cache_path = getattr(args, "reference_prefill_cache", None)
+    prepare_reference_cache = getattr(args, "prepare_reference_prefill_cache", False)
+    route_layers = tuple(getattr(args, "visual_route_layers", (24, 28, 33)))
     if projected_budget is not None and (projected_budget < 1 or borrowed_visual is not None or backend != "sdpa"):
         raise ValueError("A projected visual budget requires a positive row count, SDPA and no borrowed visual KV.")
     if (projected_budget is not None or args.objective == "reference_ce") and (algorithm.name != "dflash" or model_type != "qwen3_vl"):
         raise ValueError("Budgeted projection and reference CE in train-opd require plain Qwen3-VL DFlash.")
+    if selection != "prefix" or reference_cache_path is not None:
+        if args.objective != "reference_ce" or backend != "sdpa":
+            raise ValueError("Full/Top-K selection and the shared cache require reference CE with SDPA.")
+    if selection == "topk_attn" and projected_budget is None and borrowed_visual is None:
+        raise ValueError("Top-K projected training requires a projected visual budget.")
+    if selection == "full" and (projected_budget is not None or (borrowed_visual is not None and borrowed_visual["visual_budget"])):
+        raise ValueError("Full visual selection does not accept a visual limit.")
+    if prepare_reference_cache and (reference_cache_path is None or args.resume):
+        raise ValueError("Cache preparation requires a destination and a fresh run.")
+    if reference_cache_path is not None and (
+        getattr(args, "teacher_prefill_cache_mib", 0) or (borrowed_visual and borrowed_visual.get("anchor_execution") != "packed")
+    ):
+        raise ValueError("The shared reference cache uses packed anchors and is independent of the native-video LRU.")
+    if selection == "topk_attn" or reference_cache_path is not None:
+        if (not route_layers or min(route_layers) < 0 or max(route_layers) >= contract["text"]["num_target_layers"]
+                or len(set(route_layers)) != len(route_layers)):
+            raise ValueError("Specify valid distinct verifier layers for the final-prompt routing probe.")
+        if reference_cache_path is not None and borrowed_visual and set(borrowed_visual["target_layer_ids"]) - set(route_layers):
+            raise ValueError("The shared cache must include every native borrowed visual layer.")
     video_panel = getattr(args, "video_panel", None)
     rope_chunk = getattr(args, "video_rope_chunk_rows", 0)
     mlp_chunk = getattr(args, "teacher_mlp_chunk_rows", 0)
@@ -754,6 +822,25 @@ def _run_locked(args, *, borrowed_visual=None):
         opts["borrowed_visual_kv"] = borrowed_visual
     if projected_budget is not None:
         opts["projected_visual_budget"] = projected_budget
+    if selection != "prefix":
+        opts["visual_selection"] = selection
+    if selection == "topk_attn":
+        opts["visual_route_layers"] = list(route_layers)
+    seq_len = int((cfg.get("capture") or {}).get("seq_length", 2048))
+    reference_cache = None
+    if reference_cache_path is not None:
+        cache_identity = {
+            "dataset_sha256": dataset_digest, "target": frozen_identity,
+            "hidden_layers": list(draft.target_layer_ids), "route_and_native_layers": list(route_layers),
+            "target_dtype": cfg["target"].get("dtype", "bfloat16"),
+            "target_attention_backend": cfg["target"].get("attn_implementation", "sdpa"),
+            "sequence_length": seq_len, "video_rope_chunk_rows": rope_chunk, "teacher_mlp_chunk_rows": mlp_chunk,
+        }
+        if not prepare_reference_cache:
+            reference_cache = ReferencePrefillCache(reference_cache_path, cache_identity)
+            opts["reference_prefill_cache_sha256"] = sha256_file(reference_cache.manifest_path)
+    if step_milestones:
+        opts["checkpoint_milestone_steps"] = step_milestones
     identity = {
         "config_sha256": sha256_json(cfg),
         "dataset_sha256": dataset_digest,
@@ -807,6 +894,25 @@ def _run_locked(args, *, borrowed_visual=None):
             raise ValueError("OPD resume requires the same native GDN decoder and kernels.")
     if model.get_input_embeddings().weight.dtype != dtype:
         raise ValueError("Use matching train.draft_dtype and target.dtype for the shared target head.")
+    reference_prepare = (partial(prepare_video_reference, processor, model, identity=frozen_identity) if video_panel is not None
+                         else partial(prepare_sample_record, processor, media_dir=media, seq_length=seq_len))
+    if prepare_reference_cache:
+        reference_cache = ReferencePrefillCache(reference_cache_path, cache_identity, create=True)
+        start = time.perf_counter()
+        for row in rows:
+            prepared = reference_prepare(row)
+            candidates = _select_anchors(prepared, args.objective, args.horizon)
+            if not candidates.numel():
+                continue
+            inputs = build_target_inputs(model, prepared, device)
+            with chunked_vision_rope(rope_chunk):
+                state = prefill_prompt_route(model, inputs, candidates[0], route_layers,
+                                             hidden_layer_ids=draft.target_layer_ids, mlp_chunk_rows=mlp_chunk)
+            reference_cache.save(row["id"], prepared, state, route_layers, hidden_layer_ids=draft.target_layer_ids)
+            del state, inputs
+        runtime.synchronize(device)
+        reference_cache.commit(time.perf_counter() - start)
+        return 0
     draft = draft.to(device=device, dtype=dtype).train()
     params = dict(draft.named_parameters())
     masters = {
@@ -916,8 +1022,22 @@ def _run_locked(args, *, borrowed_visual=None):
 
     ceiling = args.stop_after or args.steps
     prefill_cache = VideoTeacherPrefillCache(cache_mib << 20) if cache_mib else None
-    if video_panel is not None:
-        prepare = partial(prepare_video_reference, processor, model, identity=frozen_identity)
+    reference_transfer = ReferencePrefillTransfer(model, device) if reference_cache is not None else None
+    prepare = reference_prepare
+    if reference_cache is not None:
+        def prepare(row):
+            key = row["id"]
+            staged = reference_transfer.take(key)
+            if staged is not None:
+                entry, state = staged
+                return {**entry.prepared(), "prefetched_state": state}
+            if key in reference_cache.rows:
+                return reference_cache.get(key).prepared()
+            missing = reference_prepare(row)
+            if _select_anchors(missing, args.objective, args.horizon).numel():
+                raise ValueError(f"Committed reference cache is missing eligible sample {key!r}.")
+            return missing
+    elif video_panel is not None:
         if prefill_cache is not None:
             video_prepare = prepare
 
@@ -927,9 +1047,6 @@ def _run_locked(args, *, borrowed_visual=None):
                     return {"full_ids": entry.full_ids, "meta": entry.meta, "cached_prefill": entry}
                 stamp = video_file_stamp(row)
                 return {**video_prepare(row), "cache_source_stamp": stamp}
-    else:
-        seq_len = int((cfg.get("capture") or {}).get("seq_length", 2048))
-        prepare = partial(prepare_sample_record, processor, media_dir=media, seq_length=seq_len)
     backward = drafter.get("vela_backward", "atomic")
     contiguous_context = bool(drafter.get("vela_contiguous_context", False))
     print(
@@ -953,6 +1070,11 @@ def _run_locked(args, *, borrowed_visual=None):
             )
             candidates = candidates.to(device)
             cached_prefill = prepared.get("cached_prefill")
+            prefetched_state = prepared.get("prefetched_state")
+            if reference_transfer is not None and reference_transfer.stream is not None and micro + 1 < accumulation:
+                next_id = rows[next_training_row(cursor, len(rows), seed)]["id"]
+                if next_id in reference_cache.rows:
+                    reference_transfer.stage(next_id, reference_cache.get(next_id))
             cache_evictions_before = prefill_cache.evictions if prefill_cache is not None else 0
             store_prefill = None
             if cached_prefill is None:
@@ -966,7 +1088,8 @@ def _run_locked(args, *, borrowed_visual=None):
                         )
                     store_prefill = partial(prefill_cache.save, row, prepared, future_uses=future_uses)
             else:
-                inputs = {"input_ids": prepared["full_ids"].unsqueeze(0).to(device)}
+                inputs = {"input_ids": (prefetched_state.input_ids if prefetched_state is not None
+                                        else prepared["full_ids"].unsqueeze(0).to(device))}
             with chunked_vision_rope(rope_chunk):
                 loss, counts = _objective(
                     model, draft, inputs, candidates, args, rng, probe_config, teacher_mode, backend, backward,
@@ -974,6 +1097,7 @@ def _run_locked(args, *, borrowed_visual=None):
                     dspark_confidence_coef=dspark_confidence_coef, teacher_hidden_capture=teacher_hidden_capture,
                     teacher_mlp_chunk_rows=mlp_chunk,
                     cached_prefill=cached_prefill, store_prefill=store_prefill,
+                    prefetched_state=prefetched_state,
                     reference_loss_mask=prepared["meta"]["loss_mask"] if args.objective == "reference_ce" else None,
                 )
             if video_panel is not None:
@@ -1008,7 +1132,7 @@ def _run_locked(args, *, borrowed_visual=None):
         elapsed += wall_seconds
         crossed = [target for target in milestone_targets if previous_elapsed < target <= elapsed]
         budget_reached = time_budget is not None and elapsed >= time_budget
-        milestone_checkpoint = directory / f"ckpt_step{step:07d}.pt" if crossed else None
+        milestone_checkpoint = directory / f"ckpt_step{step:07d}.pt" if crossed or step in step_milestones else None
         milestones = [
             {
                 "target_seconds": target,
@@ -1024,6 +1148,7 @@ def _run_locked(args, *, borrowed_visual=None):
             "wall_seconds": wall_seconds,
             "completed_update_wall_seconds": elapsed,
             "time_milestones": milestones,
+            **({"milestone_checkpoint": milestone_checkpoint.name} if milestone_checkpoint is not None else {}),
             "peak_allocated_bytes": runtime.max_memory_allocated(device) if peak_reset else None,
             "grad_norm": float(norm),
             "cursor": cursor,
@@ -1081,6 +1206,7 @@ def _run_locked(args, *, borrowed_visual=None):
             "time_budget_seconds": time_budget,
             "time_budget_overshoot_seconds": max(0.0, elapsed - time_budget) if time_budget is not None else None,
             "time_milestones_seconds": milestone_targets,
+            **({"checkpoint_milestone_steps": step_milestones} if step_milestones else {}),
             "time_milestones": [item for record in records for item in record.get("time_milestones", ())],
             "objective": args.objective,
             "references_per_update": accumulation,

@@ -89,13 +89,21 @@ def validate_runtime_config(cfg: dict, *, require_devices: bool = False) -> None
         raise ValueError("visual_top_k and visual_sink_tokens require 0 <= sinks <= top_k")
     vela_backward = drafter.get("vela_backward", "atomic")
     if vela_backward not in ("atomic", "kv_owner") or (
-        vela_backward == "kv_owner" and (drafter.get("attention_backend") != "vela_attn" or top_k)
+        vela_backward == "kv_owner" and drafter.get("attention_backend") != "vela_attn"
     ):
-        raise ValueError("vela_backward=kv_owner requires exact vela_attn")
+        raise ValueError("vela_backward=kv_owner requires vela_attn")
     if top_k and drafter.get("attention_backend") != "vela_attn":
         raise ValueError("visual_top_k requires drafter.attention_backend=vela_attn")
     if drafter.get("vela_grouped_forward") and drafter.get("attention_backend") != "vela_attn":
         raise ValueError("vela_grouped_forward requires drafter.attention_backend=vela_attn")
+    if drafter.get("vela_forward_tile") is not None:
+        from .dflash.tri_attention import GROUPED_FORWARD_TILES
+
+        tile = drafter["vela_forward_tile"]
+        if isinstance(tile, (list, tuple)):
+            tile = tuple(tile)
+        if not drafter.get("vela_grouped_forward") or top_k or (tile != "auto" and tile not in GROUPED_FORWARD_TILES):
+            raise ValueError("vela_forward_tile requires grouped exact VelaAttn and a supported tile or 'auto'")
     if drafter.get("vela_contiguous_context") and drafter.get("attention_backend") != "vela_attn":
         raise ValueError("vela_contiguous_context requires drafter.attention_backend=vela_attn")
     from .dflash.visual_objective import validate_visual_objective

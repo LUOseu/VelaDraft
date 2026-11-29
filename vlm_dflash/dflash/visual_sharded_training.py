@@ -160,7 +160,7 @@ def _validate_batch(draft: Qwen3DFlashDraftModel, batch: VisualShardedBatch) -> 
         )
 
 
-def _sharded_forward(draft, batch, embed_tokens, positions, visual_chunk_rows, context_group=None):
+def _sharded_forward(draft, batch, embed_tokens, positions, visual_chunk_rows, context_group=None, *, fused_visual=False):
     context_positions = torch.cat((batch.visual_positions, batch.text_positions))
     context = batch.packed_hidden
     if context is None:
@@ -183,6 +183,7 @@ def _sharded_forward(draft, batch, embed_tokens, positions, visual_chunk_rows, c
         torch.cat((text_visible, noise_visible), dim=-1),
         visual_chunk_rows,
         context_group,
+        fused_visual,
     )
 
     mrope = None
@@ -215,6 +216,7 @@ def visual_sharded_train_step(
     context_group: dist.ProcessGroup | None = None,
     grad_bucket_bytes: int = 0,
     master_parameters: tuple[nn.Parameter, ...] | None = None,
+    fused_visual: bool = False,
 ) -> VisualShardedStep:
     """Run one globally normalized DFlash CE update across the default process group.
 
@@ -322,7 +324,8 @@ def visual_sharded_train_step(
     if pairs is not None:
         for param in trainable:
             param.grad = None
-    hidden = _sharded_forward(draft, batch, embed_tokens, positions, visual_chunk_rows, context_group)
+    hidden = _sharded_forward(draft, batch, embed_tokens, positions, visual_chunk_rows, context_group,
+                              fused_visual=fused_visual)
     hidden = hidden.view(
         batch.anchors.numel(), draft.block_size, draft.config.hidden_size
     )[:, 1:]

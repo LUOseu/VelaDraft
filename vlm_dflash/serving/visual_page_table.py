@@ -5,7 +5,7 @@ import operator
 
 import torch
 
-from .shared_visual_kv import shared_visual_kv_attention
+from .shared_visual_kv import _resolved_visual_kv_attention
 
 
 def _keep_first_visual_slots(slots):
@@ -89,5 +89,5 @@ def paged_visual_attention(query, cache, visual_positions, block_table, cutoffs,
     key_pages, value_pages = split_cache_pages(cache, layout=layout)
     slots = resolve_visual_slot_ids(visual_positions, block_table, cutoffs, block_size=key_pages.size(1),
                                     num_pages=key_pages.size(0), null_block_id=null_block_id)
-    return shared_visual_kv_attention(query, key_pages, value_pages, slots, local_key, local_value,
-                                      local_visibility=local_visibility, scale=scale, out=out)
+    return _resolved_visual_kv_attention(query, key_pages, value_pages, slots, local_key, local_value,
+                                         local_visibility=local_visibility, scale=scale, out=out)

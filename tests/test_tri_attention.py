@@ -165,6 +165,33 @@ def test_grouped_forward_option_preserves_cpu_output_and_gradients():
     run_parity(torch.device("cpu"), torch.float64, "multiple", True, True, grouped_forward=True)
 
 
+@pytest.mark.parametrize("forward_tile", [(32, 64), (64, 32), (64, 64), "auto"])
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires CUDA and Triton"))])
+def test_grouped_forward_shares_visual_tiles_across_anchors(forward_tile, device):
+    from vlm_dflash.dflash.tri_attention import build_tri_attention_spec, tri_attention
+
+    if device == "cuda":
+        pytest.importorskip("triton")
+    dtype = torch.float64 if device == "cpu" else torch.float16
+    rng = torch.Generator(device=device).manual_seed(791)
+    anchors, keep, docs, ids = metadata(device, 97)
+    image = (torch.arange(97, device=device) % 16 < 12).expand(anchors.size(0), -1)
+    spec = build_tri_attention_spec(anchors, keep, image, 8, causal=True, ctx_doc_id=docs, anchor_doc_id=ids,
+                                    contiguous_context=True, backward_mode="kv_owner")
+    q = torch.randn(spec.batch_size, 8, spec.query_len, 32, generator=rng, device=device, dtype=dtype).requires_grad_()
+    kv = [torch.randn(spec.batch_size, 2, spec.ctx_len + spec.query_len, 32, generator=rng,
+                      device=device, dtype=dtype).requires_grad_() for _ in range(2)]
+    ref = dense_reference(q, *kv, anchors, keep, image, 8, causal=True, docs=docs, anchor_docs=ids, scale=32 ** -0.5)
+    actual = tri_attention(q, *kv, spec, grouped_forward=True, forward_tile=forward_tile)
+    dy = torch.randn(q.shape, generator=rng, device=device, dtype=dtype)
+    want = torch.autograd.grad(ref, (q, *kv), dy)
+    got = torch.autograd.grad(actual, (q, *kv), dy)
+    tol = 1e-11 if device == "cpu" else 8e-3
+    for output, reference in zip((actual, *got), (ref, *want), strict=True):
+        torch.testing.assert_close(output, reference, atol=tol, rtol=tol)
+
+
 @pytest.mark.parametrize("packed", [True, False])
 def test_segment_indices_preserve_original_modalities_prefix_and_document(packed):
     from vlm_dflash.dflash.tri_attention import build_tri_attention_spec
@@ -287,11 +314,12 @@ def test_benchmark_cpu_paired_arms_record_actual_counts_and_unmeasured_gpu(tmp_p
     assert report["counters"]["tri"]["status"] == "unmeasured"
 
 
+@pytest.mark.parametrize("backward_mode", ["atomic", "kv_owner"])
 @pytest.mark.parametrize("width", [0, 5])
 @pytest.mark.parametrize("grouped_forward", [False, True])
 @pytest.mark.parametrize("device_name", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
     not torch.cuda.is_available(), reason="requires CUDA and Triton"))])
-def test_routed_visual_matches_sparse_dense_oracle_and_all_gradients(width, device_name, grouped_forward):
+def test_routed_visual_matches_sparse_dense_oracle_and_all_gradients(width, device_name, grouped_forward, backward_mode):
     from vlm_dflash.dflash.tri_attention import build_tri_attention_spec, tri_attention
 
     device = torch.device(device_name)
@@ -306,7 +334,7 @@ def test_routed_visual_matches_sparse_dense_oracle_and_all_gradients(width, devi
     route = torch.tensor([[[5, 5, 1, 8, 3], [4, -1, 10, 7, 8], [0, 0, 1, 2, 3]]], device=device)[:, :, :width]
     size = 9
     spec = build_tri_attention_spec(anchors, keep, image, size, ctx_doc_id=docs, anchor_doc_id=anchor_docs,
-                                    causal=True, routed_visual_indices=route)
+                                    causal=True, routed_visual_indices=route, backward_mode=backward_mode)
     rows = size * anchors.size(1)
     gen = torch.Generator(device=device).manual_seed(47)
     def t(n, h):
@@ -340,7 +368,8 @@ def test_routed_benchmark_compares_the_same_restricted_layout(tmp_path):
     script = Path(__file__).resolve().parents[1] / "scripts/benchmark_tri_attention.py"
     subprocess.run([sys.executable, str(script), "--device", "cpu", "--dtype", "float64", "--context", "24",
                     "--anchors", "4", "--heads", "4", "--kv-heads", "2", "--head-dim", "7", "--block-size", "3",
-                    "--packed-docs", "2", "--arms", "dense", "tri", "--routed-k", "1", "--warmup", "0", "--repeats", "1",
+                    "--packed-docs", "2", "--arms", "dense", "tri", "tri_owner", "--routed-k", "1", "--warmup", "0",
+                    "--repeats", "1",
                     "--out", str(output)], check=True)
     report = json.loads(output.read_text())
     assert report["workload"]["layout"] == "routed_visual_subset"
@@ -348,6 +377,8 @@ def test_routed_benchmark_compares_the_same_restricted_layout(tmp_path):
     assert report["workload"]["logical_pairs_per_query_head"]["visual"] <= 12
     assert report["arms"]["tri"]["parity"]["reference"] == "dense"
     assert report["arms"]["tri"]["parity"]["passed"]
+    assert report["arms"]["tri_owner"]["parity"]["reference"] == "dense"
+    assert report["arms"]["tri_owner"]["parity"]["passed"]
 
 
 def test_pinned_speculators_packed_mask_matches_dense_and_tri(tmp_path):
@@ -375,7 +406,7 @@ def test_pinned_speculators_packed_mask_matches_dense_and_tri(tmp_path):
     assert set(arm["parity"]["tensors"]) == {"output", "dq", "dk", "dv"}
 
 
-def test_owner_prefix_metadata_and_routed_guard():
+def test_owner_prefix_metadata_and_block_size_guard():
     from vlm_dflash.dflash.tri_attention import build_tri_attention_spec
 
     a, keep, docs, ids = metadata("cpu", 11)
@@ -388,8 +419,47 @@ def test_owner_prefix_metadata_and_routed_guard():
             actual = (pos >= lo) & (pos < hi) & (docs[b] == ids[b, n])
             expected = (pos < a[b, n]) & (docs[b] == ids[b, n]) & keep[b, n]
             torch.testing.assert_close(actual, expected)
-    with pytest.raises(ValueError, match="routed"):
-        build_tri_attention_spec(a, keep, image, 3, backward_mode="kv_owner", routed_visual_indices=a[..., None])
+    with pytest.raises(ValueError, match="block size"):
+        build_tri_attention_spec(a, keep, image, 65, backward_mode="kv_owner")
+
+
+@pytest.mark.parametrize("mode", ["atomic", "kv_owner"])
+@pytest.mark.parametrize("routed", [False, True])
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires CUDA and Triton"))])
+def test_frozen_visual_kv_preserves_query_text_and_noise_gradients(mode, routed, device):
+    from vlm_dflash.dflash.tri_attention import build_tri_attention_spec, tri_attention
+
+    if device == "cuda":
+        pytest.importorskip("triton")
+    dtype = torch.float64 if device == "cpu" else torch.float32
+    anchors, keep, docs, ids = metadata(device, 11)
+    image = visual_rows("multiple", device, 11)
+    route = torch.arange(11, device=device).view(1, 1, -1).expand(*anchors.shape, -1) if routed else None
+    spec = build_tri_attention_spec(anchors, keep, image, 3, causal=True, ctx_doc_id=docs, anchor_doc_id=ids,
+                                    routed_visual_indices=route, backward_mode=mode)
+    rng = torch.Generator(device=device).manual_seed(51)
+    q = torch.randn(spec.batch_size, 6, spec.query_len, 32, generator=rng, device=device, dtype=dtype).requires_grad_()
+    kv = [torch.randn(spec.batch_size, 2, spec.ctx_len + spec.query_len, 32, generator=rng,
+                      device=device, dtype=dtype).requires_grad_() for _ in range(2)]
+    frozen = torch.nn.functional.pad(image, (0, spec.query_len))[:, None, :, None]
+    expected = dense_reference(q, *(torch.where(frozen, t.detach(), t) for t in kv), anchors, keep, image, 3,
+                               causal=True, docs=docs, anchor_docs=ids, scale=32 ** -0.5)
+    actual = tri_attention(q, *kv, spec, grouped_forward=True, frozen_visual_kv=True)
+    upstream = torch.randn(q.shape, generator=rng, device=device, dtype=dtype)
+    want = torch.autograd.grad(expected, (q, *kv), upstream)
+    got = torch.autograd.grad(actual, (q, *kv), upstream)
+    tol = 1e-11 if device == "cpu" else 4e-5
+    for value, reference in zip((actual, *got), (expected, *want), strict=True):
+        torch.testing.assert_close(value, reference, atol=tol, rtol=tol)
+
+    actual = tri_attention(q, kv[0].detach(), kv[1], spec, grouped_forward=True)
+    expected = dense_reference(q, kv[0].detach(), kv[1], anchors, keep, image, 3, causal=True,
+                               docs=docs, anchor_docs=ids, scale=32 ** -0.5)
+    want = torch.autograd.grad(expected, (q, kv[1]), upstream)
+    got = torch.autograd.grad(actual, (q, kv[1]), upstream)
+    for value, reference in zip(got, want, strict=True):
+        torch.testing.assert_close(value, reference, atol=tol, rtol=tol)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA and Triton")
@@ -447,10 +517,12 @@ def test_m1_gpu_backward_comparison_identifies_shared_forward_without_gpu():
     assert parity_components("flex", "speculators", cuda=True) == {"mask": True, "forward": False, "backward": False}
 
 
-def test_m1_gpu_grouped_comparison_identifies_shared_mask_and_backward_without_gpu():
+@pytest.mark.parametrize("reference,arm", [("tri", "tri_grouped"), ("tri_grouped", "tri_grouped_64x32"),
+                                           ("tri_grouped", "tri_grouped_auto")])
+def test_m1_gpu_grouped_comparison_identifies_shared_mask_and_backward_without_gpu(reference, arm):
     from scripts.benchmark_tri_attention import parity_components
 
-    assert parity_components("tri", "tri_grouped", cuda=True) == {"mask": False, "forward": True, "backward": False}
+    assert parity_components(reference, arm, cuda=True) == {"mask": False, "forward": True, "backward": False}
 
 
 @pytest.mark.parametrize("arm,reference", [("tri_contiguous", "tri"), ("tri_grouped_contiguous", "tri_grouped")])

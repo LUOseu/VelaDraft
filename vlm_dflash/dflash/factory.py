@@ -81,6 +81,8 @@ def build_draft_config(contract: dict, cfg: dict):
     }
     if drafter.get("vela_grouped_forward"):
         draft["dflash_config"]["vela_grouped_forward"] = True
+    if drafter.get("vela_forward_tile") is not None:
+        draft["dflash_config"]["vela_forward_tile"] = drafter["vela_forward_tile"]
     rope = draft.get("rope_scaling") or draft.get("rope_parameters")
     if isinstance(rope, dict) and "mrope_section" in rope:
         rope_theta = float(rope.get("rope_theta", 1000000.0))

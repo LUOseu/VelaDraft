@@ -17,7 +17,7 @@ from ._sglang_proposal_graph import ProposalGraph, ProposalGraphConfig, attend_p
 from ._sglang_verify_budget import (
     VERIFY_CALIBRATION_ENV, VERIFY_WIDTH_ENV, NativeVerifyBudget, accept_verified_prefix, verification_policy,
 )
-from ._sglang_visual_route import BACKEND_ENV, ROUTE_ENV, NativeVisualRouter, VisualRoute
+from ._sglang_visual_route import BACKEND_ENV, FUSED_ROUTE_ENV, ROUTE_ENV, NativeVisualRouter, VisualRoute
 from .native_visual_kv import NativeVisualRound, borrow_sglang_visual_round
 
 SGLANG_PIN = "0.5.23"
@@ -550,7 +550,9 @@ class _VelaWorker:
             layer_id = layers[-1] if route.layer is None else route.layer
             if layer_id >= len(target.model.layers):
                 raise ValueError("Native visual routing layer is outside the target decoder.")
-            self._vela_router = NativeVisualRouter(route, layer_id, self._vela_route_backend)
+            self._vela_router = NativeVisualRouter(
+                route, layer_id, self._vela_route_backend, fused=self._vela_fused_route,
+            )
             self._vela_router.install(
                 target.model.layers[layer_id].self_attn,
                 target_runner=target_runner if graph.decode.backend == "full" else None,
@@ -577,6 +579,10 @@ class _VelaWorker:
                 or (self._vela_route_backend == "triton"
                     and (self._vela_route is None or self._vela_route.mode != "attention"))):
             raise ValueError(f"{BACKEND_ENV} expects torch or triton; triton requires attention routing.")
+        fused_route = os.environ.get(FUSED_ROUTE_ENV, "0")
+        if fused_route not in ("0", "1") or (fused_route == "1" and self._vela_route_backend != "triton"):
+            raise ValueError(f"{FUSED_ROUTE_ENV} expects 0 or 1 and requires the Triton backend when enabled.")
+        self._vela_fused_route = fused_route == "1"
         self._vela_router = None
         self._vela_text = _AcceptedTextKV(self.draft_model)
         self._vela_batch = None
@@ -687,6 +693,8 @@ class _VelaWorker:
                 "layer": None if self._vela_router is None else self._vela_router.layer,
                 "score_backend": None if self._vela_router is None else self._vela_router.backend,
                 "scored_requests": 0 if self._vela_router is None else self._vela_router.calls,
+                "fused_score_groups": 0 if self._vela_router is None else self._vela_router.fused_groups,
+                "fused_fallback_groups": 0 if self._vela_router is None else self._vela_router.fused_fallback_groups,
                 "target_query_graph_forwards": 0 if self._vela_router is None else self._vela_router.graph_forwards,
                 "target_query_padded_graph_forwards": 0 if self._vela_router is None else self._vela_router.graph_padded_forwards,
                 "target_query_captured_rows": [] if self._vela_router is None else sorted(self._vela_router.captured_query_rows),

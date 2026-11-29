@@ -275,6 +275,7 @@ def main(argv=None):
     parser.add_argument("--anchors", type=int, default=3)
     parser.add_argument("--steps", type=int, default=2)
     parser.add_argument("--visual-chunk-rows", type=int, default=256)
+    parser.add_argument("--fused-visual", action="store_true", help="Use the Triton visual prefix state on NVIDIA CUDA")
     parser.add_argument("--ce-chunk-rows", type=int, default=128)
     parser.add_argument("--seed", type=int, default=419)
     parser.add_argument("--features", type=Path, help="captured offline feature store")
@@ -403,6 +404,8 @@ def main(argv=None):
         }
         if args.length_bucket_steps:
             execution["length_bucket_steps"] = args.length_bucket_steps
+        if args.fused_visual:
+            execution["fused_visual"] = True
         input_digests = {}
         state_plan = None
         track_state = bool(args.resume_state or args.save_state_every)
@@ -496,6 +499,7 @@ def main(argv=None):
                 context_group=context_group,
                 grad_bucket_bytes=args.grad_bucket_mib << 20,
                 master_parameters=masters,
+                fused_visual=args.fused_visual,
             )
             if args.profile_phases:
                 runtime.synchronize(device)

@@ -21,19 +21,20 @@ def tiny_draft():
 
 
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"))])
-def test_hf_round_borrows_native_kv_without_projecting_visual_hidden(monkeypatch, device):
+@pytest.mark.parametrize("branch_tail_rows", [0, 6])
+def test_hf_round_borrows_native_kv_without_projecting_visual_hidden(monkeypatch, device, branch_tail_rows):
     from vlm_dflash.serving import shared_visual_proposer as impl
     target, draft = _tiny_model().to(device), tiny_draft().to(device)
     req = _two_image_trunk()
-    state = prefill_branch_teacher(target, req)
+    state = prefill_branch_teacher(target, req, branch_tail_rows=branch_tail_rows)
     assert (state.position_ids[1] != state.position_ids[2]).any()
     ids, mapping = req["input_ids"].to(device), (2, 0)
     calls, projection_lengths, positions, mm_positions = [], [], [], []
-    native = impl.shared_visual_kv_attention
+    native = impl._resolved_visual_kv_attention
     def traced(q, kp, vp, slots, lk, lv, **kwargs):
         calls.append((kp.data_ptr(), vp.data_ptr(), slots.cpu().tolist(), lk.size(2), lv.size(2)))
         return native(q, kp, vp, slots, lk, lv, **kwargs)
-    monkeypatch.setattr(impl, "shared_visual_kv_attention", traced)
+    monkeypatch.setattr(impl, "_resolved_visual_kv_attention", traced)
     handle = draft.fc.register_forward_pre_hook(lambda m, args: projection_lengths.append(args[0].size(1)))
     def capture(m, args, kw):
         positions.append(kw["position_ids"].clone())
@@ -161,13 +162,13 @@ def test_multiround_borrowing_keeps_greedy_output_and_draft_cache_text_only(monk
     with torch.inference_mode():
         expected, _ = draft.spec_generate(**params)
     observed = []
-    reference = impl.shared_visual_kv_attention
+    reference = impl._resolved_visual_kv_attention
 
     def track(q, key, value, slots, local_k, local_v, **kwargs):
         observed.append((key.size(1), local_k.size(2), slots.tolist()))
         return reference(q, key, value, slots, local_k, local_v, **kwargs)
 
-    monkeypatch.setattr(impl, "shared_visual_kv_attention", track)
+    monkeypatch.setattr(impl, "_resolved_visual_kv_attention", track)
     with torch.inference_mode():
         actual, stats = draft.spec_generate(**params, borrowed_visual_layers=(2, 0))
     assert torch.equal(expected, actual)
