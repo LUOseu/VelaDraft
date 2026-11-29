@@ -1,0 +1,113 @@
+{
+  "arms": {
+    "eager": {
+      "graph": null,
+      "output_tokens_per_second": 3.4586583760633194,
+      "replay": {
+        "batches": 112,
+        "batches_by_request_count": {
+          "1": 72,
+          "2": 40
+        },
+        "compact_batches": 112,
+        "compact_rows": 446,
+        "mixed_width_batches": 40,
+        "rows": 446
+      },
+      "request_rounds": 152,
+      "tpot_p50_ms": 229.85621033206817,
+      "vs_deterministic_ar": {
+        "exact_requests": 4,
+        "identical_positions": 256
+      },
+      "width_histogram": {
+        "2": 81,
+        "4": 71
+      }
+    },
+    "exact": {
+      "graph": {
+        "captures": 1,
+        "eager_fallbacks": 76,
+        "layout_changes": 0,
+        "padded_replays": 0,
+        "padded_rows": 0,
+        "replays": 38,
+        "shape_replays": {
+          "2:6": 38
+        }
+      },
+      "output_tokens_per_second": 3.4460131116225083,
+      "replay": {
+        "batches": 114,
+        "batches_by_request_count": {
+          "1": 76,
+          "2": 38
+        },
+        "compact_batches": 114,
+        "compact_rows": 446,
+        "graph_batches": 38,
+        "graph_padded_rows": 0,
+        "graph_rows": 228,
+        "mixed_width_batches": 38,
+        "rows": 446
+      },
+      "request_rounds": 152,
+      "tpot_p50_ms": 230.10848931199502,
+      "vs_deterministic_ar": {
+        "exact_requests": 4,
+        "identical_positions": 256
+      },
+      "width_histogram": {
+        "2": 81,
+        "4": 71
+      }
+    },
+    "graph": {
+      "graph": {
+        "captures": 1,
+        "eager_fallbacks": 60,
+        "layout_changes": 0,
+        "padded_replays": 46,
+        "padded_rows": 92,
+        "replays": 46,
+        "shape_replays": {
+          "2:8": 46
+        }
+      },
+      "output_tokens_per_second": 3.4426502910678183,
+      "replay": {
+        "batches": 106,
+        "batches_by_request_count": {
+          "1": 60,
+          "2": 46
+        },
+        "compact_batches": 106,
+        "compact_rows": 446,
+        "graph_batches": 46,
+        "graph_padded_rows": 92,
+        "graph_rows": 276,
+        "mixed_width_batches": 46,
+        "rows": 446
+      },
+      "request_rounds": 152,
+      "tpot_p50_ms": 234.1400349423999,
+      "vs_deterministic_ar": {
+        "exact_requests": 4,
+        "identical_positions": 256
+      },
+      "width_histogram": {
+        "2": 81,
+        "4": 71
+      }
+    }
+  },
+  "exact_vs_eager": {
+    "exact_requests": 4,
+    "identical_positions": 256
+  },
+  "graph_vs_eager": {
+    "exact_requests": 4,
+    "identical_positions": 256
+  }
+}
