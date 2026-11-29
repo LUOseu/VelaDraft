@@ -41,6 +41,8 @@ python scripts/train_vela_v2_stages.py --config "$CONFIG" --dataset-run "$PREPAR
 
 发布权重全量投影的留出 AL 为 2.653。投影与借用均保留前 128 个视觉位置时，AL 分别为 2.723 和 2.462。两臂都用 SDPA 时仍相差 0.250。借用路径的两种 TV 适配各有两个 24 秒同步更新时间短跑，本面板尚未看到恢复 AL 的证据。保留同位置对照、逐槽接受率以及与贪婪 AR 的逐 token 核对。 [等视觉预算对照](../research/vela_v2_borrowed_budget_4090/REPORT.md)
 
+同预算层映射扫描评估含默认在内的 64 种映射，复选保留默认 `[1,17,33]`。最强替代 `[1,8,33]` 在留出短图上增加 0.012 token/轮，配对区间跨零。 [层映射校准与留出评估](../research/vela_v2_visual_layer_mapping_4090/REPORT.md)
+
 ## 服务资源分配
 
 原生页适配模块接受实际 worker 的分配结果和当前请求行顺序。两套固定版本入口、checkpoint 准备和受支持的数据路径见引擎手册。将 DFlash checkpoint、target layer mapping、训练时视觉预算和候选范围绑定到部署版本。用实际引擎的 AR 输出逐 token 核对，记录数据指针、视觉行数、缓存容量以及 native allocator 和调度器的真实页占用。先检查 preemption、padding 行和请求重排，再扫描 B1/8/16/32/64 及突发输入。共享前缀、PD 分离和混合模型 native worker 仍为单独交付项。 [引擎手册](serving-bridge.md)

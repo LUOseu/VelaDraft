@@ -150,6 +150,8 @@ and the residual AL gap (-17%) is the registered blocker
 
 For end-to-end greedy acceptance at a fixed visual budget, pass `--visual-limit 128 --arms projected_kv projected_budget borrowed_kv` to `scripts/benchmark_shared_visual_generate.py`. The two budgeted arms use the same first 128 visual positions and the verifier still consumes the full prompt. Add `--draft-attention-backend sdpa --arms projected_budget borrowed_sdpa borrowed_kv` in a separate run to compare projected and borrowed representations under SDPA and measure the effect of direct page attention. `borrowed_sdpa` gathers visual K/V temporarily while keeping the persistent draft cache text-only. [Matched acceptance measurements](../research/vela_v2_borrowed_budget_4090/REPORT.md)
 
+`scripts/calibrate_borrowed_visual_layers.py` screens layer substitutions on two image-disjoint slices of regenerated training references. Use `--arms projected_budget borrowed_kv borrowed_candidate --compare-target-layer-ids` in the rollout harness to measure the alternative and the default at the same visual budget on held-out prompts. [Calibration and held-out measurements](../research/vela_v2_visual_layer_mapping_4090/REPORT.md)
+
 The greedy HF verifier accepts an optional width callback. Per-round margins and earlier accepted-prefix outcomes can calibrate a verifier cost policy. The allocator uses calibrated conditional success probabilities and per-width measurements of the current target. The benchmark times the complete request independently of the profile used for allocation. [Paged attention benchmark](../scripts/benchmark_shared_visual_kv.py) · [Adaptive verification benchmark](../scripts/benchmark_adaptive_verification.py)
 
 ### Native cache bindings for out-of-tree proposers
