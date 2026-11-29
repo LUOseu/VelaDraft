@@ -1,7 +1,9 @@
 """Recompute the visual logit bias selection and matched rollout effects."""
 
 import json
+import math
 from pathlib import Path
+from statistics import median
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -43,6 +45,25 @@ def summarize(raw):
     runs = readout(holdout, ARMS)
     baseline_run, bias_run, projected = runs["borrowed_kv"], runs["borrowed_bias"], runs["projected_budget"]
     difference = [b[1] - a[1] for a, b in zip(bias_run, baseline_run)]
+    kernel = load(raw, "kernel")
+    geometry = (kernel["dtype"], kernel["query_heads"], kernel["kv_heads"], kernel["query_tokens"],
+                kernel["local_tokens"], kernel["head_size"], kernel["launches_per_graph"])
+    cases = kernel["cases"]
+    if (geometry != ("torch.bfloat16", 32, 8, 8, 256, 128, 64)
+            or [(case["batch"], case["visual_tokens"]) for case in cases] != [(1, 128), (2, 128), (1, 1024), (2, 1024)]):
+        raise ValueError("The matched kernel benchmark geometry changed.")
+    timings = []
+    for case in cases:
+        windows = case["kernel_us_windows"]
+        if (set(windows) != {"0.0", "-4.0"}
+                or any(len(values) != 8 or any(not math.isfinite(v) or v <= 0 for v in values)
+                       for values in windows.values())):
+            raise ValueError("Expected eight positive timing windows per bias and geometry.")
+        medians = {bias: median(values) for bias, values in windows.items()}
+        if medians != case["kernel_us_median"]:
+            raise ValueError("Kernel medians disagree with raw timing windows.")
+        timings.append({"batch": case["batch"], "visual_tokens": case["visual_tokens"], "median_us": medians,
+                        "bias_delta_pct": 100 * (medians["-4.0"] / medians["0.0"] - 1)})
     return {
         "selected": selection[0][0], "evaluated_biases": candidate, "searched_configurations": len(screen),
         "search_top_and_default": [screen[0], next(row for row in screen if row[0] == baseline)],
@@ -52,6 +73,7 @@ def summarize(raw):
         "vs_default": contrast([bias_run], [baseline_run]), "vs_projected": contrast([bias_run], [projected]),
         "images_with_fewer_equal_more_rounds": [sum(d > 0 for d in difference), sum(d == 0 for d in difference),
                                                sum(d < 0 for d in difference)],
+        "kernel": timings,
     }
 
 

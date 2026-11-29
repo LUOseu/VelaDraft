@@ -43,6 +43,8 @@ python scripts/train_vela_v2_stages.py --config "$CONFIG" --dataset-run "$PREPAR
 
 同预算层映射扫描评估含默认在内的 64 种映射，复选保留默认 `[1,17,33]`。最强替代 `[1,8,33]` 在留出短图上增加 0.012 token/轮，配对区间跨零。 [层映射校准与留出评估](../research/vela_v2_visual_layer_mapping_4090/REPORT.md)
 
+在同一借用映射上，以 25 组逐层视觉 logit 偏置筛选和复选。复选保留零偏置。最强非零候选的留出 AL 为 2.450，零偏置为 2.462，两种借用均保有文本缓存几何及 AR 一致性。 [偏置、逐槽和算子耗时对照](../research/vela_v2_visual_logit_bias_4090/REPORT.md)
+
 ## 服务资源分配
 
 原生页适配模块接受实际 worker 的分配结果和当前请求行顺序。两套固定版本入口、checkpoint 准备和受支持的数据路径见引擎手册。将 DFlash checkpoint、target layer mapping、训练时视觉预算和候选范围绑定到部署版本。用实际引擎的 AR 输出逐 token 核对，记录数据指针、视觉行数、缓存容量以及 native allocator 和调度器的真实页占用。先检查 preemption、padding 行和请求重排，再扫描 B1/8/16/32/64 及突发输入。共享前缀、PD 分离和混合模型 native worker 仍为单独交付项。 [引擎手册](serving-bridge.md)
