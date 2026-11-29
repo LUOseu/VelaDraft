@@ -17,14 +17,14 @@ def _dense(q, k, v, visibility):
     return (scores.softmax(-1) @ v.repeat_interleave(groups, dim=0)).masked_fill(~visible[None, :, None], 0)
 
 
-def _distributed_case(rank, port_path, empty, device_type="cpu"):
+def _distributed_case(rank, port_path, empty, device_type="cpu", bf16=False):
     from vlm_dflash.dflash.visual_sharded_attention import visual_sharded_attention
 
     torch.set_num_threads(1)
     device = torch.device(device_type, rank) if device_type == "cuda" else torch.device("cpu")
     if device.type == "cuda":
         torch.cuda.set_device(device)
-    dtype = torch.float32 if device.type == "cuda" else torch.float64
+    dtype = torch.bfloat16 if bf16 else torch.float32 if device.type == "cuda" else torch.float64
     dist.init_process_group(
         "nccl" if device.type == "cuda" else "gloo", init_method="file://" + port_path, rank=rank, world_size=2,
         timeout=timedelta(seconds=60 if device.type == "cuda" else 8),
@@ -108,16 +108,17 @@ def _distributed_case(rank, port_path, empty, device_type="cpu"):
         assert events[:3] == ["launch_queries", "launch_cutoffs", "private_scores"]
         assert set(events[3:5]) == {"wait_queries", "wait_cutoffs"}
         assert events[5:] == ["launch_peak", "private_values", "wait_peak"]
+        rq, rk, rv, rlk, rlv = ([t.float() for t in items] if bf16 else items for items in (qs, ks, vs, lk, lv))
         expected = [
             _dense(
-                qs[r],
-                torch.cat((*ks, lk[r]), dim=1),
-                torch.cat((*vs, lv[r]), dim=1),
+                rq[r],
+                torch.cat((*rk, rlk[r]), dim=1),
+                torch.cat((*rv, rlv[r]), dim=1),
                 torch.cat((torch.cat(orig)[None] < cutoff[r][:, None], visibility[r]), dim=1),
-            )
+            ).to(dtype)
             for r in range(2)
         ]
-        atol, rtol = (2e-5, 2e-5) if device.type == "cuda" else (1e-10, 1e-9)
+        atol, rtol = (7e-3, 1e-2) if bf16 else (2e-5, 2e-5) if device.type == "cuda" else (1e-10, 1e-9)
         torch.testing.assert_close(got, expected[rank], rtol=rtol, atol=atol)
         inputs = [p[rank] for p in (qs, ks, vs, lk, lv) if p[rank].requires_grad]
         ref = torch.autograd.grad(sum((x * g).sum() for x, g in zip(expected, dy)), inputs)
@@ -136,21 +137,30 @@ def test_visual_sharded_operator_matches_dense_forward_and_full_backward(tmp_pat
 
 @pytest.mark.skipif(not dist.is_nccl_available() or torch.cuda.device_count() < 2, reason="Requires two CUDA ranks")
 @pytest.mark.parametrize("empty", [False, True], ids=["ragged", "idle"])
-def test_fused_visual_sharded_operator_matches_dense_on_two_nccl_ranks(tmp_path, empty):
+@pytest.mark.parametrize("bf16", [False, True], ids=["fp32", "bf16"])
+def test_fused_visual_sharded_operator_matches_dense_on_two_nccl_ranks(tmp_path, empty, bf16):
     pytest.importorskip("triton")
-    mp.spawn(_distributed_case, args=(str(Path(tmp_path) / "rendezvous"), empty, "cuda"), nprocs=2, join=True)
+    if bf16 and any(torch.cuda.get_device_capability(rank)[0] < 8 for rank in range(2)):
+        pytest.skip("Requires native BF16 on both CUDA devices")
+    mp.spawn(_distributed_case, args=(str(Path(tmp_path) / "rendezvous"), empty, "cuda", bf16), nprocs=2, join=True)
 
 
-@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
-    not torch.cuda.is_available(), reason="requires CUDA and Triton"))])
+_CUDA_REQUIRED = pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires CUDA and Triton")
+
+
+@pytest.mark.parametrize(("device", "dtype"), [
+    pytest.param("cpu", torch.float64, id="cpu-fp64"),
+    pytest.param("cpu", torch.bfloat16, id="cpu-bf16"),
+    pytest.param("cuda", torch.float32, marks=_CUDA_REQUIRED, id="cuda-fp32"),
+    pytest.param("cuda", torch.bfloat16, marks=_CUDA_REQUIRED, id="cuda-bf16"),
+])
 @pytest.mark.parametrize("visual_trainable", [False, True])
 @pytest.mark.parametrize("empty", [False, True], ids=["unsorted", "empty_shard"])
-def test_fused_visual_state_matches_full_attention_with_unsorted_positions(device, visual_trainable, empty):
+def test_fused_visual_state_matches_full_attention_with_unsorted_positions(device, dtype, visual_trainable, empty):
     from vlm_dflash.dflash.visual_sharded_attention import visual_sharded_attention
 
     if device == "cuda":
         pytest.importorskip("triton")
-    dtype = torch.float32 if device == "cuda" else torch.float64
     rng = torch.Generator(device=device).manual_seed(108)
 
     def make(shape, requires_grad=True):
@@ -165,11 +175,49 @@ def test_fused_visual_state_matches_full_attention_with_unsorted_positions(devic
     vk, vv = (make((2, pos.numel(), 32), visual_trainable) for _ in range(2))
     lk, lv = (make((2, 7, 32)) for _ in range(2))
     actual = visual_sharded_attention(q, cutoffs, vk, vv, pos, lk, lv, local_mask, fused_visual=True)
-    expected = _dense(q, torch.cat((vk, lk), dim=1), torch.cat((vv, lv), dim=1),
-                      torch.cat((pos[None, :] < cutoffs[:, None], local_mask), dim=1))
+    rq, rvk, rvv, rlk, rlv = (t.float() if dtype == torch.bfloat16 else t for t in (q, vk, vv, lk, lv))
+    expected = _dense(rq, torch.cat((rvk, rlk), dim=1), torch.cat((rvv, rlv), dim=1),
+                      torch.cat((pos[None, :] < cutoffs[:, None], local_mask), dim=1)).to(dtype)
     inputs = tuple(t for t in (q, vk, vv, lk, lv) if t.requires_grad)
     dy = make(q.shape, False)
     got, want = torch.autograd.grad(actual, inputs, dy), torch.autograd.grad(expected, inputs, dy)
-    tol = 2e-5 if device == "cuda" else 1e-10
+    tol = 1e-2 if dtype == torch.bfloat16 else 2e-5 if device == "cuda" else 1e-10
     for value, reference in zip((actual, *got), (expected, *want), strict=True):
         torch.testing.assert_close(value, reference, atol=tol, rtol=tol)
+
+
+@_CUDA_REQUIRED
+@pytest.mark.parametrize("gradients", ["qkv", "q", "k", "v"])
+def test_bf16_visual_shard_state_matches_fp32_output_lse_and_gradients(gradients):
+    pytest.importorskip("triton")
+    if torch.cuda.get_device_capability()[0] < 8:
+        pytest.skip("Requires native BF16")
+    from vlm_dflash.dflash._visual_sharded_triton import cuda_visual_shard_state
+    from vlm_dflash.dflash.visual_sharded_attention import _attention_state
+
+    rng = torch.Generator(device="cuda").manual_seed(171)
+    q = torch.randn((1, 32, 11, 128), device="cuda", generator=rng).bfloat16()
+    k = torch.randn((8, 137, 128), device="cuda", generator=rng).bfloat16()
+    v = torch.randn(k.shape, device="cuda", generator=rng).bfloat16()
+    positions = torch.randperm(k.size(1), device="cuda", generator=rng) * 3
+    cutoffs = torch.tensor([[0, 1, 211, 22, 71, 364, 151, 18, 204, 400, 99]], device="cuda")
+    scale = q.size(-1) ** -0.5
+    for name, tensor in zip("qkv", (q, k, v), strict=True):
+        tensor.requires_grad_(name in gradients)
+    inputs = tuple(t for t in (q, k, v) if t.requires_grad)
+    actual = cuda_visual_shard_state(q, k, v, cutoffs, positions, scale)
+    expected = _attention_state(q.float(), k.float(), v.float(), positions < cutoffs[..., None], scale)
+    upstream = tuple(torch.randn(t.shape, device="cuda", generator=rng) for t in expected)
+    got = torch.autograd.grad(actual, inputs, upstream)
+    # The dense LSE does not require grad when V is the only trainable input.
+    differentiable = [(output, gradient) for output, gradient in zip(expected, upstream, strict=True)
+                      if output.requires_grad]
+    outputs, gradients_out = zip(*differentiable, strict=True)
+    want = torch.autograd.grad(outputs, inputs, gradients_out)
+    assert actual[0].dtype == actual[1].dtype == torch.float32
+    torch.testing.assert_close(actual[1], expected[1], atol=2e-5, rtol=2e-5)
+    assert torch.count_nonzero(actual[0][..., 0, :]) == 0
+    for result, reference in zip((actual[0], *got), (expected[0], *want), strict=True):
+        assert torch.isfinite(result).all()
+        relative_l2 = torch.linalg.vector_norm((result - reference).float()) / reference.float().norm()
+        assert relative_l2 < 0.008

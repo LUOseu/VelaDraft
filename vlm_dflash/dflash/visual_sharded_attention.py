@@ -111,6 +111,8 @@ def visual_sharded_attention(
 
     ``fused_visual=True`` streams the visual segment on NVIDIA CUDA and
     differentiates its output and softmax normalizer in a fused backward.
+    Ampere and newer GPUs use BF16 Tensor Cores for BF16 visual K/V, with
+    FP32 softmax, merged states, and gradient accumulation.
     Other devices and fp64 use the chunked PyTorch implementation.
     """
     if query.ndim != 3 or not query.size(0) or not query.size(2) or chunk_rows < 1:
@@ -200,6 +202,8 @@ def visual_sharded_attention(
     if use_fused:
         from ._visual_sharded_triton import cuda_visual_shard_state
 
+        # Keep the gathered query and its gradient reduction in FP32. The
+        # kernel uses the native visual K/V dtype for Tensor Core operands.
         visual_out, visual_lse = cuda_visual_shard_state(all_queries, visual_key, visual_value, all_cutoffs,
                                                        visual_positions, scale)
     else:

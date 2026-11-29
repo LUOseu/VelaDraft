@@ -57,7 +57,7 @@ def test_scaled_plan_covers_multiple_epochs_and_freezes_milestones(tmp_path, mon
     cfg = tmp_path / "config.json"
     write_json(cfg, {"drafter": {"num_hidden_layers": 3}})
     args = SimpleNamespace(config=cfg, train=root, work=tmp_path / "p0", visual_budget=128, steps=None, panel_size=1,
-                           grad_accumulation_steps=8, anchors=64, epochs=3, gpu_hour_budget=2,
+                           grad_accumulation_steps=8, anchors=64, epochs=3, gpu_hour_budget=2, routed_topk=True,
                            reference_prefill_cache=tmp_path / "cache", seed=42,
                            **{name: tmp_path / name for name in campaign.PANELS})
     monkeypatch.setattr(campaign, "heldout_panel", lambda *args: (
@@ -78,7 +78,10 @@ def test_scaled_plan_covers_multiple_epochs_and_freezes_milestones(tmp_path, mon
     topk = commands["train-projected_topk"]
     assert topk[topk.index("--visual-selection") + 1] == "topk_attn"
     assert topk[topk.index("--projected-visual-budget") + 1] == "128"
+    assert "--projected-topk-vela-attn" in topk
+    assert "--borrowed-frozen-visual-backward" in commands["train-borrowed_topk"]
     deep = commands["train-borrowed_full"]
+    assert "--borrowed-frozen-visual-backward" not in deep
     assert deep[deep.index("--borrowed-visual-layers") + 1:][:3] == ["24", "28", "33"]
     eval_stage = plan["evaluation_stages"]["eval-borrowed_full-ocrbench-25"]
     assert eval_stage == {"arm": "borrowed_full", "panel": "ocrbench", "milestone": "25"}
@@ -112,6 +115,52 @@ def test_training_command_charges_shared_cache_to_every_arm(tmp_path):
     assert campaign._shared_preparation(tmp_path, plan) == {"wall_seconds": 100, "gpu_seconds": 180}
     assert campaign._time_flags(tmp_path, plan) == ["--time-budget-seconds", "3420.0",
         "--time-milestones-seconds", "720.0", "1620.0", "2520.0", "3420.0"]
+
+
+def test_parallel_dispatch_isolates_devices_and_resumes_only_incomplete_arms(tmp_path, monkeypatch):
+    from threading import Barrier, Lock
+    from scripts import run_p0_borrowed_pair as campaign
+
+    arms = tuple(campaign.SCALED_ARMS)
+    completed = arms[0]
+    paused = arms[1]
+    for name in (completed, paused):
+        (tmp_path / name / "train").mkdir(parents=True)
+    (tmp_path / completed / "train/train_summary.json").touch()
+    (tmp_path / completed / "train/ckpt_final.pt").touch()
+    (tmp_path / paused / "train/opd_last.pt").touch()
+    plan = {"commands": {"init": [], "prepare-reference-cache": []}, "evaluation_stages": {},
+            "config_path": "ignored"}
+    write_json(tmp_path / "plan.json", plan)
+    monkeypatch.setattr(campaign, "_assert_plan_inputs", lambda _: None)
+    monkeypatch.setattr(campaign, "_parallel_devices", lambda devices, _: devices)
+    monkeypatch.setattr(campaign, "_check_completed_training", lambda *args: None)
+    observed = []
+    lock = Lock()
+    concurrent = Barrier(3, timeout=5)
+
+    def stage(work, name, *, resume=False, env=None):
+        with lock:
+            observed.append((name, resume, env["CUDA_VISIBLE_DEVICES"]))
+        if name.startswith("train-"):
+            concurrent.wait()
+
+    monkeypatch.setattr(campaign, "run_stage", stage)
+    campaign.run_all(tmp_path, ["0", "1", "2", "3"])
+    assert observed[:2] == [("init", False, "0"), ("prepare-reference-cache", False, "0")]
+    assert set(observed[2:]) == {(f"train-{arm}", arm == paused, str(index))
+                                 for index, arm in enumerate(arms) if arm != completed}
+
+
+def test_device_tokens_must_respect_inherited_allocation(monkeypatch):
+    from scripts import run_p0_borrowed_pair as campaign
+
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "5,7")
+    assert campaign._parallel_devices(["7"], visible_count=1) == ["7"]
+    with pytest.raises(ValueError, match="allocation"):
+        campaign._parallel_devices(["0"], visible_count=1)
+    with pytest.raises(ValueError, match="unique"):
+        campaign._parallel_devices(["5", "5"], visible_count=2)
 
 
 def test_scaled_summary_uses_observed_checkpoint_hours_and_actual_coverage(tmp_path, monkeypatch):

@@ -4,8 +4,11 @@
 Register a JSON spec containing `repositories` (absolute checkout paths and full
 Git revisions), `assets` (absolute paths mapped to SHA-256 hashes), and `stages`
 (literal argv, working directory, and allocated `gpu_count` for each stage).
-Stages are `prepare`, `train`, and `eval-{panel}-{25,50,75,100,final}`. Only
-SpecForge MMFlash requires a separate `prepare` stage.
+Stages are `prepare`, `train`, and `eval-{panel}-{25,50,75,100,final}`.
+The built-in SpecForge and Speculators drivers use a measured offline
+`prepare` stage. The repo EDR driver trains from the regenerated references.
+`register-driver` assembles commands from the built-in source pins, and
+`smoke` runs four eight-reference updates on the first 32 eligible examples.
 
 Each driver receives `P0_STAGE_REQUEST`, an absolute JSON file defining frozen
 inputs, budget thresholds, and output paths. The preparation result reports
@@ -27,17 +30,28 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
 from scripts import p0_time_to_quality as ttq
 from scripts import run_p0_borrowed_pair as campaign
 from vlm_dflash.utils import read_json, read_jsonl, sha256_file, sha256_json, write_json
 
 
 METHODS = ("specforge_mmflash", "speculators_dflash", "dflash_edr")
+DRIVER = "scripts/p0_competitor_driver.py"
+BUILTIN_SOURCES = (DRIVER, "scripts/p0_competitor_native.py", "scripts/p0_competitor_upstream.py")
+UPSTREAM_REVISIONS = {
+    "specforge_mmflash": "f71dbbcc3f0f9b0f2bad937a7c0418fd5847946b",
+    "speculators_dflash": "db305f14c362c7edb89f99782f1943a8936f61ec",
+}
+PREPARATION_METHODS = {"specforge_mmflash", "speculators_dflash"}
 
 
 def verify_preparation(method, result, *, train_count):
+    if method == "speculators_dflash" and "feature_rows" in result and result["feature_rows"] != train_count:
+        raise ValueError("Speculators must capture features for the complete eligible corpus.")
     if method == "specforge_mmflash":
         kl = result.get("visual_kl", {})
         if (kl.get("with_image_rows") != train_count or kl.get("without_image_rows") != train_count
@@ -55,7 +69,11 @@ def verify_sample(sample, reference):
 
 def _assert_pins(spec):
     if not spec["repositories"]:
-        raise ValueError("Pin the competitor implementation to a Git checkout and full revision.")
+        built_in = spec.get("builtin") == "dflash_edr" and set(spec.get("assets", ())) >= {
+            str(ROOT / name) for name in BUILTIN_SOURCES
+        }
+        if not built_in:
+            raise ValueError("Pin the competitor implementation to a Git checkout and full revision.")
     for entry in spec["repositories"]:
         path, revision = Path(entry["path"]), entry["revision"]
         if not path.is_absolute() or not re.fullmatch(r"[a-f0-9]{40}", revision):
@@ -118,12 +136,13 @@ def _shared_competitor_preparation(directory, method, spec, plan, campaign_sha25
 
 def register(work, method, spec_path):
     plan = read_json(work / "plan.json")
-    if not plan.get("milestones"):
+    if not plan.get("milestones") and not plan.get("smoke_step_targets"):
         raise ValueError("External time-to-quality comparisons need a scaled P0 plan with a GPU-hour budget.")
     spec = read_json(spec_path)
     _assert_pins(spec)
-    required = {"train", *(f"eval-{panel}-{point}" for panel in campaign.PANELS for point in (*plan["milestones"], "final"))}
-    if method == "specforge_mmflash":
+    points = plan["milestones"] or plan["smoke_step_targets"]
+    required = {"train", *(f"eval-{panel}-{point}" for panel in plan["validation"] for point in (*points, "final"))}
+    if method == "specforge_mmflash" or (spec.get("builtin") == method and method in PREPARATION_METHODS):
         required.add("prepare")
     if required - spec["stages"].keys():
         raise ValueError(f"Competitor spec is missing stages {sorted(required - spec['stages'].keys())}.")
@@ -162,12 +181,15 @@ def run_stage(work, method, stage):
         prep, target = _shared_competitor_preparation(directory, method, spec, plan, digest)
         request.update(preparation_gpu_seconds=prep, target_identity=target)
     if stage == "train":
-        labels = [str(pct) for pct in campaign.MILESTONES]
-        seconds = ttq.training_clock([plan["milestones"][label] for label in labels], shared_gpu_seconds=prep,
-                                     train_gpu_count=chosen["gpu_count"])
         artifact_dir, artifact_pattern = directory / "milestones", "*.json"
-        request.update(milestone_directory=str(artifact_dir), training_rows_output=str(directory / "training_rows.jsonl"),
-                       training_wall_second_targets=dict(zip(labels, seconds, strict=True)))
+        request.update(milestone_directory=str(artifact_dir), training_rows_output=str(directory / "training_rows.jsonl"))
+        if plan["milestones"]:
+            labels = [str(pct) for pct in campaign.MILESTONES]
+            seconds = ttq.training_clock([plan["milestones"][label] for label in labels], shared_gpu_seconds=prep,
+                                         train_gpu_count=chosen["gpu_count"])
+            request["training_wall_second_targets"] = dict(zip(labels, seconds, strict=True))
+        else:
+            request["training_step_targets"] = plan["smoke_step_targets"]
     if stage.startswith("eval-"):
         _, panel, point = stage.split("-")
         campaign._assert_panel_inputs(plan, panel)
@@ -186,6 +208,29 @@ def run_stage(work, method, stage):
         _shared_competitor_preparation(directory, method, spec, plan, digest)
 
 
+
+def comparison_reference(work, panel, result, digest):
+    engine = result.get("native_engine")
+    if engine in {"vllm", "sglang"}:
+        stage = f"native-projected_full-{engine}-{panel}-final"
+        path = work / f"{stage}.json"
+        if path.is_file():
+            reference, receipt = _verified_output(work, stage, path, digest)
+            ttq.gpu_seconds(receipt)
+            if reference["native_engine_version"] != result["native_engine_version"]:
+                raise ValueError("Competitor and projected-full evaluation used different native engine versions.")
+            return reference, reference["target_identity"]
+    path = work / f"projected_full-{panel}.json"
+    if not path.is_file():
+        return None, None
+    receipt = read_json(campaign._allocation_path(work, f"eval-projected_full-{panel}"))
+    ttq.gpu_seconds(receipt, artifact=path)
+    ttq.gpu_seconds(receipt)
+    reference = read_json(path)
+    if not reference["complete"] or not reference["passed"]:
+        raise ValueError("The projected-full common evaluation is incomplete or failed greedy parity.")
+    return reference, reference["identity"]
+
 def summarize(work, method):
     plan = read_json(work / "plan.json")
     campaign._assert_plan_inputs(plan)
@@ -194,6 +239,8 @@ def summarize(work, method):
     spec = read_json(directory / "spec.json")
     if spec["campaign_sha256"] != digest:
         raise ValueError("Competitor spec does not match the frozen P0 plan.")
+    if plan.get("smoke_step_targets"):
+        return summarize_smoke(directory, method, spec, plan, digest)
     prep, preparation_target = _shared_competitor_preparation(directory, method, spec, plan, digest)
     eligible = set(plan["eligible_train_ids"])
     rows = read_jsonl(directory / "training_rows.jsonl")
@@ -216,24 +263,26 @@ def summarize(work, method):
         spent = ttq.gpu_seconds(allocation, artifact=marker_path) if point != "final" else ttq.gpu_seconds(allocation)
         panels = {}
         for panel in campaign.PANELS:
-            native_path = work / f"projected_full-{panel}.json"
             stage = f"eval-{panel}-{point}"
             path = directory / f"{stage}.json"
-            if not native_path.is_file() or not path.is_file():
+            if not path.is_file():
                 continue
-            native_receipt = read_json(campaign._allocation_path(work, f"eval-projected_full-{panel}"))
-            ttq.gpu_seconds(native_receipt, artifact=native_path)
-            ttq.gpu_seconds(native_receipt)
-            native = read_json(native_path)
             result, eval_alloc = _verified_output(directory, stage, path, digest)
-            if (not native["complete"] or not native["passed"] or marker["target_identity"] != native["identity"]
-                    or result["checkpoint_digest"] != checkpoint_digest or result["target_identity"] != native["identity"]
-                    or result["dataset"] != native["dataset"] or result["dataset"] != plan["validation"][panel]["provenance"]
+            common, identity = comparison_reference(work, panel, result, digest)
+            if common is None:
+                continue
+            if (marker["target_identity"] != identity
+                    or result["checkpoint_digest"] != checkpoint_digest or result["target_identity"] != identity
+                    or result["dataset"] != common["dataset"] or result["dataset"] != plan["validation"][panel]["provenance"]
                     or result["max_new_tokens"] != 128 or result["temperature"] != 0
-                    or result["stop_token_ids"] != native["stop_token_ids"]):
+                    or result["stop_token_ids"] != common["stop_token_ids"]):
                 raise ValueError("Competitor evaluation controls differ from the common P0 evaluation.")
-            pairs = [verify_sample(sample, reference) for sample, reference in zip(result["samples"], native["samples"], strict=True)]
+            pairs = [verify_sample(sample, reference) for sample, reference in zip(
+                result["samples"], common["samples"], strict=True
+            )]
             panels[panel] = {"mean_al": campaign._progress(pairs), "evaluation_gpu_hours": ttq.gpu_seconds(eval_alloc) / 3600}
+            if "native_engine" in result:
+                panels[panel].update(native_engine=result["native_engine"], native_engine_version=result["native_engine_version"])
         hours = (prep + spent) / 3600
         coverage = campaign._coverage_summary([row["id"] for row in training], plan["eligible_train_ids"])
         points[point] = {"step": step, "coverage": coverage,
@@ -250,6 +299,34 @@ def summarize(work, method):
             "first_measured_quality_target": None if first is None else {"milestone": first, **points[first]}}
 
 
+def summarize_smoke(directory, method, spec, plan, digest):
+    prep, target = _shared_competitor_preparation(directory, method, spec, plan, digest)
+    marker, allocation = _verified_output(directory, "train", directory / "milestones/final.json", digest)
+    _verify_marker(plan, marker, target)
+    checkpoint_digest = _checkpoints(directory, marker)
+    training = read_jsonl(directory / "training_rows.jsonl")
+    if (len(training) != 32 or {row["id"] for row in training} != set(plan["eligible_train_ids"])
+            or marker["step"] != plan["steps"] or max(row["step"] for row in training) != marker["step"]):
+        raise ValueError("Competitor smoke did not consume the frozen 32 training examples exactly once.")
+    result = {"method": method, "scope": "development smoke", "training_references": len(training),
+              "updates": marker["step"], "stage": "train", "preparation_gpu_seconds": prep,
+              "training_gpu_seconds": ttq.gpu_seconds(allocation)}
+    stage = "eval-dev-final"
+    path = directory / f"{stage}.json"
+    if path.is_file():
+        scored, receipt = _verified_output(directory, stage, path, digest)
+        items = scored["samples"]
+        if (scored["checkpoint_digest"] != checkpoint_digest or scored["target_identity"] != marker["target_identity"]
+                or scored["dataset"] != plan["validation"]["dev"]["provenance"] or len(items) != plan["panel_size"]
+                or any(row["output_tokens"] != row["target_tokens"] or row["verify_steps"] < 1 for row in items)):
+            raise ValueError("Native smoke did not match the frozen checkpoint, prompts and greedy AR.")
+        result.update(stage=stage, validation_rows=len(items), native_engine=scored["native_engine"],
+                      native_engine_version=scored["native_engine_version"], evaluation_gpu_seconds=ttq.gpu_seconds(receipt),
+                      mean_al=campaign._progress([(len(row["output_tokens"]), row["verify_steps"]) for row in items]))
+    write_json(directory / "smoke.json", result)
+    return result
+
+
 def summarize_registered(work):
     results = {}
     for method in METHODS:
@@ -263,10 +340,136 @@ def summarize_registered(work):
     return results
 
 
+def builtin_spec(work, method, args):
+    plan = read_json(work / "plan.json")
+    sources = {*BUILTIN_SOURCES}
+    repositories = []
+    argv = [sys.executable, str(ROOT / DRIVER)]
+    if method == "dflash_edr":
+        sources.update(campaign.SOURCES)
+        sources.update(("vlm_dflash/edr.py", "vlm_dflash/export/hf.py", "vlm_dflash/export/vllm_bridge.py"))
+    else:
+        if args.checkout is None:
+            raise ValueError(f"{method} requires --checkout at revision {UPSTREAM_REVISIONS[method]}.")
+        checkout = args.checkout.resolve()
+        repositories.append({"path": str(checkout), "revision": UPSTREAM_REVISIONS[method]})
+        argv.extend(["--checkout", str(checkout)])
+    for option in ("method_python", "engine_python", "native_engine", "gpu_memory_utilization"):
+        if (value := getattr(args, option)) is not None:
+            argv.extend(["--" + option.replace("_", "-"), str(value)])
+    points = plan["milestones"] or plan.get("smoke_step_targets", {})
+    stages = ["train", *(f"eval-{panel}-{point}" for panel in plan["validation"] for point in (*points, "final"))]
+    if method in PREPARATION_METHODS:
+        stages.insert(0, "prepare")
+    spec = {"builtin": method, "repositories": repositories, "assets": {
+        str(ROOT / name): sha256_file(ROOT / name) for name in sorted(sources)
+    }, "stages": {stage: {"argv": argv, "cwd": str(ROOT), "gpu_count": 1} for stage in stages}}
+    with TemporaryDirectory() as temp:
+        path = Path(temp) / "spec.json"
+        write_json(path, spec)
+        register(work, method, path)
+
+
+
+def evaluate_projected(work, args):
+    """Run a verified projected-full checkpoint through the shared native evaluator."""
+    from scripts.p0_competitor_driver import model_context
+
+    plan_path = work / "plan.json"
+    plan = read_json(plan_path)
+    campaign._assert_plan_inputs(plan)
+    campaign._assert_panel_inputs(plan, args.panel)
+    arm = "projected_full"
+    thresholds = campaign._time_thresholds(work, plan)
+    training = campaign._scaled_training(work, plan, arm)
+    checkpoint, step, _ = campaign._scaled_checkpoint(work, plan, arm, args.point, training, thresholds)
+    if checkpoint is None:
+        raise ValueError(f"The projected-full arm has no {args.point}% checkpoint.")
+    campaign._verify_scaled_checkpoint(work, plan, arm, checkpoint, step)
+    _, _, identity = model_context(plan)
+    files = {str(checkpoint.relative_to(work)): sha256_file(checkpoint)}
+    name = f"native-{arm}-{args.native_engine or 'vllm'}-{args.panel}-{args.point}"
+    output = work / f"{name}.json"
+    digest = sha256_file(plan_path)
+    request = {
+        "campaign_sha256": digest, "plan_path": str(plan_path), "method": arm, "stage": f"eval-{args.panel}-{args.point}",
+        "work_dir": str(work), "allocated_gpu_count": 1, "initialization": plan["initialization"],
+        "panel": plan["validation"][args.panel], "checkpoint_digest": sha256_json(files),
+        "checkpoint": {"step": step, "checkpoint_files": files, "format": "repo_dflash",
+                       "target_identity": identity, "initialization": plan["initialization"]},
+        "max_new_tokens": 128, "temperature": 0.0, "result_output": str(output),
+        **{key: plan[key] for key in (
+            "train_rows_path", "train_meta_path", "train_rows_sha256", "train_meta_sha256",
+        )},
+    }
+    request_path = work / "requests" / f"{name}.json"
+    write_json(request_path, request)
+    argv = [sys.executable, str(ROOT / DRIVER)]
+    for option in ("engine_python", "native_engine", "gpu_memory_utilization"):
+        if (value := getattr(args, option)) is not None:
+            argv.extend(["--" + option.replace("_", "-"), str(value)])
+    receipt = campaign._allocation_path(work, name)
+    ttq.measure(argv, cwd=ROOT, receipt_path=receipt, gpu_count=1, artifact_dir=work, artifact_pattern=output.name,
+                env={**os.environ, "P0_STAGE_REQUEST": str(request_path)})
+    _verified_output(work, name, output, digest)
+
+def smoke(args):
+    from scripts.benchmark_shared_visual_generate import heldout_panel
+    from vlm_dflash.config import load_config
+    from vlm_dflash.data.sharegpt import load_sharegpt
+
+    work = args.work.resolve()
+    work.mkdir(parents=True, exist_ok=True)
+    config, train, panel_path = args.config.resolve(), args.train.resolve(), args.panel.resolve()
+    plan_path = work / "plan.json"
+    if plan_path.exists():
+        plan = read_json(plan_path)
+        if (plan.get("smoke_step_targets") is None or plan["config_path"] != str(config)
+                or plan["train_rows_path"] != str(train / "regen" / "target_data.jsonl")
+                or plan["validation"]["dev"]["path"] != str(panel_path)
+                or plan["panel_size"] != args.panel_size):
+            raise ValueError("The requested smoke inputs differ from the existing frozen plan.")
+    else:
+        rows, meta = train / "regen" / "target_data.jsonl", train / "data" / "meta.json"
+        examples, _ = load_sharegpt(rows, meta_path=meta)
+        seq_length = load_config(config).get("capture", {}).get("seq_length", 2048)
+        ids = [row["id"] for row in examples if campaign._eligible(row, seq_length)]
+        if len(ids) < 32 or len(set(ids)) != len(ids):
+            raise ValueError("Competitor smoke needs 32 eligible rows and unique training IDs.")
+        prompts, _, provenance = heldout_panel(panel_path, args.panel_size)
+        plan = {
+            "config_path": str(config), "config_sha256": sha256_file(config),
+            "train_rows_path": str(rows), "train_rows_sha256": sha256_file(rows),
+            "train_meta_path": str(meta), "train_meta_sha256": sha256_file(meta),
+            "eligible_train_count": 32, "eligible_train_ids": ids[:32],
+            "steps": 4, "epochs": 1, "anchors": args.anchors, "grad_accumulation_steps": 8,
+            "panel_size": args.panel_size, "initialization": {"mode": "random", "seed": args.seed},
+            "milestones": {}, "smoke_step_targets": {"25": 1, "50": 2, "75": 3, "100": 4},
+            "validation": {"dev": {"path": str(panel_path), "provenance": provenance,
+                                    "fingerprint": campaign._panel_fingerprint(prompts)}},
+            "source_sha256": {name: sha256_file(ROOT / name) for name in BUILTIN_SOURCES},
+        }
+        write_json(plan_path, plan)
+    builtin_spec(work, args.method, args)
+    if args.method in PREPARATION_METHODS:
+        run_stage(work, args.method, "prepare")
+    run_stage(work, args.method, "train")
+    if not args.train_only:
+        run_stage(work, args.method, "eval-dev-final")
+    print(json.dumps(summarize(work, args.method), indent=2))
+
+
+def _builtin_arguments(command):
+    command.add_argument("--checkout", type=Path)
+    command.add_argument("--method-python")
+    command.add_argument("--engine-python")
+    command.add_argument("--native-engine", choices=("sglang", "vllm"))
+    command.add_argument("--gpu-memory-utilization", type=float)
+
 def main():
     parser = ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("register", "run", "summarize"):
+    for name in ("register", "register-driver", "run", "summarize", "smoke"):
         command = sub.add_parser(name)
         command.add_argument("--work", type=Path, required=True)
         command.add_argument("--method", choices=METHODS, required=True)
@@ -274,12 +477,34 @@ def main():
             command.add_argument("--spec", type=Path, required=True)
         if name == "run":
             command.add_argument("--stage", required=True)
+        if name in ("register-driver", "smoke"):
+            _builtin_arguments(command)
+        if name == "smoke":
+            for field in ("config", "train", "panel"):
+                command.add_argument("--" + field, type=Path, required=True)
+            command.add_argument("--panel-size", type=int, default=32)
+            command.add_argument("--anchors", type=int, default=32)
+            command.add_argument("--seed", type=int, default=42)
+            command.add_argument("--train-only", action="store_true")
+    projected = sub.add_parser("evaluate-projected")
+    projected.add_argument("--work", type=Path, required=True)
+    projected.add_argument("--panel", choices=campaign.PANELS, required=True)
+    projected.add_argument("--point", choices=("25", "50", "75", "100", "final"), default="final")
+    projected.add_argument("--engine-python")
+    projected.add_argument("--native-engine", choices=("sglang", "vllm"))
+    projected.add_argument("--gpu-memory-utilization", type=float)
     args = parser.parse_args()
     work = args.work.resolve()
     if args.command == "register":
         register(work, args.method, args.spec)
+    elif args.command == "register-driver":
+        builtin_spec(work, args.method, args)
     elif args.command == "run":
         run_stage(work, args.method, args.stage)
+    elif args.command == "smoke":
+        smoke(args)
+    elif args.command == "evaluate-projected":
+        evaluate_projected(work, args)
     else:
         print(json.dumps(summarize(work, args.method), indent=2, sort_keys=True, allow_nan=False))
 

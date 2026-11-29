@@ -218,7 +218,8 @@ def _borrowed_anchor_states(draft, target, state, ids, anchors, *, horizon, opti
     return torch.cat(rows)
 
 
-def _projected_anchor_states(draft, target, state, ids, anchors, *, horizon, budget, selection="prefix"):
+def _projected_anchor_states(draft, target, state, ids, anchors, *, horizon, budget, selection="prefix",
+                             routed_attention=False):
     from ..serving.shared_visual_proposer import _validate_borrowed_reference
 
     _validate_borrowed_reference(draft, target, state, ids)
@@ -229,11 +230,12 @@ def _projected_anchor_states(draft, target, state, ids, anchors, *, horizon, bud
     visual = _selected_visual(state, selection, budget)
     visual = visual[visible[visual]]
     context = torch.cat((text, visual)).sort().values
-    return _packed_anchor_states(draft, target, state, ids, anchors, context, horizon=horizon)
+    return _packed_anchor_states(draft, target, state, ids, anchors, context, horizon=horizon,
+                                 routed_attention=routed_attention)
 
 
 def _packed_anchor_states(draft, target, state, ids, anchors, context, *, horizon, pages=None, slots=None, page_slots=None,
-                          frozen_visual_backward=False):
+                          frozen_visual_backward=False, routed_attention=False):
     from ..serving.shared_visual_proposer import _BorrowedVisualRound
 
     block = draft.block_size
@@ -251,18 +253,31 @@ def _packed_anchor_states(draft, target, state, ids, anchors, context, *, horizo
     if draft.spatial_rope_enabled:
         noise_mrope = state.position_ids.index_select(-1, anchors).unsqueeze(-1) + offsets
         multimodal = torch.cat((state.position_ids.index_select(-1, context), noise_mrope.flatten(2)), -1)
-    cutoff = anchors.repeat_interleave(block)[:, None]
-    noise_blocks = torch.arange(anchors.numel(), device=ids.device).repeat_interleave(block)
-    visibility = torch.cat((context[None] < cutoff, noise_blocks[:, None] == noise_blocks[None]), dim=1)
     borrowed, attention_mask = None, None
-    if pages is None:
-        attention_mask = visibility[None, None]
-    elif frozen_visual_backward:
-        borrowed = _BorrowedVisualRound(pages, page_slots, materialize_reference=True, visibility=visibility,
-                                        frozen_prefix=(cutoff[:, 0], slots[0]))
+    if routed_attention:
+        from .tri_attention import build_tri_attention_spec
+
+        # The projection packs the shared Top-K set before FC. Translate
+        # original causal positions into compact context rows for the kernel.
+        compact_cutoff = torch.searchsorted(context, anchors)[None]
+        images = ~state.text_mask[context]
+        compact_visual = images.nonzero().flatten()[None, None]
+        attention_mask = build_tri_attention_spec(
+            compact_cutoff, torch.ones_like(compact_cutoff, dtype=torch.bool), images[None], block,
+            routed_visual_indices=compact_visual.expand(1, anchors.numel(), -1),
+        )
     else:
-        visibility = torch.cat((slots < cutoff, visibility), dim=1)
-        borrowed = _BorrowedVisualRound(pages, page_slots, materialize_reference=True, visibility=visibility)
+        cutoff = anchors.repeat_interleave(block)[:, None]
+        noise_blocks = torch.arange(anchors.numel(), device=ids.device).repeat_interleave(block)
+        visibility = torch.cat((context[None] < cutoff, noise_blocks[:, None] == noise_blocks[None]), dim=1)
+        if pages is None:
+            attention_mask = visibility[None, None]
+        elif frozen_visual_backward:
+            borrowed = _BorrowedVisualRound(pages, page_slots, materialize_reference=True, visibility=visibility,
+                                            frozen_prefix=(cutoff[:, 0], slots[0]))
+        else:
+            visibility = torch.cat((slots < cutoff, visibility), dim=1)
+            borrowed = _BorrowedVisualRound(pages, page_slots, materialize_reference=True, visibility=visibility)
     output = draft(position_ids=positions, multimodal_position_ids=multimodal, target_hidden=target_hidden,
                    noise_embedding=embeddings, attention_mask=attention_mask, borrowed_visual_kv=borrowed)
     return output.reshape(anchors.numel(), block, -1)[:, 1:horizon + 1]
@@ -317,7 +332,8 @@ def _objective(model, draft, model_inputs, candidates, args, generator, probe_co
         projected_budget = getattr(args, "projected_visual_budget", None)
         if projected_budget is not None or selection == "full":
             return _projected_anchor_states(draft, model, state, ids, anchors, horizon=horizon, budget=projected_budget,
-                                            selection=selection)
+                                            selection=selection,
+                                            routed_attention=getattr(args, "projected_topk_vela_attn", False))
         return draft_anchor_states(
             draft, model, state, ids, anchors, horizon=horizon, backend=backend, backward_mode=backward,
             contiguous_context=contiguous_context,
@@ -713,6 +729,7 @@ def _run_locked(args, *, borrowed_visual=None):
     contract = resolve_contract(cfg["target"]["model"], contract_defaults_from_config(cfg))
     model_type = contract["target"]["model_type"]
     projected_budget = getattr(args, "projected_visual_budget", None)
+    projected_routed = getattr(args, "projected_topk_vela_attn", False)
     selection = getattr(args, "visual_selection", "prefix")
     reference_cache_path = getattr(args, "reference_prefill_cache", None)
     prepare_reference_cache = getattr(args, "prepare_reference_prefill_cache", False)
@@ -726,6 +743,10 @@ def _run_locked(args, *, borrowed_visual=None):
             raise ValueError("Full/Top-K selection and the shared cache require reference CE with SDPA.")
     if selection == "topk_attn" and projected_budget is None and borrowed_visual is None:
         raise ValueError("Top-K projected training requires a projected visual budget.")
+    if projected_routed:
+        if selection != "topk_attn" or borrowed_visual is not None:
+            raise ValueError("Routed VelaAttn requires the projected Top-K arm.")
+        training_backend = "routed_vela_attn"
     if selection == "full" and (projected_budget is not None or (borrowed_visual is not None and borrowed_visual["visual_budget"])):
         raise ValueError("Full visual selection does not accept a visual limit.")
     if prepare_reference_cache and (reference_cache_path is None or args.resume):
@@ -822,6 +843,8 @@ def _run_locked(args, *, borrowed_visual=None):
         opts["borrowed_visual_kv"] = borrowed_visual
     if projected_budget is not None:
         opts["projected_visual_budget"] = projected_budget
+    if projected_routed:
+        opts["projected_topk_vela_attn"] = True
     if selection != "prefix":
         opts["visual_selection"] = selection
     if selection == "topk_attn":

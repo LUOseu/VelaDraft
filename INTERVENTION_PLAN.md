@@ -13,27 +13,19 @@
 ```bash
 python scripts/run_p0_borrowed_pair.py prepare --work "$P0" --config "$CFG" \
   --train "$TRAIN" --ocrbench "$OCR" --chartqa "$CHART" --allava "$ALLAVA" \
-  --scaled --epochs 3 --grad-accumulation-steps 8 --anchors 32 --visual-budget 128 \
+  --scaled --epochs 3 --grad-accumulation-steps 8 --anchors 32 --visual-budget 128 --routed-topk \
   --reference-prefill-cache "$P0/reference-cache" --gpu-hour-budget "$P0_GPU_HOURS" --quality-target 2.5
-python scripts/run_p0_borrowed_pair.py run --work "$P0" --stage init
-python scripts/run_p0_borrowed_pair.py run --work "$P0" --stage prepare-reference-cache
-for arm in projected_full projected_topk borrowed_full borrowed_topk; do
-  python scripts/run_p0_borrowed_pair.py run --work "$P0" --stage "train-$arm"
-  for panel in ocrbench chartqa allava; do
-    for point in 25 50 75 100; do
-      python scripts/run_p0_borrowed_pair.py run --work "$P0" --stage "eval-$arm-$panel-$point"
-    done
-    python scripts/run_p0_borrowed_pair.py run --work "$P0" --stage "eval-$arm-$panel"
-  done
-done
+python scripts/run_p0_borrowed_pair.py run-all --work "$P0" --devices 0 1 2 3 --evaluate
 python scripts/run_p0_borrowed_pair.py summarize --work "$P0"
 ```
 
-单卡顺序执行四臂。恢复时在同一计划的 `train-*` 阶段追加 `--resume`。每臂计入一次完整的共享准备分配时间，并分别报告优化器计时、实际分配 GPU-hours 和评估成本。若训练先达到 epoch 上限，跳过未到达的时间点并保留最终评估。缓存需要为每条样本的选中层隐状态及深层视觉 K/V 准备磁盘空间，可先用 `scripts/smoke_p0_single_gpu.py` 验证路径与样本缓存字节数。正式判决使用共享预算下的 Projected 与 Borrowed 匹配对照。
+在一张卡上使用 `--devices 0` 顺序执行。设备列表使用当前分配的物理索引或 UUID，每个子进程仅看到自己的 `cuda:0`。共享初始化和教师缓存完成后，四臂各写独立训练目录和分配 receipt。重跑会跳过已验证的训练并从现有 `opd_last.pt` 恢复未完成的臂。训练提前走完整个 epoch 计划时，仅评估已到达的时间点与最终权重。`--routed-topk` 对 Projected Top-K 使用 atomic Routed VelaAttn，对 Borrowed Top-K 使用冻结视觉 K/V 的分片反向；两条 Full 臂沿用原对照。每臂计入完整的共享准备，并分别报告优化器计时、实际分配 GPU-hours 和评估成本。
+
+持久盘通过 `scripts/prepare_p0_assets.py` 整理并验收。用真实 raw root 执行 `stage-regeneration`，再用 `stage-eval` 与 `stage-video` 整理三个评估集和原生长视频特征。最终 `prepare --out "$ASSETS"` 收纳训练、评估与三个视频长度的原生 capture root，`verify --root "$ASSETS"` 复核逐文件内容与 tensor 结构。单卡 32 样本的缓存均值约 11.8 MiB/例，10K 同分布样本的缓存约需 115 GiB，另需为原始媒体、特征和滚动 checkpoint 预留空间。
 
 需要计入共同再生时，用 `python -m scripts.p0_time_to_quality --receipt "$REGEN_RECEIPT" --artifact "$TRAIN/regen/target_data.jsonl" -- <再生命令>` 记录生成的文件与 GPU 分配时长。准备计划时追加 `--common-preparation-receipt "$REGEN_RECEIPT"`，全部方法计入这笔共同成本。
 
-竞品可通过 `scripts/run_p0_competitors.py` 注册固定 Git 版本的适配器，使用同一计划、实际分配计时和留出集 token 校验。MMFlash 的准备阶段需同时记录有图与无图 Visual-KL；评测需带精确的 prompt fingerprint、目标输出及验证轮数。原生 SGLang/vLLM 的速度表仍需固定引擎并实跑各方法，训练侧总账可以独立验收。
+竞品通过 `scripts/run_p0_competitors.py register-driver` 注册固定 Git 版本的驱动，可用 `smoke --method dflash_edr|speculators_dflash|specforge_mmflash` 对 32 条冻结参考做开发验证。SpecForge 计入有图与无图两遍 Visual-KL。用 `evaluate-projected` 让经核验的 VelaDraft Projected checkpoint 进入相同的原生引擎终评。优先使用同版本 vLLM，先对齐完整 prompt token，再比较原生 AR 与投机输出和验证轮数。Borrowed 的原生评估另需目标视觉页插件。
 
 ## P1 高并发吞吐交叉点
 
@@ -50,7 +42,7 @@ python scripts/run_p0_borrowed_pair.py summarize --work "$P0"
 | Qwen3.5-9B 与 Qwen3.6-35B-A3B | 冻结目标版本、DFlash 家族对照、相同多模态输入与输出协议 | 训练收敛、同模型 MMFlash/Uni-LaSpec 对照、各引擎原生 AR 与投机吞吐 |
 | 数万样本 Time-to-Quality | 统一再生与视频混训数据，冻结留出集与真实 GPU 小时预算 | 学习曲线、达到同质量的总时间、端到端与教师分支阶段分别计时 |
 
-单卡可用 `scripts/benchmark_tri_attention.py` 比较 exact 组内共享、自动调参和 routed owner。Routed 对照统一传入 `--routed-k`，例如 `--routed-k 256 --arms flex tri tri_owner`。exact 对照可选择 `--arms flex tri_grouped tri_grouped_64x32 tri_grouped_auto`。硬件计数器使用 Nsight Compute 原始 CSV，GPU 未开放计数器时保留 CUDA 事件时间与算子正确性记录。
+开发范围聚焦 Routed atomic 和 BF16 视觉分片。Exact VelaAttn、Routed owner 和 SGLang 路由归约保留既有证据。`scripts/benchmark_visual_sharding_bf16.py` 在 H32/HKV8/D128、32K/64K/128K 下比较 BF16 Tensor Core 与 IEEE FP32 的前反向，并分别测量冻结视觉 K/V 和可训练视觉 K/V。硬件计数器使用 Nsight Compute 原始 CSV，GPU 未开放计数器时保留 CUDA Event 和指令核验。
 
 双卡或八卡接入后可逐个执行 32K、64K、128K 合成上下文排雷。真实视频对照改为传入同一份 `--features`、`--contract`、`--checkpoint`，按实测视觉长度报告。每一配置独立目录，恢复沿用原精度、rank 数和模型摘要。
 

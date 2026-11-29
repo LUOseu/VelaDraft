@@ -947,6 +947,8 @@ def build_parser() -> argparse.ArgumentParser:
                      help="Qwen3-VL target KV layer indices in draft-layer order for borrowed-KV TV adaptation")
     opd.add_argument("--borrowed-visual-budget", type=int, help="maximum prefix image rows per borrowed-KV draft round")
     opd.add_argument("--projected-visual-budget", type=int, help="Project only the first N visual rows visible at each anchor")
+    opd.add_argument("--projected-topk-vela-attn", action="store_true",
+                     help="Run the packed projected Top-K arm with atomic Routed VelaAttn")
     opd.add_argument("--visual-selection", choices=("prefix", "full", "topk_attn"), default="prefix",
                      help="Select all, prefix or causal final-prompt attention-ranked visual rows")
     opd.add_argument("--visual-route-layers", type=int, nargs="+", default=(24, 28, 33),

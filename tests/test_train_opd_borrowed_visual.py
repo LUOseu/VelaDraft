@@ -29,6 +29,20 @@ def test_p0_projected_budget_matches_serial_rows_before_each_anchor():
     torch.testing.assert_close(actual, torch.cat(expected), rtol=3e-5, atol=3e-5)
 
 
+def test_p0_topk_projection_can_run_routed_atomic_attention_without_changing_masks():
+    from dataclasses import replace
+    from vlm_dflash.dflash.train_opd import _projected_anchor_states
+
+    model, draft, request = _tiny_model(), tiny_draft().train(), _two_image_trunk()
+    state = replace(prefill_branch_teacher(model, request), visual_ranking=torch.tensor([10, 3, 4]))
+    ids, anchors = request["input_ids"], torch.tensor([16, 8, 1])
+    expected = _projected_anchor_states(draft, model, state, ids, anchors, horizon=3, budget=2, selection="topk_attn")
+    actual = _projected_anchor_states(draft, model, state, ids, anchors, horizon=3, budget=2,
+                                      selection="topk_attn", routed_attention=True)
+    assert draft.layers[0].self_attn.last_attention_backend_info["requested_backend"] == "vela_attn"
+    torch.testing.assert_close(actual, expected, rtol=3e-5, atol=3e-5)
+
+
 def test_p0_reference_ce_keeps_single_token_answers_and_masks_turn_gaps():
     from vlm_dflash.dflash.train_opd import _reference_ce_rows, _select_anchors
 

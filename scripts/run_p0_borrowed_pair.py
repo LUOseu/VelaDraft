@@ -2,11 +2,15 @@
 """Prepare, run, and audit matched visual KV training and time-to-quality campaigns."""
 
 from argparse import ArgumentParser
+from concurrent.futures import ThreadPoolExecutor
+import fcntl
 from functools import cache
 import json
 import math
+import os
 from pathlib import Path
 import random
+import re
 import subprocess
 import sys
 
@@ -82,7 +86,8 @@ def _coverage_summary(ids, eligible_ids):
 def _scaled_options(args, eligible_count):
     fields = ("grad_accumulation_steps", "anchors", "epochs", "gpu_hour_budget", "reference_prefill_cache",
               "quality_target", "common_preparation_receipt")
-    if not (getattr(args, "scaled", False) or any(getattr(args, name, None) is not None for name in fields)):
+    if not (getattr(args, "scaled", False) or getattr(args, "routed_topk", False)
+            or any(getattr(args, name, None) is not None for name in fields)):
         return None
     if args.steps is not None:
         raise ValueError("Scaled P0 uses --epochs to set the optimizer horizon. Omit --steps.")
@@ -105,6 +110,7 @@ def _scaled_options(args, eligible_count):
     return {"steps": (refs + accumulation - 1) // accumulation, "planned_training_references": refs,
             "grad_accumulation_steps": accumulation, "anchors": anchors, "epochs": epochs,
             "reference_prefill_cache": str(cache_dir.resolve()) if cache_dir else None,
+            "routed_topk": getattr(args, "routed_topk", False),
             "quality_target": quality_target,
             "milestones": {str(pct): budget * (pct / 100) for pct in MILESTONES} if budget is not None else {}}
 
@@ -131,6 +137,8 @@ def _scaled_commands(config, train_root, work, args, options, validation):
                              "--borrowed-visual-budget", budget])
         elif selection == "topk_attn":
             controls.extend(["--projected-visual-budget", budget])
+        if options["routed_topk"] and selection == "topk_attn":
+            controls.append("--borrowed-frozen-visual-backward" if borrowed else "--projected-topk-vela-attn")
         commands[f"train-{arm}"] = [*train, "--run-dir", str(work / arm), "--save-every", "500", *controls]
         for panel, panel_plan in validation.items():
             for milestone in (*options["milestones"], "final"):
@@ -279,9 +287,9 @@ def _time_flags(work, plan):
     return ["--time-budget-seconds", str(targets["100"]), "--time-milestones-seconds", *map(str, targets.values())]
 
 
-def _run_scaled_stage(work, plan, stage, command):
+def _run_scaled_stage(work, plan, stage, command, *, env=None):
     if stage == "init":
-        subprocess.run(command, cwd=ROOT, check=True)
+        subprocess.run(command, cwd=ROOT, check=True, env=env)
         return
     cfg = load_config(plan["config_path"])
     train_device = str((cfg.get("train") or {}).get("device", "cuda:0")).strip().lower()
@@ -305,10 +313,10 @@ def _run_scaled_stage(work, plan, stage, command):
         command.extend(["--checkpoint", str(path)])
         artifact_dir, artifact_pattern = work, f"{stage.removeprefix('eval-')}.json"
     ttq.measure(command, cwd=ROOT, receipt_path=_allocation_path(work, stage), gpu_count=1,
-                artifact_dir=artifact_dir, artifact_pattern=artifact_pattern)
+                artifact_dir=artifact_dir, artifact_pattern=artifact_pattern, env=env)
 
 
-def run_stage(work, stage, *, resume=False):
+def run_stage(work, stage, *, resume=False, env=None):
     work = work.resolve()
     plan = read_json(work / "plan.json")
     _assert_plan_inputs(plan)
@@ -320,13 +328,106 @@ def run_stage(work, stage, *, resume=False):
             raise ValueError("Only training stages can resume.")
         command.append("--resume")
     if "evaluation_stages" in plan:
-        _run_scaled_stage(work, plan, stage, command)
+        _run_scaled_stage(work, plan, stage, command, env=env)
         return
     if stage.startswith("eval-"):
         _, arm, panel = stage.split("-")
         _verified_training(work, plan, arm)
         _assert_panel_inputs(plan, panel)
-    subprocess.run(command, cwd=ROOT, check=True)
+    subprocess.run(command, cwd=ROOT, check=True, env=env)
+
+
+def _parallel_devices(devices, plan=None, *, visible_count=None):
+    inherited = os.environ.get("CUDA_VISIBLE_DEVICES")
+    if visible_count is None:
+        import torch
+
+        visible_count = torch.cuda.device_count()
+    allocated = inherited.split(",") if inherited is not None else None
+    defaults = allocated if allocated is not None else [str(index) for index in range(visible_count)]
+    selected = list(devices) if devices else defaults[:len(SCALED_ARMS)]
+    token_pattern = r"(?:0|[1-9][0-9]*|(?:GPU|MIG)-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})"
+    if not selected or any(not re.fullmatch(token_pattern, token, re.IGNORECASE) for token in selected):
+        raise ValueError("Supply visible CUDA GPU indices or GPU/MIG UUIDs.")
+    if any(token.isdecimal() for token in selected) and not all(token.isdecimal() for token in selected):
+        raise ValueError("Use either indices or UUIDs throughout to avoid aliases for the same GPU.")
+    if len(set(selected)) != len(selected):
+        raise ValueError("GPU tokens must be unique so each active arm has a different device.")
+    if (len(selected) > min(visible_count, len(SCALED_ARMS))
+            or (allocated is not None and not set(selected).issubset(allocated))
+            or (allocated is None and any(token.isdecimal() and int(token) >= visible_count for token in selected))):
+        raise ValueError("Requested GPU tokens do not fit the active CUDA allocation.")
+    if plan is not None:
+        cfg = load_config(plan["config_path"])
+        for section in ("train", "target"):
+            configured = (cfg.get(section) or {}).get("device")
+            if configured is not None and str(configured).lower() not in ("cuda", "cuda:0"):
+                raise ValueError("Parallel stages each expose one GPU as cuda:0; configure train and target accordingly.")
+    return selected
+
+
+def _check_completed_training(work, plan, arm):
+    training = _scaled_training(work, plan, arm)
+    path = work / arm / "train/ckpt_final.pt"
+    ttq.gpu_seconds(training["receipt"], artifact=path)
+    ttq.gpu_seconds(training["receipt"])
+
+
+def _evaluate_arm(work, plan, arm, env):
+    thresholds = _time_thresholds(work, plan)
+    training = _scaled_training(work, plan, arm)
+    for stage, case in plan["evaluation_stages"].items():
+        if case["arm"] != arm:
+            continue
+        path, _, _ = _scaled_checkpoint(work, plan, arm, case["milestone"], training, thresholds)
+        if path is None:
+            continue
+        result = work / f"{stage.removeprefix('eval-')}.json"
+        if result.is_file():
+            data = read_json(result)
+            if not (data.get("complete") and data.get("passed")):
+                raise ValueError(f"Incomplete evaluation at {result}. Move it aside before retrying.")
+            receipt = read_json(_allocation_path(work, stage))
+            ttq.gpu_seconds(receipt, artifact=result)
+            ttq.gpu_seconds(receipt)
+        else:
+            run_stage(work, stage, env=env)
+
+
+def run_all(work, devices=(), *, evaluate=False):
+    """Run one independent arm per GPU with shared preparation and stage-level receipts."""
+    work = work.resolve()
+    plan = read_json(work / "plan.json")
+    _assert_plan_inputs(plan)
+    if "evaluation_stages" not in plan:
+        raise ValueError("Parallel dispatch needs a scaled P0 plan.")
+    devices = _parallel_devices(devices, plan)
+    environments = [{**os.environ, "CUDA_VISIBLE_DEVICES": token} for token in devices]
+    with (work / ".dispatch.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if not (work / "random-init.pt").is_file():
+            run_stage(work, "init", env=environments[0])
+        if "prepare-reference-cache" in plan["commands"]:
+            if _allocation_path(work, "prepare-reference-cache").is_file():
+                _shared_preparation(work, plan)
+            else:
+                run_stage(work, "prepare-reference-cache", env=environments[0])
+
+        def train_lane(arms, env):
+            for arm in arms:
+                path = work / arm / "train"
+                if (path / "train_summary.json").is_file() and (path / "ckpt_final.pt").is_file():
+                    _check_completed_training(work, plan, arm)
+                else:
+                    run_stage(work, f"train-{arm}", resume=(path / "opd_last.pt").is_file(), env=env)
+                if evaluate:
+                    _evaluate_arm(work, plan, arm, env)
+
+        assignments = [tuple(SCALED_ARMS)[index::len(devices)] for index in range(len(devices))]
+        with ThreadPoolExecutor(max_workers=len(devices)) as pool:
+            tasks = [pool.submit(train_lane, arms, env) for arms, env in zip(assignments, environments, strict=True)]
+            for future in tasks:
+                future.result()
 
 
 def _scaled_training(work, plan, arm):
@@ -386,12 +487,15 @@ def _verify_scaled_checkpoint(work, plan, arm, path, step):
                         or borrowed_options["target_layer_ids"] != list(map(int, DEEP_LAYERS))
                         or borrowed_options["anchor_execution"] != "packed") if borrowed else borrowed_options is not None
     expected_projected = plan["visual_budget"] if not borrowed and selection == "topk_attn" else None
+    routed_topk = bool(plan.get("routed_topk")) and selection == "topk_attn"
+    routed = bool(options.get("projected_topk_vela_attn")) or bool((borrowed_options or {}).get("frozen_visual_backward"))
     expected_cache = sha256_file(Path(plan["reference_prefill_cache"]) / "manifest.json") if plan["reference_prefill_cache"] else None
     if (parent["initialization"] != plan["initialization"] or parent["sha256"] != sha256_file(work / "random-init.pt")
             or options["initial_step"] != 0 or checkpoint["step"] != step
             or checkpoint["objective_profile"] != "reference_ce" or options["steps"] != plan["steps"]
             or options["anchors"] != plan["anchors"] or options["references_per_update"] != plan["grad_accumulation_steps"]
             or options.get("visual_selection") != selection or options.get("projected_visual_budget") != expected_projected
+            or routed != routed_topk
             or invalid_borrowed
             or options.get("reference_prefill_cache_sha256") != expected_cache):
         raise ValueError(f"The {arm} weights do not match their planned training settings and initialization.")
@@ -653,12 +757,18 @@ def main():
                         help="Measured GPU allocation that produced the shared regenerated references.")
     create.add_argument("--quality-target", type=float, help="Prespecify the held-out macro AL threshold for time to quality.")
     create.add_argument("--visual-budget", type=int, default=128)
+    create.add_argument("--routed-topk", action="store_true",
+                        help="Use atomic Routed VelaAttn and frozen visual backward for the corresponding Top-K arms.")
     create.add_argument("--panel-size", type=int, default=MIN_PANEL)
     create.add_argument("--seed", type=int, default=42)
     execute = sub.add_parser("run")
     execute.add_argument("--work", type=Path, required=True)
     execute.add_argument("--stage", required=True, help="Stage name from the prepared plan.json.")
     execute.add_argument("--resume", action="store_true")
+    parallel = sub.add_parser("run-all", help="Run scaled P0 arms in parallel, binding one GPU per active arm.")
+    parallel.add_argument("--work", type=Path, required=True)
+    parallel.add_argument("--devices", nargs="+", default=(), help="GPU tokens from the active CUDA allocation.")
+    parallel.add_argument("--evaluate", action="store_true", help="Also evaluate final and reached milestone checkpoints.")
     collect = sub.add_parser("summarize")
     collect.add_argument("--work", type=Path, required=True)
     args = parser.parse_args()
@@ -668,6 +778,8 @@ def main():
         prepare(args)
     elif args.command == "run":
         run_stage(args.work, args.stage, resume=args.resume)
+    elif args.command == "run-all":
+        run_all(args.work, args.devices, evaluate=args.evaluate)
     else:
         summarize(args.work)
 
