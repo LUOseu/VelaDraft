@@ -8,6 +8,22 @@ from vlm_dflash.algorithms import get_algorithm
 from vlm_dflash.utils import write_json, write_jsonl
 
 
+def test_mapping_comparison_requires_an_explicit_alternative(monkeypatch, capsys):
+    import sys
+    from scripts import benchmark_shared_visual_generate as bench
+
+    argv = ["bench", "--config", "cfg", "--dataset-run", "data", "--checkpoint", "weights", "--output", "out",
+            "--arms", "borrowed_kv", "borrowed_candidate"]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit):
+        bench.main()
+    assert "requires --compare-target-layer-ids" in capsys.readouterr().err
+
+    monkeypatch.setattr(sys, "argv", argv + ["--compare-target-layer-ids", "1", "16", "33"])
+    monkeypatch.setattr(bench, "run", lambda args: args.compare_target_layer_ids)
+    assert bench.main() == [1, 16, 33]
+
+
 def test_heldout_panel_enforces_image_content_disjointness(tmp_path):
     from scripts.benchmark_shared_visual_generate import heldout_panel
 

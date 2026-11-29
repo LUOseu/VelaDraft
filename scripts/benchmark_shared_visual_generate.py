@@ -35,6 +35,7 @@ from vlm_dflash.utils import sha256_file, sha256_json, write_json
 ARMS = ("projected_kv", "borrowed_kv")
 PROJECTED_BUDGET = "projected_budget"
 BORROWED_REFERENCE = "borrowed_sdpa"
+BORROWED_CANDIDATE = "borrowed_candidate"
 SOURCES = (
     "scripts/benchmark_shared_visual_generate.py",
     "vlm_dflash/dflash/draft_model.py",
@@ -201,6 +202,10 @@ def run(args) -> int:
     if len(mapping) != len(draft.layers) or any(not 0 <= layer < num_layers for layer in mapping):
         raise ValueError("Supply one in-range native target KV layer per draft layer.")
     arms = tuple(getattr(args, "arms", ARMS))
+    candidate_mapping = tuple(getattr(args, "compare_target_layer_ids", None) or ())
+    if BORROWED_CANDIDATE in arms and (len(candidate_mapping) != len(draft.layers)
+                                       or any(not 0 <= layer < num_layers for layer in candidate_mapping)):
+        raise ValueError("Supply one in-range candidate target KV layer per draft layer.")
     report = {
         "scope": "Single-request greedy HF rollout with live target prefill, draft and sequential target verification.",
         "timing_scope": "Synchronized wall time of each spec_generate call with stats and per-round draft cache "
@@ -239,6 +244,8 @@ def run(args) -> int:
     }
     if arms != ARMS:
         report["arms"] = list(arms)
+    if BORROWED_CANDIDATE in arms:
+        report["candidate_native_kv_target_layer_ids"] = list(candidate_mapping)
     write_json(args.output, report)
     for index, (row, images) in enumerate(panel):
         prompt, = prepare_prompts(
@@ -263,10 +270,11 @@ def run(args) -> int:
             order = arms[offset:] + arms[:offset]
             pair = {"order": list(order)}
             for arm in order:
-                borrowed = arm in ("borrowed_kv", BORROWED_REFERENCE)
+                borrowed = arm in ("borrowed_kv", BORROWED_REFERENCE, BORROWED_CANDIDATE)
+                arm_mapping = candidate_mapping if arm == BORROWED_CANDIDATE else mapping
                 pair[arm] = measure_rollout(
                     model, draft, adapter, prompt, max_new_tokens=args.new_tokens, stop_ids=stop_ids,
-                    visual_tokens=visual_positions.numel(), borrowed_layers=mapping if borrowed else None,
+                    visual_tokens=visual_positions.numel(), borrowed_layers=arm_mapping if borrowed else None,
                     borrowed_positions=positions if borrowed else None,
                     projected_positions=positions if arm == PROJECTED_BUDGET else None,
                     borrowed_reference=arm == BORROWED_REFERENCE,
@@ -306,10 +314,12 @@ def main() -> int:
     parser.add_argument("--limit", type=int, default=16, help="Number of image-disjoint validation prompts.")
     parser.add_argument("--new-tokens", "--max-new-tokens", type=int, default=32, help="Greedy generation cap per request.")
     parser.add_argument("--target-layer-ids", type=int, nargs="+", help="Ordered native KV source layer per draft layer.")
+    parser.add_argument("--compare-target-layer-ids", type=int, nargs="+", help="Alternative mapping for borrowed_candidate.")
     parser.add_argument("--draft-attention-backend", choices=("flex_attention", "sdpa"),
                         help="Override the projected arm's checkpoint attention backend.")
     parser.add_argument("--visual-limit", type=int, help="Borrow the first N prompt image positions. Default uses all.")
-    parser.add_argument("--arms", choices=(*ARMS, PROJECTED_BUDGET, BORROWED_REFERENCE), nargs="+", default=ARMS,
+    parser.add_argument("--arms", choices=(*ARMS, PROJECTED_BUDGET, BORROWED_REFERENCE, BORROWED_CANDIDATE),
+                        nargs="+", default=ARMS,
                         help="Include projected_budget to project the same positions selected by --visual-limit.")
     parser.add_argument("--warmup", type=int, default=1, help="Number of discarded warmup pairs per prompt.")
     parser.add_argument("--repeats", type=int, default=1, help="Measured pairs per prompt.")
@@ -321,6 +331,10 @@ def main() -> int:
         parser.error("visual-limit must be nonnegative")
     if len(set(args.arms)) != len(args.arms) or (PROJECTED_BUDGET in args.arms and args.visual_limit is None):
         parser.error("arms must be unique and projected_budget requires --visual-limit")
+    if BORROWED_CANDIDATE in args.arms and args.compare_target_layer_ids is None:
+        parser.error("borrowed_candidate requires --compare-target-layer-ids")
+    if BORROWED_CANDIDATE not in args.arms and args.compare_target_layer_ids is not None:
+        parser.error("--compare-target-layer-ids requires the borrowed_candidate arm")
     return run(args)
 
 
