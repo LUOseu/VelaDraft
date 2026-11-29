@@ -28,13 +28,13 @@ class CompactGraphConfig:
             raise ValueError(f"{COMPACT_GRAPH_ENV} requires unique positive physical batch sizes.") from error
         return cls(batches)
 
-    def key(self, widths, block, page_size):
-        return self.key_for_rows(len(widths), sum(widths), block, page_size)
+    def key(self, widths, block, page_size, *, exact_rows=False):
+        return self.key_for_rows(len(widths), sum(widths), block, page_size, exact_rows=exact_rows)
 
-    def key_for_rows(self, batch, rows, block, page_size):
+    def key_for_rows(self, batch, rows, block, page_size, *, exact_rows=False):
         if batch not in self.batches:
             return None
-        step = min(block, page_size)
+        step = 1 if exact_rows else min(block, page_size)
         bucket = (rows + step - 1) // step * step
         return (batch, bucket) if bucket < batch * block else None
 
@@ -106,7 +106,7 @@ class CompactTargetGraph:
         self.backend = runner.attn_backend
         self.bucket = bucket
         self.page_size = runner.token_to_kv_pool.page_size
-        self.padding_capacity = min(block, self.page_size) - 1
+        self.padding_capacity = 0 if decode_replay is not None else min(block, self.page_size) - 1
         self.decode_replay = decode_replay
         self.last_widths = None
         translator = runner.kv_index_translator
@@ -236,7 +236,7 @@ class CompactTargetGraphs:
         if pool is not self.pool:
             self.clear()
             self.pool = pool
-        key = self.config.key(layout.widths, layout.block, pool.page_size)
+        key = self.config.key(layout.widths, layout.block, pool.page_size, exact_rows=decode_replay is not None)
         if key is None or (key not in self.entries and len(self.entries) >= MAX_GRAPHS):
             self.eager_fallbacks += 1
             return eager_compact_triton(forward, runner.attn_backend, compact, layout, *args, **kwargs)

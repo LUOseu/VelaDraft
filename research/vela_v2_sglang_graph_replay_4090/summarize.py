@@ -17,7 +17,7 @@ def summarize(raw):
     ar = read_json(PROTOTYPE, "reference-ar")
     ar_rows = requests(ar)
     output, reports = {}, {}
-    for arm in ("eager", "graph"):
+    for arm in ("eager", "graph", "exact"):
         report = read_json(raw, arm)
         reports[arm] = report
         actual = requests(report)
@@ -33,7 +33,7 @@ def summarize(raw):
         if (any(report[key] != ar[key] for key in CONTROLS)
                 or env.get("VELA_SGLANG_VERIFY_DECODE_REPLAY") != "1"
                 or env.get("VELA_SGLANG_VERIFY_WIDTH_BY_VISUAL") != "25000:3:1"
-                or env.get("VELA_SGLANG_COMPACT_TARGET_GRAPH_BATCHES") != ("2" if arm == "graph" else None)
+                or env.get("VELA_SGLANG_COMPACT_TARGET_GRAPH_BATCHES") != (None if arm == "eager" else "2")
                 or config["attention_backend"] != "triton" or not config["enable_deterministic_inference"]
                 or config["speculative_num_draft_tokens"] != 8 or budget["fallback_batches"]
                 or not vela["borrowed_pages_alias_target_storage"] or vela["live_requests"] or vela["stock_draft_kv_pool_bytes"]):
@@ -54,15 +54,20 @@ def summarize(raw):
                 or budget["mixed_batches"] != stats["mixed_width_batches"] or stats["batches"] != stats["compact_batches"]
                 or case["summary"]["speculative"]["rounds"] != rounds):
             raise ValueError(f"Server and request accounting disagree for {arm}.")
-        if arm == "graph":
+        if arm != "eager":
             graph_batches, padding = stats["graph_batches"], stats["graph_padded_rows"]
-            if (graphs["captures"] != 1 or graph_batches != graphs["replays"] or padding != graphs["padded_rows"]
-                    or not graphs["padded_replays"] or not stats["mixed_width_batches"]
-                    or graphs["shape_replays"] != {"2:8": graph_batches}
-                    or stats["graph_rows"] + padding != 8 * graph_batches
+            shapes = graphs["shape_replays"]
+            physical_rows = sum(int(shape.split(":")[1]) * count for shape, count in shapes.items())
+            if (graphs["captures"] != len(shapes) or graph_batches != graphs["replays"] or padding != graphs["padded_rows"]
+                    or not stats["mixed_width_batches"] or stats["graph_rows"] + padding != physical_rows
+                    or sum(shapes.values()) != graph_batches
                     or graphs["eager_fallbacks"] != stats["batches_by_request_count"]["1"]
                     or graph_batches != stats["batches_by_request_count"]["2"]):
                 raise ValueError("Graph replay, padding, or eager fallback was not reconciled.")
+            if arm == "graph" and (not graphs["padded_replays"] or shapes != {"2:8": graph_batches}):
+                raise ValueError("The padded graph control did not replay the eight-row bucket.")
+            if arm == "exact" and (padding or graphs["padded_replays"] or shapes != {"2:6": graph_batches}):
+                raise ValueError("Exact replay must use the six live query rows without padding.")
         elif graphs is not None or "graph_batches" in stats:
             raise ValueError("The eager control used a compact graph.")
         output[arm] = {"replay": stats, "graph": graphs, "request_rounds": rounds, "width_histogram": dict(widths),
@@ -72,7 +77,16 @@ def summarize(raw):
     for key in ("draft_config_sha256", "draft_checkpoint_sha256", "borrowed_runtime_sources_sha256"):
         if reports["eager"][key] != reports["graph"][key]:
             raise ValueError("Draft or source changed across graph and eager execution arms.")
-    return {"arms": output, "graph_vs_eager": count_matches(requests(reports["eager"]), requests(reports["graph"]))}
+    exact, prior = reports["exact"], reports["graph"]
+    sources = "borrowed_runtime_sources_sha256"
+    if (any(exact[key] != prior[key] for key in ("draft_config_sha256", "draft_checkpoint_sha256"))
+            or exact[sources].keys() != prior[sources].keys()
+            or {key for key in exact[sources] if exact[sources][key] != prior[sources][key]}
+            != {"_sglang_compact_verify_graph.py"}):
+        raise ValueError("Only the graph bucketing implementation should change in the exact-width run.")
+    eager_rows = requests(reports["eager"])
+    return {"arms": output, "graph_vs_eager": count_matches(eager_rows, requests(prior)),
+            "exact_vs_eager": count_matches(eager_rows, requests(exact))}
 
 
 if __name__ == "__main__":

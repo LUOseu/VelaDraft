@@ -25,7 +25,9 @@ common=(--target "$base/assets/Qwen3-VL-8B-Instruct" --gpu-memory-utilization 0.
 nvidia-smi --query-gpu=name,memory.total,memory.used,driver_version --format=csv >"$work/raw/gpu.csv"
 "$py" -m pytest -q -o addopts= tests/test_sglang_batched_decode_replay.py \
   --junitxml="$work/raw/cuda.xml" > "$work/raw/cuda.log" 2>&1
-for arm in eager graph; do
+arms=(eager graph)
+if (( $# > 1 )); then arms=("${@:2}"); fi
+for arm in "${arms[@]}"; do
   policy=(--verify-width-by-visual 25000:3:1)
   if [[ "$arm" == graph ]]; then policy+=(--compact-target-graph-batches 2); fi
   rc=0

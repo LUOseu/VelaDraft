@@ -13,6 +13,18 @@ def test_width_policy_preserves_anchor_and_rejects_out_of_range_config():
         VerificationWidths.parse("128:-1:2")
 
 
+def test_replay_graph_buckets_use_live_rows_and_preserve_eager_fallback():
+    from vlm_dflash.serving._sglang_compact_verify_graph import CompactGraphConfig
+
+    cfg = CompactGraphConfig.parse("2")
+    assert cfg.key((4, 2), 8, 16) == (2, 8)
+    assert cfg.key((4, 2), 8, 16, exact_rows=True) == (2, 6)
+    assert cfg.key((2, 4), 8, 16, exact_rows=True) == (2, 6)
+    assert cfg.key((7, 8), 8, 16, exact_rows=True) == (2, 15)
+    assert cfg.key((8, 8), 8, 16, exact_rows=True) is None
+    assert cfg.key((2,), 8, 16, exact_rows=True) is None
+
+
 def test_packed_greedy_stops_at_verified_cap_even_if_next_draft_matches():
     candidates = torch.tensor([[1, 2, 3, 4], [10, 11, 12, 13], [20, 21, 22, 23]])
     layout = PackedRows.make((1, 3, 4), 4, candidates.device)
