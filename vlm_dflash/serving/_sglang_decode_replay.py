@@ -107,5 +107,3 @@ class NativeDecodeReplay:
     def stats(self):
         return {"batches": sum(self._batches.values()), "rows": self._rows,
                 "batches_by_request_count": dict(self._batches)}
-
-

@@ -16,6 +16,8 @@ V2 现在可用同一份 DFlash checkpoint 启动整步吞吐对照、EDR 到分
 
 短图的 8×2 PyTorch 对照可用 `train.compile_draft_layers=true` 和 `train.defer_step_metrics=true` 复现，稳态吞吐比同配置 eager 提高 12.6%。固定 8×8 且两臂均延后读取指标时，单独编译草稿层提高稳态吞吐 8.2%，峰值下降 0.84 GiB。选择编译时单独记录首次或复用缓存的启动成本。普通 trainer 读取 67,584 视频 token 时，FlexAttention 和精确 VelaAttn 的整步吞吐相差约 0.6%。 [4090 整步复测](../research/vela_v2_review_followup_4090/REPORT.md) · [8×8 编译对照](../research/vela_v2_review_followup_4090/compile64/REPORT.md)
 
+有界 mmap 分片缓存可按 loader 进程启用。短图 8×8 的 16 分片对照中，训练主线程取数耗时下降 38.8%，同步整步吞吐变化为 +0.33%，进程峰值 RSS 上升。默认容量为一个分片，扩大时跟踪分片重用和峰值 RSS。 [分片缓存读数](../research/vela_v2_feature_shard_cache_4090/REPORT.md)
+
 ```bash
 vlm-dflash train --config "$CONFIG" --features "$FEATURES" \
   --set train.micro_batch_size=8 --set train.grad_accumulation_steps=8 \
@@ -101,7 +103,7 @@ Qwen3-VL 投影续训可用 `--teacher-hidden-capture selected` 压低教师预�
 | 原生借用草稿 CUDA Graph | SGLang 4090 在真实图像并发 1/8/16 和 37,632 视频 token 双请求执行了借用草稿的完整前向重放，记录实际批型命中和显存 | 更大并发的捕获预算、设备迁移以及 vLLM 和混合主干的接线 |
 | 原生长视频视觉路由 | SGLang 4090 用相同 1/32 草稿行预算比较固定 stride 和最后已提交查询选位。实时路由已接通原生目标 CUDA Graph。页上批量打分在 37,632 视频 token 双请求选位快 2.39×，真实图像并发 32 吞吐提高 11.7% | 更多视频和多轮任务，补 H20/H200 路由核与高并发扫描，以及跨引擎验证 |
 | 逐请求原生验证预算 | SGLang 4090 的 eager FlashInfer 已接入实测成本与实时特征。图感知 Triton 分配器在短图并发 4/8 比校准 eager 吞吐高 6.1%/3.8%，完整宽度吞吐最高。18,816 和 37,632 视频 token 上已实测冷图、热图和 eager 成本。留出长视频未触发图捕获，较长桶用紧凑 eager 少验 32 行。18,816 桶的冷缓存快路径跳过 53/53 次预算特征采集，保持逐 token 输出一致。 [图感知预算](../research/vela_v2_sglang_graph_budget_4090/REPORT.md) · [长视频校准与快路径](../research/vela_v2_sglang_video_graph_budget_4090/REPORT.md) | 混合长度、长输出和高并发画像、跨硬件和跨引擎的结果一致性 |
-| 原生视频推理与问答 | SGLang 4090 用原始 MP4 完成 18,816 和 37,632 视频 token 的三臂对照，覆盖并发 1 和 2、12 道官方问答和同提示多轮描述。混合长度、64 输出 token、并发 2 时，图感知少验 32 行并与完整宽度 4/4 等价，两种借用各有 2/4 请求达到原生 AR 逐 token 等价。 [混合视频](../research/vela_v2_sglang_video_mixed_4090/REPORT.md) | 多视频、更高并发与完整 Video-MME，定位原生 AR 逐 token 等价缺口并扩大长输出吞吐对照 |
+| 原生视频推理与问答 | SGLang 4090 用原始 MP4 完成 18,816 和 37,632 视频 token 的三臂对照，覆盖并发 1 和 2、12 道官方问答和同提示多轮描述。混合长度、64 输出 token、并发 2 时，图感知少验 32 行并与完整宽度 4/4 等价。独立的确定性 eager worker 在固定宽度 2 和 8 下各有 4/4 请求与确定性 AR 逐 token 一致。 [混合视频](../research/vela_v2_sglang_video_mixed_4090/REPORT.md) · [Worker 重放](../research/vela_v2_sglang_production_decode_replay_4090/REPORT.md) | 多视频、更高并发与完整 Video-MME，复测目标图和逐请求动态宽度，并扩大长输出吞吐对照 |
 | 原生视频视觉分片 | 已实测原生 MRoPE、单卡 NCCL 135,168 行更新、双 Gloo 数据组各读取一段真实 33,792 行视频，以及 8 rank Gloo 的两个上下文组合成 32K–128K 更新。四 rank 已对照稠密 loss、梯度与 AdamW。 [训练分组与实测](../research/vela_v2_training_mesh_4090/REPORT.md) | 真视频 8 卡 32K–128K 的 NCCL 组、链路字节、显存和端到端结果 |
 | 参数梯度通信 | 视觉分片训练支持显式分桶。发布 DFlash 的 2.34 GiB FP32 梯度在四 rank Gloo 以 128 MiB 分桶将调用从 36 降到 18，提交字节一致。真实 128K 单卡视频已验证 CUDA 打包与 NCCL 路径，四 rank 已对照稠密 AdamW 更新。 [参数归约复测](../research/vela_v2_gradient_buckets_4090/REPORT.md) | 真多卡 NCCL 跨拓扑的峰值、实际链路字节和整步收益 |
 | 视觉分片混合精度 | 真实 135,168 行单卡视频用 BF16 计算、FP32 梯度归约和 master，匹配整步中位数 7.317 到 3.536 s、峰值 43.11 到 30.99 GiB。双 Gloo 真实数据组完成两步常驻 AdamW，warm-start 已验证保留 FP32 权重。 [混合精度实测](../research/vela_v2_sharded_bf16_4090/REPORT.md) | 真多卡 NCCL 混合精度下的持续训练、链路与长程数值 |
