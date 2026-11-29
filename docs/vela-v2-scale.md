@@ -39,6 +39,8 @@ python scripts/train_vela_v2_stages.py --config "$CONFIG" --dataset-run "$PREPAR
 
 两阶段入口接受固定锚点 DFlare，保留层融合布局和目标采集层，并分别记录前向实际使用的融合概率与 FP32 master。固定预算对照可用 `--save-weights-only` 保留评估所需权重与训练日志，默认策略保存同一优化器的恢复状态。借用 KV 的续训和视觉分片 launcher 使用固定锚点 DFlash。CUDA FlexAttention 的 DFlash 可用 `train.compile_draft_layers=true` 复测动态层编译，编译计时和稳态分开。exact VelaAttn 可用 `drafter.vela_contiguous_context=true` 复测连续地址快路径，按视觉长度分别记录前向、掩码准备与前反向。混合模型原生回滚仍需对应验证。 [DFlare 复现](../research/vela_v2_dflare_4090/REPRODUCE.md) · [编译对照](../research/vela_v2_scale_4090/REPORT.md#草稿器层编译) · [连续地址实测](../research/vela_v2_scale_4090/REPORT.md#长视觉前缀与连续地址)
 
+发布权重全量投影的留出 AL 为 2.653。投影与借用均保留前 128 个视觉位置时，AL 分别为 2.723 和 2.462。两臂都用 SDPA 时仍相差 0.250。借用路径的两种 TV 适配各有两个 24 秒同步更新时间短跑，本面板尚未看到恢复 AL 的证据。保留同位置对照、逐槽接受率以及与贪婪 AR 的逐 token 核对。 [等视觉预算对照](../research/vela_v2_borrowed_budget_4090/REPORT.md)
+
 ## 服务资源分配
 
 原生页适配模块接受实际 worker 的分配结果和当前请求行顺序。两套固定版本入口、checkpoint 准备和受支持的数据路径见引擎手册。将 DFlash checkpoint、target layer mapping、训练时视觉预算和候选范围绑定到部署版本。用实际引擎的 AR 输出逐 token 核对，记录数据指针、视觉行数、缓存容量以及 native allocator 和调度器的真实页占用。先检查 preemption、padding 行和请求重排，再扫描 B1/8/16/32/64 及突发输入。共享前缀、PD 分离和混合模型 native worker 仍为单独交付项。 [引擎手册](serving-bridge.md)
