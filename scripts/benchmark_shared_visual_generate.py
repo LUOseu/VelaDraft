@@ -32,6 +32,7 @@ from vlm_dflash.target.load import load_target, require_single_device_target
 from vlm_dflash.utils import sha256_file, sha256_json, write_json
 
 ARMS = ("projected_kv", "borrowed_kv")
+PROJECTED_BUDGET = "projected_budget"
 SOURCES = (
     "scripts/benchmark_shared_visual_generate.py",
     "vlm_dflash/dflash/draft_model.py",
@@ -86,7 +87,7 @@ def heldout_panel(dataset_run: Path, limit: int):
 
 @torch.inference_mode()
 def measure_rollout(model, draft, adapter, prompt, *, max_new_tokens, stop_ids, visual_tokens,
-                    borrowed_layers=None, borrowed_positions=None, visual_round_config=None):
+                    borrowed_layers=None, borrowed_positions=None, visual_round_config=None, projected_positions=None):
     inputs = prompt["inputs"]
     input_ids = inputs["input_ids"]
     device = input_ids.device
@@ -98,6 +99,8 @@ def measure_rollout(model, draft, adapter, prompt, *, max_new_tokens, stop_ids, 
             extra["borrowed_visual_positions"] = borrowed_positions
     if visual_round_config is not None:
         extra["visual_round_config"] = visual_round_config
+    if projected_positions is not None:
+        extra["projected_visual_positions"] = projected_positions
     cache_rows = []
 
     def observe_cache(_module, _args, kwargs, _out):
@@ -124,6 +127,8 @@ def measure_rollout(model, draft, adapter, prompt, *, max_new_tokens, stop_ids, 
     prompt_len = prompt["prompt_len"]
     tokens = output_ids[0, prompt_len:].tolist()
     local_prompt_rows = prompt_len - (visual_tokens if borrowed_layers is not None else 0)
+    if projected_positions is not None:
+        local_prompt_rows = prompt_len - visual_tokens + int((projected_positions >= 0).sum())
     events = stats["acceptance_events"]
     verified = len(cache_rows) == len(events) == int(stats["verify_steps"]) and bool(cache_rows) and all(
         lengths == [local_prompt_rows + int(event["generated_position"]) - 1 + draft.block_size] * len(draft.layers)
@@ -187,6 +192,7 @@ def run(args) -> int:
     mapping = tuple(sources)
     if len(mapping) != len(draft.layers) or any(not 0 <= layer < num_layers for layer in mapping):
         raise ValueError("Supply one in-range native target KV layer per draft layer.")
+    arms = tuple(getattr(args, "arms", ARMS))
     report = {
         "scope": "Single-request greedy HF rollout with live target prefill, draft and sequential target verification.",
         "timing_scope": "Synchronized wall time of each spec_generate call with stats and per-round draft cache "
@@ -223,6 +229,8 @@ def run(args) -> int:
         "samples": [],
         "complete": False,
     }
+    if arms != ARMS:
+        report["arms"] = list(arms)
     write_json(args.output, report)
     for index, (row, images) in enumerate(panel):
         prompt, = prepare_prompts(
@@ -243,7 +251,8 @@ def run(args) -> int:
             "pairs": [],
         }
         for repeat in range(-args.warmup, args.repeats):
-            order = ARMS if (index + repeat) % 2 == 0 else ARMS[::-1]
+            offset = (index + repeat) % len(arms)
+            order = arms[offset:] + arms[:offset]
             pair = {"order": list(order)}
             for arm in order:
                 borrowed = arm == "borrowed_kv"
@@ -251,6 +260,7 @@ def run(args) -> int:
                     model, draft, adapter, prompt, max_new_tokens=args.new_tokens, stop_ids=stop_ids,
                     visual_tokens=visual_positions.numel(), borrowed_layers=mapping if borrowed else None,
                     borrowed_positions=positions if borrowed else None,
+                    projected_positions=positions if arm == PROJECTED_BUDGET else None,
                 )
             if repeat >= 0:
                 sample["pairs"].append(pair)
@@ -259,7 +269,7 @@ def run(args) -> int:
         del prompt, visual_positions, positions
 
     summary = {}
-    for arm in ARMS:
+    for arm in arms:
         runs = [pair[arm] for sample in report["samples"] for pair in sample["pairs"]]
         peaks = [m["peak_increment_allocated_bytes"] for m in runs if m["peak_increment_allocated_bytes"] is not None]
         summary[arm] = {
@@ -288,6 +298,8 @@ def main() -> int:
     parser.add_argument("--new-tokens", "--max-new-tokens", type=int, default=32, help="Greedy generation cap per request.")
     parser.add_argument("--target-layer-ids", type=int, nargs="+", help="Ordered native KV source layer per draft layer.")
     parser.add_argument("--visual-limit", type=int, help="Borrow the first N prompt image positions. Default uses all.")
+    parser.add_argument("--arms", choices=(*ARMS, PROJECTED_BUDGET), nargs="+", default=ARMS,
+                        help="Include projected_budget to project the same positions selected by --visual-limit.")
     parser.add_argument("--warmup", type=int, default=1, help="Number of discarded warmup pairs per prompt.")
     parser.add_argument("--repeats", type=int, default=1, help="Measured pairs per prompt.")
     parser.add_argument("--set", action="append", default=[], help="Override a resolved config value with key=value.")
@@ -296,6 +308,8 @@ def main() -> int:
         parser.error("limit, repeats and new-tokens must be positive and warmup must be nonnegative")
     if args.visual_limit is not None and args.visual_limit < 0:
         parser.error("visual-limit must be nonnegative")
+    if len(set(args.arms)) != len(args.arms) or (PROJECTED_BUDGET in args.arms and args.visual_limit is None):
+        parser.error("arms must be unique and projected_budget requires --visual-limit")
     return run(args)
 
 

@@ -99,11 +99,11 @@ Qwen3.5-0.8B 在 4090 跑通 indexed on-policy TV、off-policy TV、EDR、视觉
 
 ## 借用视觉 KV 与动态验证
 
-真实 Qwen3-VL-8B 单锚点对照用 16 张留出图，同预算投影与借用两臂都保留最多前 128 个可见图像位置。固定参考前缀上的匹配 token 总数为 38（全量投影）、34（同预算投影）、28（同预算借用）。以下独立贪婪 rollout 每图生成 32 token，采用串行 parity 验证。三组均为 16/16 逐 token 一致，借用路径验证了草稿本地 cache 只存文本。[固定锚点](raw/representation_validation.json.gz) · [发布权重 rollout](raw/borrowed_rollout.json.gz) · [借用适配 rollout](raw/borrowed_adapted64_rollout.json.gz)
+真实 Qwen3-VL-8B 单锚点对照用 16 张留出图，同预算投影与借用两臂都保留最多前 128 个可见图像位置。固定参考前缀上的匹配 token 总数为 38（全量投影）、34（同预算投影）、28（同预算借用）。以下独立贪婪 rollout 每图生成 32 token，采用串行 parity 验证。rollout 的投影保留全量视觉位置，借用保留最多前 128 行。三组均为 16/16 逐 token 一致，借用路径验证了草稿本地 cache 只存文本。 [固定锚点](raw/representation_validation.json.gz) · [发布权重 rollout](raw/borrowed_rollout.json.gz) · [借用适配 rollout](raw/borrowed_adapted64_rollout.json.gz)
 
 | 权重与运行方式 | 验证轮数 | 贪婪 AL | 单图墙钟中位数 |
 |---|---:|---:|---:|
-| 发布权重，投影 KV | 193 | 2.653 | 0.805 s |
+| 发布权重，全量投影 KV | 193 | 2.653 | 0.805 s |
 | 发布权重，借用 KV | 208 | 2.462 | 0.823 s |
 | 同表示 on-policy 适配 64 步，借用 KV | 216 | 2.370 | 0.830 s |
 

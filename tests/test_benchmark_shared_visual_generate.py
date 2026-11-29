@@ -58,3 +58,29 @@ def test_rollout_measures_exact_greedy_and_observes_text_only_cache(monkeypatch)
     assert borrowed["cache_geometry_verified"]
     assert set(projected["draft_attention_backends"]) == {"sdpa"}
     assert set(borrowed["draft_attention_backends"]) == {"shared_visual_cpu"}
+
+    positions = []
+
+    def record_positions(_model, _args, kwargs):
+        positions.append((kwargs["position_ids"], kwargs["multimodal_position_ids"]))
+
+    keep = torch.ones(prompt_len + draft.block_size, dtype=torch.bool)
+    keep[visual_positions] = False
+    keep[visual_positions[1:3]] = True
+    with draft.register_forward_pre_hook(record_positions, with_kwargs=True):
+        trimmed = measure_rollout(*args, **metrics, projected_positions=visual_positions[1:3])
+        actual = positions[0]
+        positions.clear()
+        all_visual = measure_rollout(*args, **metrics, projected_positions=visual_positions)
+        full = positions[0]
+    for absolute, reduced in zip(full, actual, strict=True):
+        torch.testing.assert_close(reduced, absolute[..., keep])
+    assert trimmed["token_exact"] and trimmed["cache_geometry_verified"]
+    assert trimmed["first_draft_cache_rows"] == [text_rows + 2 + draft.block_size] * len(draft.layers)
+    assert set(trimmed["draft_attention_backends"]) == {"sdpa"}
+
+    for key in ("tokens", "acceptance_events", "first_draft_cache_rows"):
+        assert all_visual[key] == projected[key]
+
+    with pytest.raises(ValueError, match="distinct visual rows"):
+        measure_rollout(*args, **metrics, projected_positions=visual_positions.new_tensor([0]))

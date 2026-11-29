@@ -1482,6 +1482,7 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
         visual_verification_policy: Callable[[tuple[float, ...], int, float], int] | None = None,
         verification_mode_policy: Callable[[VerificationRequest, int, str], VerificationModeSelection] | None = None,
         capture_verifier_round_timing: bool = False,
+        projected_visual_positions: torch.Tensor | None = None,
     ) -> torch.LongTensor | tuple[torch.LongTensor, _DFlashGenerationStats]:
         """Run block-parallel speculative decoding against a Transformers target.
 
@@ -1521,6 +1522,9 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
             borrowed_visual_positions: Optional fixed logical visual positions in
                 the prompt. With visual round observation the default is its
                 live route. Otherwise borrowing uses all visual positions.
+            projected_visual_positions: Only project these visual prompt rows
+                into the draft cache. The target still sees the full prompt and
+                the retained draft rows keep their original positions.
             proposal_tree: Opt-in greedy Qwen3-VL verifier with a bounded tree of
                 DFlash or DFlash2 candidates. The target scores the tree in one
                 packed call, or traverses it token by token in sequential mode.
@@ -1583,7 +1587,11 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
             tree_stop_tokens = set(stop_token_ids or ())
         if borrowed_visual_positions is not None and not borrow_visual:
             raise ValueError("borrowed_visual_positions requires borrowed_visual_layers")
-        if borrow_visual:
+        trim_projected = projected_visual_positions is not None
+        if trim_projected and borrow_visual:
+            raise ValueError("Choose projected or borrowed visual positions.")
+        prompt_context_rows = None
+        if borrow_visual or trim_projected:
             from ..serving.shared_visual_proposer import _BorrowedVisualRound, _native_pages, _visual_slots
             from transformers.models.qwen3_vl.modeling_qwen3_vl import Qwen3VLForConditionalGeneration
 
@@ -1591,14 +1599,18 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
                     or target.training or self.visual_conditioning_enabled or self.sample_from_anchor
                     or self.inference_in_block_causal or self.projector_type is not None
                     or draft_image_context_mode != "keep"):
-                raise ValueError("borrowed visual KV requires plain Qwen3-VL DFlash with a bidirectional block")
-            if torch.is_grad_enabled():
+                raise ValueError("visual KV selection requires plain Qwen3-VL DFlash with a bidirectional block")
+            if borrow_visual and torch.is_grad_enabled():
                 raise ValueError("borrowed visual KV generation requires torch.inference_mode() or torch.no_grad()")
             visual_rows = qwen3_vl_visual_token_mask(input_ids[0], target.config)
-            prompt_text_rows = (~visual_rows).nonzero(as_tuple=True)[0]
-            visual_row_count = input_ids.size(1) - prompt_text_rows.numel()
-            if not use_live_visual_route:
+            keep_rows = ~visual_rows
+            if trim_projected:
+                slots = _visual_slots(visual_rows, input_ids.size(1), projected_visual_positions)
+                keep_rows[slots[slots >= 0].long()] = True
+            elif not use_live_visual_route:
                 visual_slots = _visual_slots(visual_rows, input_ids.size(1), borrowed_visual_positions)
+            prompt_context_rows = keep_rows.nonzero(as_tuple=True)[0]
+            omitted_prompt_rows = input_ids.size(1) - prompt_context_rows.numel()
         choose_width = verification_policy is not None or visual_verification_policy is not None
         measure_margins = choose_width or capture_verification_margins
         if measure_margins and (
@@ -1805,9 +1817,9 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
         output_ids[:, :num_input_tokens] = input_ids
         output_ids[:, num_input_tokens : num_input_tokens + 1] = sample(output.logits, temperature)
         prompt_features = output.hidden_states
-        if borrow_visual:
+        if prompt_context_rows is not None:
             target_hidden = torch.cat(
-                [prompt_features[i + 1].index_select(1, prompt_text_rows) for i in self.target_layer_ids], dim=-1
+                [prompt_features[i + 1].index_select(1, prompt_context_rows) for i in self.target_layer_ids], dim=-1
             )
         else:
             target_hidden = extract_context_feature(prompt_features, self.target_layer_ids)
@@ -2152,8 +2164,9 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
                 )
                 slots = visual_signal.slots if use_live_visual_route else visual_slots
                 draft_round_kwargs["borrowed_visual_kv"] = _BorrowedVisualRound(pages, slots, False)
+            if prompt_context_rows is not None:
                 if start == num_input_tokens:
-                    columns = torch.cat((prompt_text_rows, block_position_ids[0]))
+                    columns = torch.cat((prompt_context_rows, block_position_ids[0]))
                     draft_position_ids = position_ids.index_select(-1, columns)
                     draft_mrope = (
                         draft_multimodal_position_ids.index_select(-1, columns)
@@ -2165,7 +2178,7 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
                     draft_mrope = (
                         draft_multimodal_position_ids[..., columns] if draft_multimodal_position_ids is not None else None
                     )
-                draft_cache_length = start - visual_row_count
+                draft_cache_length = start - omitted_prompt_rows
             else:
                 # In the ordinary path the draft cache uses the original prompt
                 # geometry and its length is also the absolute prefix offset.
