@@ -58,6 +58,11 @@ def _validate_borrowed_reference(draft, target, state, ids):
     if not isinstance(state, BranchTeacherState) or state._model is not target or target.training:
         raise ValueError("Use the original verifier in eval mode that owns this Qwen3-VL request.")
     if ids.dtype != torch.long or not torch.equal(ids, state.input_ids):
+        if ids.shape == state.input_ids.shape and any(
+            not torch.equal(ids.eq(token), state.input_ids.eq(token))
+            for token in (target.config.image_token_id, target.config.video_token_id)
+        ):
+            raise ValueError("The supplied token row and verifier state have different visual positions or modalities.")
         raise ValueError("The anchor and prefix token IDs must match this verifier request.")
     layers = state.hidden_states
     if any(i < 0 or i + 1 >= len(layers) or layers[i + 1] is None for i in draft.target_layer_ids):
