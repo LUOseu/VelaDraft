@@ -594,8 +594,8 @@ def parse_args(argv=None):
     verify = parser.add_mutually_exclusive_group()
     verify.add_argument("--verify-width-by-visual", help="Compact verification: visual-threshold:short-drafts:long-drafts.")
     verify.add_argument("--verify-calibrated-policy", type=Path, help="Native compact verification calibration and measured profiles.")
-    verify.add_argument("--verify-decode-replay", action="store_true",
-                        help="Replay fixed causal verifier rows with the deterministic native Triton decode kernel.")
+    parser.add_argument("--verify-decode-replay", action="store_true",
+                        help="Replay causal verifier rows with the deterministic native Triton decode kernel.")
     parser.add_argument("--compact-target-graph-batches", type=int, nargs="+",
                         help="Physical batch sizes eligible for compact Triton target graphs.")
     parser.add_argument("--engine-options", type=Path, help="Local JSON file with additional SGLang Engine options.")
@@ -680,6 +680,8 @@ def parse_args(argv=None):
             parser.error("--verify-calibrated-policy requires borrowed DFlash, disabled built-in graphs and live Triton routing")
     if args.verify_decode_replay and (args.arm != "borrowed" or args.target_graph):
         parser.error("--verify-decode-replay requires borrowed DFlash with SGLang target graphs disabled")
+    if args.verify_decode_replay and (args.verify_calibrated_policy is not None or args.compact_target_graph_batches):
+        parser.error("--verify-decode-replay supports only full width or a static eager width policy")
     capacities = (args.proposal_graph_text, args.proposal_graph_visual)
     if any(value is not None and value < 1 for value in capacities):
         parser.error("Proposal graph token capacities must be positive")

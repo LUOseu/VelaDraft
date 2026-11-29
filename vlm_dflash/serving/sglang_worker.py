@@ -525,11 +525,9 @@ class _VelaWorker:
                     or server_args.prefill_attention_backend not in (None, "triton")
                     or server_args.decode_attention_backend not in (None, "triton")
                     or graph.decode.backend != "disabled" or graph.prefill.backend != "disabled"
-                    or target_runner.dtype != torch.bfloat16
-                    or self._vela_verify_budget is not None):
+                    or target_runner.dtype != torch.bfloat16):
                 raise ValueError(
-                    "Verifier decode replay requires BF16 deterministic Triton, eager target execution "
-                    "and full-width verification."
+                    "Verifier decode replay requires BF16 deterministic Triton and eager target execution."
                 )
         if self._vela_verify_budget is not None:
             graph = get_exec().graph.cuda_graph_config
@@ -569,8 +567,10 @@ class _VelaWorker:
         compact_graph = CompactGraphConfig.parse(os.environ.get(COMPACT_GRAPH_ENV))
         if compact_graph is not None and widths is None:
             raise ValueError(f"{COMPACT_GRAPH_ENV} requires a static or graph-aware calibrated width policy.")
-        self._vela_verify_budget = None if widths is None else NativeVerifyBudget(widths, compact_graph)
         self._vela_decode_replay = NativeDecodeReplay() if decode_replay_requested() else None
+        self._vela_verify_budget = None if widths is None else NativeVerifyBudget(
+            widths, compact_graph, decode_replay=self._vela_decode_replay is not None,
+        )
         self._vela_route = VisualRoute.parse(os.environ.get(ROUTE_ENV))
         self._vela_route_backend = os.environ.get(BACKEND_ENV, "torch")
         if (self._vela_route_backend not in ("torch", "triton")

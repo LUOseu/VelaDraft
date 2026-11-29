@@ -281,8 +281,11 @@ def compact_forward_batch(batch, runner, layout):
 
 
 class NativeVerifyBudget:
-    def __init__(self, policy, graph_config=None):
+    def __init__(self, policy, graph_config=None, *, decode_replay=False):
         self.policy = policy
+        self.decode_replay = decode_replay
+        if decode_replay and (not isinstance(policy, VerificationWidths) or graph_config is not None):
+            raise ValueError("Decode replay with compact verification requires a static eager width policy.")
         self.capture_features = isinstance(policy, NativeCalibratedWidths)
         if self.capture_features and graph_config is not None and policy.graph_config != graph_config:
             raise ValueError("The native policy and configured compact graph batch sizes differ.")
@@ -305,6 +308,11 @@ class NativeVerifyBudget:
         self.graphs = None if graph_config is None else CompactTargetGraphs(graph_config)
 
     def validate_attention(self, backend):
+        if self.decode_replay:
+            if (type(backend).__name__ != "TritonAttnBackend" or not backend.enable_deterministic
+                    or (backend.sliding_window_size or 0) > 0):
+                raise ValueError("Compact decode replay requires direct deterministic Triton without windows.")
+            return
         requires_triton = self.graphs is not None or getattr(self.policy, "graph_config", None) is not None
         if type(backend).__name__ == "FlashInferAttnBackend" and not requires_triton:
             return

@@ -87,9 +87,14 @@ def test_decode_replay_is_explicit_and_exclusive_to_eager_borrowed_verification(
     args = bench.parse_args([*flags, "--verify-decode-replay"])
     assert bench.engine_configuration(args)[1]["VELA_SGLANG_VERIFY_DECODE_REPLAY"] == "1"
     assert bench.engine_configuration(bench.parse_args(flags))[1]["VELA_SGLANG_VERIFY_DECODE_REPLAY"] is None
+    static = [*flags, "--verify-decode-replay", "--verify-width-by-visual", "8192:1:2"]
+    env = bench.engine_configuration(bench.parse_args(static))[1]
+    assert env["VELA_SGLANG_VERIFY_DECODE_REPLAY"] == "1"
+    assert env["VELA_SGLANG_VERIFY_WIDTH_BY_VISUAL"] == "8192:1:2"
     for invalid in ([*required, "--verify-decode-replay"],
                     [*flags, "--verify-decode-replay", "--target-graph"],
-                    [*flags, "--verify-decode-replay", "--verify-width-by-visual", "8192:1:2"]):
+                    [*static, "--compact-target-graph-batches", "2"],
+                    [*flags, "--verify-decode-replay", "--verify-calibrated-policy", str(tmp_path / "policy.json")]):
         with pytest.raises(SystemExit):
             bench.parse_args(invalid)
 
