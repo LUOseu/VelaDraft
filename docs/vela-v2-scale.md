@@ -43,6 +43,8 @@ python scripts/train_vela_v2_stages.py --config "$CONFIG" --dataset-run "$PREPAR
 
 同预算层映射扫描评估含默认在内的 64 种映射，复选保留默认 `[1,17,33]`。最强替代 `[1,8,33]` 在留出短图上增加 0.012 token/轮，配对区间跨零。 [层映射校准与留出评估](../research/vela_v2_visual_layer_mapping_4090/REPORT.md)
 
+Qwen3-VL 借用视觉 KV 的 TV 续训可用 `--borrowed-anchor-execution packed` 共享同一参考的文本投影。4090 的固定步数对照中，匹配同一参考、160 个锚点和 320 条教师分支的稳态整步吞吐提高 15.9%。同预算 16 图留出比较的接受长度差为 +0.034，配对区间跨零。 [打包训练与留出读数](../research/vela_v2_packed_borrowed_train_4090/REPORT.md)
+
 在同一借用映射上，以 25 组逐层视觉 logit 偏置筛选和复选。复选保留零偏置。最强非零候选的留出 AL 为 2.450，零偏置为 2.462，两种借用均保有文本缓存几何及 AR 一致性。 [偏置、逐槽和算子耗时对照](../research/vela_v2_visual_logit_bias_4090/REPORT.md)
 
 ## 服务资源分配
@@ -115,7 +117,7 @@ Qwen3-VL 投影续训可用 `--teacher-hidden-capture selected` 压低教师预�
 | 视觉分片混合精度 | 真实 135,168 行单卡视频用 BF16 计算、FP32 梯度归约和 master，匹配整步中位数 7.317 到 3.536 s、峰值 43.11 到 30.99 GiB。双 Gloo 真实数据组完成两步常驻 AdamW，warm-start 已验证保留 FP32 权重。 [混合精度实测](../research/vela_v2_sharded_bf16_4090/REPORT.md) | 真多卡 NCCL 混合精度下的持续训练、链路与长程数值 |
 | 视觉特征缓冲与混合长度 | 真实 128K 上，省去拼接后 BF16 整步峰值 30.99 到 27.77 GiB。单卡 32K/128K 交替时，回到短样本的峰值为 16.09 GiB。双 Gloo 32K/64K 集中筛选将另一 rank 的分片加载从 2 降到 1。双 Gloo 16K/32K 长度分组将归约到达差从 4.16 降至 0.88 s，整步吞吐提高 5.8%。 [缓冲对照](../research/vela_v2_packed_visual_4090/REPORT.md) · [集中筛选](../research/vela_v2_mixed_video_4090/REPORT.md) · [长度分组](../research/vela_v2_length_buckets_gloo/REPORT.md) | 多 GPU 混合批量的 I/O、归约等待、整步收益及等时学习质量 |
 | 视觉分片训练状态恢复 | 恢复状态含 FP32 master、AdamW、各 rank 数据游标与 RNG。两 rank 捕获数据已验证数据分组和跳样下的精确续训。单卡 CUDA 在写入中退出后从已提交状态恢复，最终张量与连续训练逐字节一致。 [故障注入与归档](../research/vela_v2_sharded_resume_4090/REPORT.md) | 发布权重在多 GPU 上的实际 checkpoint 开销和长程恢复 |
-| 精确性和组件消融 | HF 严格串行五种子在原面板各 80/80 一致，OCRBench 子集三种子各 48/48 一致并有作者评分。SGLang 4090 混合视频上，第 0 层同 QKV 的 verify 和 decode 有 422/4,096 个元素差异。整段批量 decode 重放后，2 行和 8 行验证各与确定性 AR 4/4 请求、256/256 token 一致。 [固定前缀探针](../research/vela_v2_sglang_verify_decode_probe_4090/REPORT.md) · [整段重放](../research/vela_v2_sglang_batched_decode_replay_4090/REPORT.md) | 正式服务接线，扩大视频、请求并发和设备，再补 Qwen3.5-9B、Qwen3.6-35B-A3B、完整任务打分及四 drafter 的端到端七模块消融 |
+| 精确性和组件消融 | HF 严格串行五种子在原面板各 80/80 一致，OCRBench 子集三种子各 48/48 一致并有作者评分。SGLang 4090 已接入正式 worker 的确定性重放，覆盖全宽、紧凑和精确行数目标图。按请求余量定价的短窗口与确定性 AR 一致 256/256 token，两个固定长输出重放臂各一致 512/512 token。 [固定前缀探针](../research/vela_v2_sglang_verify_decode_probe_4090/REPORT.md) · [正式 worker 重放](../research/vela_v2_sglang_production_decode_replay_4090/REPORT.md) · [长输出验证](../research/vela_v2_sglang_capture_horizon_4090/REPORT.md) | 扩大视频、请求并发、设备和引擎，再补 Qwen3.5-9B、Qwen3.6-35B-A3B、完整任务打分及四 drafter 的端到端七模块消融 |
 
 开发期以可复算的模块读数推进。路线图中的性能目标随各自对照记录，逐 token、梯度与缓存所有权用各自的正确性检查报告。
 

@@ -87,6 +87,8 @@ On Qwen3.5 dense or MoE, `train-opd --teacher-mode indexed` captures native conv
 
 For Qwen3-VL borrowed-KV adaptation, select one source layer per draft layer with `--borrowed-visual-layers` and set `--borrowed-visual-budget`. The TV objectives train against the first eligible image rows within that budget and reuse the teacher prefill. The draft forward gathers the frozen K/V for differentiable SDPA. The checkpoint records the ordered targets and budget in `on_policy_training.borrowed_visual_kv`, which the no-copy generation path can replay. [Borrowing and generation](serving-bridge.md)
 
+Add `--borrowed-anchor-execution packed` to execute the anchors of each reference in a single draft forward. The text prefix is projected once. Each anchor attends only to its own causal visual and text prefix and its own bidirectional noise block. Both `train-opd` and Stage 2 of `train_vela_v2_stages.py` accept the option and bind it to the resume plan. [Packed training measurements](../research/vela_v2_packed_borrowed_train_4090/REPORT.md)
+
 ## Full-step performance options
 
 For 16 short-image samples per update on the 4090 pilot, start with `train.micro_batch_size=8` and `train.grad_accumulation_steps=2`. For runs that call for 64 samples per update, use 8×8 as the starting point. It processed 3.5% more samples per second and used 2.84 GiB less peak allocated memory than 16×4 in two synchronized windows per configuration. Keep the intended effective batch fixed when comparing micro-batch sizes. [Matched 64-sample measurements](../research/vela_v2_review_followup_4090/batch64/REPORT.md)
