@@ -11,7 +11,8 @@ from vlm_dflash.cli import main
 from vlm_dflash.utils import read_json, sha256_file, sha256_json, write_json, write_jsonl
 
 
-def test_native_video_opd_updates_resumes_and_validates_source(tmp_path, monkeypatch):
+@pytest.mark.parametrize("borrowed", (False, True))
+def test_native_video_opd_updates_resumes_and_validates_source(tmp_path, monkeypatch, borrowed):
     from transformers import Qwen3VLForConditionalGeneration
 
     from vlm_dflash.provenance import identity_from_contract
@@ -22,6 +23,8 @@ def test_native_video_opd_updates_resumes_and_validates_source(tmp_path, monkeyp
     config.text_config.vocab_size = 65
     config.text_config.rope_parameters["mrope_interleaved"] = True
     target = Qwen3VLForConditionalGeneration(config).eval()
+    target.generation_config.eos_token_id = 64
+    target.generation_config.pad_token_id = 0
     args = _write_opd_inputs(tmp_path, target, dtype="bfloat16")
     old_source = args.index("--dataset-run")
     del args[old_source:old_source + 2]
@@ -45,6 +48,13 @@ def test_native_video_opd_updates_resumes_and_validates_source(tmp_path, monkeyp
     run = tmp_path / "run"
     args += ["--video-panel", str(panel), "--run-dir", str(run), "--teacher-hidden-capture", "selected",
              "--video-rope-chunk-rows", "4", "--set", "train.grad_accumulation_steps=1"]
+    if borrowed:
+        seed_checkpoint = tmp_path / args[args.index("--checkpoint") + 1]
+        payload = torch.load(seed_checkpoint, weights_only=True)
+        payload["head"] = "target_lm_head"
+        torch.save(payload, seed_checkpoint)
+        args += ["--borrowed-visual-layers", "2", "--borrowed-visual-budget", "4",
+                 "--borrowed-anchor-execution", "packed"]
     from vlm_dflash.target import video_inputs
 
     monkeypatch.setattr(video_inputs, "encode_video", lambda *args: video["inputs"])
@@ -57,6 +67,11 @@ def test_native_video_opd_updates_resumes_and_validates_source(tmp_path, monkeyp
     summary = read_json(run / "train" / "train_summary.json")
     assert summary["stopped_at"] == 2
     assert summary["run"]["options"]["reference_source"] == "native_video"
+    if borrowed:
+        assert summary["run"]["options"]["borrowed_visual_kv"] == {
+            "target_layer_ids": [2], "visual_budget": 4, "selection": "first_prefix_visual_rows",
+            "anchor_execution": "packed",
+        }
     assert summary["end"]["micro_batches"][0]["video_tokens"] == 8
     assert summary["end"]["grad_norm"] > 0
     base, final = [torch.load(run / "train" / name, weights_only=True)["model"]
@@ -99,6 +114,35 @@ def test_native_video_opd_updates_resumes_and_validates_source(tmp_path, monkeyp
     resumed_stats = read_json(cold_resume / "train" / "train_summary.json")["teacher_prefill_cache"]
     assert resumed_stats["actions"] == {"stored": 2} and resumed_stats["hit_rate"] == 0.0
     assert resumed_stats["residency_reference_count"] == 2
+
+    if borrowed:
+        from types import SimpleNamespace
+        from scripts import benchmark_native_video_acceptance as bench
+
+        heldout = tmp_path / "heldout.jsonl"
+        heldout_media = tmp_path / "heldout-media.json"
+        fingerprint = {"video_sha256": "d" * 64, "frames_sha256": "a" * 64, "sample_id": "heldout"}
+        write_json(heldout_media, fingerprint)
+        write_jsonl(heldout, [{"id": "test-video", "frame_count": 4, "frames": frames.name,
+                              "media_metadata": heldout_media.name, "question": "Describe the video."}])
+        config_path = tmp_path / "contract.json"
+        write_json(config_path, contract)
+        monkeypatch.setattr(bench, "read_sampled_video", lambda *args: (None, None, fingerprint))
+        monkeypatch.setattr(bench, "encode_video", lambda *args: video["inputs"])
+        reference = bench.measure_rollout
+
+        def verify_borrowed(*args, **kwargs):
+            assert kwargs["borrowed_layers"] == (2,)
+            assert kwargs["borrowed_positions"].tolist() == torch.where(prompt == target.config.video_token_id)[0][:4].tolist()
+            return reference(*args, **kwargs)
+
+        monkeypatch.setattr(bench, "measure_rollout", verify_borrowed)
+        output = tmp_path / "heldout-result.json"
+        assert bench.run(SimpleNamespace(config=tmp_path / "config.json", contract=config_path, checkpoint=run / "train" / "ckpt_final.pt",
+                                         training_panel=panel, video_panel=heldout, output=output, device="cpu", new_tokens=4))
+        readout = read_json(output)
+        assert readout["borrowed_visual_kv"]["visual_budget"] == 4
+        assert readout["samples"][0]["cache_geometry_verified"]
 
 
 def test_native_prefill_cache_evicts_lru_and_rejects_mutated_media(tmp_path):

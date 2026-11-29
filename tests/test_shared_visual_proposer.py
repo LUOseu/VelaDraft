@@ -86,6 +86,10 @@ def test_hf_round_rejects_foreign_owner_anchor_and_physical_slots():
     wrong_ids[0, 8] = 15
     with pytest.raises(ValueError, match="anchor"):
         propose(draft, target, state, wrong_ids, 8, (0, 1))
+    wrong_prefix = ids.clone()
+    wrong_prefix[0, 1] = 15
+    with pytest.raises(ValueError, match="prefix token IDs"):
+        propose(draft, target, state, wrong_prefix, 8, (0, 1))
     for bad in ([10], [0], [2, 2], [100], [-2]):
         with pytest.raises(ValueError, match="visual slot"):
             propose(draft, target, state, ids, 8, (0, 1), visual_slots=torch.tensor(bad))

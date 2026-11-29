@@ -54,6 +54,16 @@ def _validate_visual_logit_biases(draft, biases):
         raise ValueError("Supply one finite visual logit bias per draft layer.")
 
 
+def _validate_borrowed_reference(draft, target, state, ids):
+    if not isinstance(state, BranchTeacherState) or state._model is not target or target.training:
+        raise ValueError("Use the original verifier in eval mode that owns this Qwen3-VL request.")
+    if ids.dtype != torch.long or not torch.equal(ids, state.input_ids):
+        raise ValueError("The anchor and prefix token IDs must match this verifier request.")
+    layers = state.hidden_states
+    if any(i < 0 or i + 1 >= len(layers) or layers[i + 1] is None for i in draft.target_layer_ids):
+        raise ValueError("The checkpoint's selected target hidden layers are absent from this request.")
+
+
 def _visual_slots(visual_rows, anchor, selected):
     if selected is None:
         return visual_rows[:anchor].nonzero().reshape(1, -1)
@@ -111,13 +121,12 @@ def draft_with_borrowed_visual_kv(draft, target, state, input_ids, anchor, targe
     result. The state owns the live DynamicCache. ``target_layer_ids[j]`` selects
     the native post-MRoPE K/V cache read by draft layer j. The checkpoint's own
     ``draft.target_layer_ids`` still selects the hidden features used for text.
-    All selected image and local text rows are strictly before ``anchor``.
-    ``visual_slots=None`` uses every preceding image token. Optional explicit
+    All selected visual and local text rows are strictly before ``anchor``.
+    ``visual_slots=None`` uses every preceding image or video token. Optional explicit
     slot tensors use absolute context positions, with -1 padding. For standard
     DFlash the proposed-token logits are ``target.lm_head(output[:, 1:])``.
     """
-    if (not isinstance(state, BranchTeacherState) or state._model is not target or target.training
-            or not isinstance(target, Qwen3VLForConditionalGeneration)):
+    if not isinstance(state, BranchTeacherState) or not isinstance(target, Qwen3VLForConditionalGeneration):
         raise ValueError("use the original verifier in eval mode that owns this Qwen3-VL request")
     if (draft.training or draft.sample_from_anchor or draft.inference_in_block_causal
             or draft.visual_conditioning_enabled or draft.projector_type is not None):
@@ -128,12 +137,7 @@ def draft_with_borrowed_visual_kv(draft, target, state, input_ids, anchor, targe
         raise ValueError("expected matching native MRoPE, text mask and original [1,S] token IDs")
     device = state.position_ids.device
     ids = input_ids.to(device)
-    # BranchTeacherState comes from the image/text prefill, so the modality
-    # itself must match even when the placeholder uses the same position.
-    image_rows = ids[0].eq(target.config.image_token_id)
-    video_rows = ids[0].eq(target.config.video_token_id)
-    if (image_rows.ne(~state.text_mask) | video_rows).any():
-        raise ValueError("the supplied token row and verifier state have different visual positions or modalities")
+    _validate_borrowed_reference(draft, target, state, ids)
     anchor = operator.index(anchor)
     if not 0 <= anchor < seq or not state.text_mask[anchor]:
         raise ValueError("the anchor must be a known text token inside this verifier request")
@@ -150,9 +154,6 @@ def draft_with_borrowed_visual_kv(draft, target, state, input_ids, anchor, targe
 
 def _draft_round(draft, target, state, ids, anchor, context_rows, borrowed=None):
     selected = draft.target_layer_ids
-    if (len(state.hidden_states) != len(state.past_key_values.layers) + 1 or
-            any(i < 0 or i + 1 >= len(state.hidden_states) for i in selected)):
-        raise ValueError("the checkpoint's selected target hidden layers are absent from this request")
     # Select context before FC and the layer projections. In borrowed mode
     # context_rows contains only the preceding text.
     features = torch.cat([state.hidden_states[i + 1].index_select(1, context_rows) for i in selected], -1)
@@ -163,8 +164,6 @@ def _draft_round(draft, target, state, ids, anchor, context_rows, borrowed=None)
     noise = ids.new_full((1, block), draft.mask_token_id)
     noise[0, 0] = token
     embedding = target.get_input_embeddings()(noise)
-    if not torch.equal(embedding[:, 0], state.hidden_states[0][:, anchor]):
-        raise ValueError("the anchor token embedding differs from this verifier request")
     offsets = torch.arange(block, device=ids.device)
     positions = torch.cat((context_rows, anchor + offsets)).unsqueeze(0)
     multimodal = None
@@ -239,7 +238,7 @@ def _measure_round(draft, target, state, ids, anchor, mapping, slots, *, warmup,
         if repeat >= 0:
             pairs.append(pair)
     a, b = snapshots["borrowed"], snapshots["gathered_sdpa"]
-    tol = 2.5e-2 if state.hidden_states[0].element_size() == 2 else 1e-4
+    tol = 2.5e-2 if target.get_input_embeddings().weight.element_size() == 2 else 1e-4
     measures = {}
     for name, val, ref in zip(("hidden", "logits"), a[:2], b[:2], strict=True):
         finite = bool(torch.isfinite(val).all() & torch.isfinite(ref).all())

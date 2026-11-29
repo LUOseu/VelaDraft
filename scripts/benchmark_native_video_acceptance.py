@@ -89,6 +89,13 @@ def run(args):
     if continuation and (continuation.get("reference_source") != "native_video"
                          or metadata.get("feature_source_digest") != training_digest):
         raise ValueError("The continued checkpoint must belong to the supplied native video training panel.")
+    borrowed = (continuation or {}).get("borrowed_visual_kv")
+    if borrowed is not None:
+        layers, budget = borrowed.get("target_layer_ids"), borrowed.get("visual_budget")
+        if (borrowed.get("selection") != "first_prefix_visual_rows" or not isinstance(layers, list)
+                or len(layers) != len(draft.layers) or any(type(i) is not int or i < 0 for i in layers)
+                or type(budget) is not int or budget < 1):
+            raise ValueError("The checkpoint must record one native visual layer per draft layer and a positive row budget.")
     target, processor = load_target(load_config(args.config), contract, device=args.device)
     if target.config.model_type != "qwen3_vl":
         raise ValueError("Native video acceptance requires Qwen3-VL.")
@@ -107,6 +114,8 @@ def run(args):
         "verification": "hf_greedy_sequential", "block_size": draft.block_size, "max_new_tokens": args.new_tokens,
         "device": runtime.device_name(device), "torch": str(torch.__version__), "draft_dtype": str(dtype), "samples": [],
     }
+    if borrowed is not None:
+        report["borrowed_visual_kv"] = borrowed
     del metadata
     args.output.parent.mkdir(parents=True, exist_ok=True)
     for row in rows:
@@ -117,7 +126,8 @@ def run(args):
         del pixels
         inputs = {key: value.to(device) for key, value in processed.items() if torch.is_tensor(value)}
         ids = inputs["input_ids"]
-        n_visual = int(ids.eq(target.config.video_token_id).sum())
+        visual_positions = ids[0].eq(target.config.video_token_id).nonzero().flatten()
+        n_visual = visual_positions.numel()
         if n_visual <= 0:
             raise ValueError("Native acceptance needs real video placeholders.")
         runtime.synchronize(device)
@@ -131,6 +141,8 @@ def run(args):
         rollout = measure_rollout(
             target, draft, adapter, {"inputs": inputs, "prompt_len": ids.size(1), "tokens": target_ids},
             max_new_tokens=args.new_tokens, stop_ids=stops, visual_tokens=n_visual,
+            borrowed_layers=None if borrowed is None else tuple(borrowed["target_layer_ids"]),
+            borrowed_positions=None if borrowed is None else visual_positions[:borrowed["visual_budget"]],
         )
         report["samples"].append({
             "id": row["id"], **row["fingerprints"], "source_sample_id": source["sample_id"],

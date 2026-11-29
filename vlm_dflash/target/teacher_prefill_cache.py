@@ -38,7 +38,7 @@ class CachedTeacherPrefill:
         kv = DynamicCache(ddp_cache_data=((key.to(device), value.to(device)) for key, value in self.kv))
         state = BranchTeacherState(
             tuple(tensor.to(device) if tensor is not None else None for tensor in self.hidden),
-            self.positions.to(device), kv, self.text_mask.to(device), model,
+            self.positions.to(device), kv, self.text_mask.to(device), model, self.full_ids.to(device).unsqueeze(0),
         )
         priorities = self.priorities.to(device) if self.priorities is not None else None
         return state, priorities

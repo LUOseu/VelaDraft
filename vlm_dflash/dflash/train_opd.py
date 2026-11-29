@@ -154,8 +154,11 @@ def _prefill(model, model_inputs, candidates, probe_config, priority, *, replay_
 
 
 def _borrowed_anchor_states(draft, target, state, ids, anchors, *, horizon, options):
-    from ..serving.shared_visual_proposer import _BorrowedVisualRound, _draft_round, _native_pages, _visual_slots
+    from ..serving.shared_visual_proposer import (
+        _BorrowedVisualRound, _draft_round, _native_pages, _validate_borrowed_reference, _visual_slots,
+    )
 
+    _validate_borrowed_reference(draft, target, state, ids)
     if not state.text_mask[anchors].all():
         raise ValueError("Borrowed visual KV requires known text anchors.")
     seq = ids.size(1)
@@ -190,8 +193,6 @@ def _packed_borrowed_anchor_states(draft, target, state, ids, anchors, pages, sl
     noise[:, 0] = ids[0, anchors]
     with torch.no_grad():
         embeddings = target.get_input_embeddings()(noise.flatten().unsqueeze(0))
-        if not torch.equal(embeddings[:, ::block], state.hidden_states[0].index_select(1, anchors)):
-            raise ValueError("The anchor token embeddings differ from this verifier request.")
     noise_positions = (anchors[:, None] + offsets).flatten()
     positions = torch.cat((text, noise_positions)).unsqueeze(0)
     multimodal = None
@@ -624,8 +625,8 @@ def _run_locked(args, *, borrowed_visual=None):
     if mlp_chunk and model_type != "qwen3_vl":
         raise ValueError("Chunked teacher MLP prefill requires Qwen3-VL.")
     teacher_hidden_capture = getattr(args, "teacher_hidden_capture", "all")
-    if teacher_hidden_capture == "selected" and (model_type != "qwen3_vl" or borrowed_visual is not None):
-        raise ValueError("Selected teacher hidden capture requires Qwen3-VL with projected draft context.")
+    if teacher_hidden_capture == "selected" and model_type != "qwen3_vl":
+        raise ValueError("Selected teacher hidden capture requires Qwen3-VL.")
     if borrowed_visual is not None:
         if algorithm.name != "dflash":
             raise ValueError("Borrowed visual KV training requires a plain DFlash checkpoint.")
@@ -636,8 +637,10 @@ def _run_locked(args, *, borrowed_visual=None):
     teacher_mode = _resolve_teacher_mode(model_type, args, cfg["target"].get("attn_implementation", "sdpa"))
     frozen_identity = identity_from_contract(contract)
     if video_panel is not None:
-        if model_type != "qwen3_vl" or borrowed_visual is not None:
-            raise ValueError("Native video panels require Qwen3-VL with projected draft context.")
+        if model_type != "qwen3_vl":
+            raise ValueError("Native video panels require Qwen3-VL.")
+        if borrowed_visual is not None:
+            borrowed_visual = {**borrowed_visual, "selection": "first_prefix_visual_rows"}
         rows, dataset_digest = load_video_panel(video_panel)
     else:
         rows_file = args.dataset_run / "regen" / "target_data.jsonl"

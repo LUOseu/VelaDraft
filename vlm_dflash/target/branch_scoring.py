@@ -25,6 +25,7 @@ class BranchTeacherState:
     past_key_values: DynamicCache
     text_mask: torch.Tensor  # [S]
     _model: torch.nn.Module
+    input_ids: torch.Tensor  # [1, S], kept even when embeddings are not captured
 
 
 class _PrefixCache(Cache):
@@ -142,7 +143,7 @@ def prefill_branch_teacher(model, trunk_inputs: dict, *, hidden_layer_ids=None, 
     cache = output.past_key_values
     if not isinstance(cache, DynamicCache) or any(type(layer) is not DynamicLayer for layer in cache.layers):
         raise ValueError("Branch scoring requires full-attention DynamicCache layers.")
-    return BranchTeacherState(hidden_states, positions, cache, expected_types[0].eq(0), model)
+    return BranchTeacherState(hidden_states, positions, cache, expected_types[0].eq(0), model, ids.clone())
 
 
 def _tree_suffix(model, state, anchors, tokens):
