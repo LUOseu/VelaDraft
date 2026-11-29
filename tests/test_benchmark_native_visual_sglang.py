@@ -77,6 +77,23 @@ def test_draft_proposal_graph_is_independent_of_native_target_graph(tmp_path):
     assert env["VELA_SGLANG_VISUAL_ROUTE"] == "attention:32:33"
 
 
+def test_decode_replay_is_explicit_and_exclusive_to_eager_borrowed_verification(tmp_path):
+    required = required_args(tmp_path)
+    target, draft = tmp_path / "target", tmp_path / "draft"
+    target.mkdir()
+    draft.mkdir()
+    (draft / "config.json").write_text(json.dumps({"block_size": 8, "vela_serve": {"visual_target_layer_ids": [1]}}))
+    flags = [*required, "--arm", "borrowed", "--draft", str(draft)]
+    args = bench.parse_args([*flags, "--verify-decode-replay"])
+    assert bench.engine_configuration(args)[1]["VELA_SGLANG_VERIFY_DECODE_REPLAY"] == "1"
+    assert bench.engine_configuration(bench.parse_args(flags))[1]["VELA_SGLANG_VERIFY_DECODE_REPLAY"] is None
+    for invalid in ([*required, "--verify-decode-replay"],
+                    [*flags, "--verify-decode-replay", "--target-graph"],
+                    [*flags, "--verify-decode-replay", "--verify-width-by-visual", "8192:1:2"]):
+        with pytest.raises(SystemExit):
+            bench.parse_args(invalid)
+
+
 def test_native_video_config_preserves_geometry_and_one_media_input(tmp_path):
     target = tmp_path / "target"
     target.mkdir()

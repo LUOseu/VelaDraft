@@ -12,6 +12,7 @@ from weakref import WeakKeyDictionary, WeakMethod, WeakSet, ref
 import torch
 
 from ._sglang_compact_verify_graph import COMPACT_GRAPH_ENV, CompactGraphConfig
+from ._sglang_decode_replay import DECODE_REPLAY_ENV, NativeDecodeReplay, decode_replay_requested
 from ._sglang_proposal_graph import ProposalGraph, ProposalGraphConfig, attend_packed_local, page_storage_signature
 from ._sglang_verify_budget import (
     VERIFY_CALIBRATION_ENV, VERIFY_WIDTH_ENV, NativeVerifyBudget, accept_verified_prefix, verification_policy,
@@ -517,6 +518,19 @@ class _VelaWorker:
             target, target_runner.spec_aux_config.dflash_target_layer_ids
         )
         self._vela_configure(layers)
+        if self._vela_decode_replay is not None:
+            graph = get_exec().graph.cuda_graph_config
+            if (not get_exec().deterministic.enable_deterministic_inference
+                    or server_args.attention_backend != "triton"
+                    or server_args.prefill_attention_backend not in (None, "triton")
+                    or server_args.decode_attention_backend not in (None, "triton")
+                    or graph.decode.backend != "disabled" or graph.prefill.backend != "disabled"
+                    or target_runner.dtype != torch.bfloat16
+                    or self._vela_verify_budget is not None):
+                raise ValueError(
+                    "Verifier decode replay requires BF16 deterministic Triton, eager target execution "
+                    "and full-width verification."
+                )
         if self._vela_verify_budget is not None:
             graph = get_exec().graph.cuda_graph_config
             if graph.decode.backend != "disabled" or graph.prefill.backend != "disabled":
@@ -556,6 +570,7 @@ class _VelaWorker:
         if compact_graph is not None and widths is None:
             raise ValueError(f"{COMPACT_GRAPH_ENV} requires a static or graph-aware calibrated width policy.")
         self._vela_verify_budget = None if widths is None else NativeVerifyBudget(widths, compact_graph)
+        self._vela_decode_replay = NativeDecodeReplay() if decode_replay_requested() else None
         self._vela_route = VisualRoute.parse(os.environ.get(ROUTE_ENV))
         self._vela_route_backend = os.environ.get(BACKEND_ENV, "torch")
         if (self._vela_route_backend not in ("torch", "triton")
@@ -665,6 +680,8 @@ class _VelaWorker:
             "borrowed_pages_alias_target_storage": self._vela_target_alias,
             "stock_draft_kv_pool_allocated": self.draft_model_runner.token_to_kv_pool is not None,
             "verify_budget": None if self._vela_verify_budget is None else self._vela_verify_budget.stats(),
+            **({"verify_decode_replay": self._vela_decode_replay.stats()}
+               if self._vela_decode_replay is not None else {}),
             "visual_route": None if self._vela_route is None else {
                 "mode": self._vela_route.mode, "stride": self._vela_route.stride,
                 "layer": None if self._vela_router is None else self._vela_router.layer,
@@ -690,6 +707,8 @@ class _VelaWorker:
         self._vela_text.release_inactive()
         self._vela_batch = batch
         try:
+            if self._vela_decode_replay is not None:
+                self._vela_decode_replay.install(self._target_worker.model_runner.attn_backend)
             result = super().forward_batch_generation(
                 batch,
                 on_publish=on_publish,
@@ -915,6 +934,8 @@ def register_sglang_worker():
     """Install borrowed-page execution or the native capture-only control."""
     borrowed = _LAYER_ENV in os.environ
     capture_only = os.environ.get(_CAPTURE_ENV) == "1"
+    if decode_replay_requested() and not borrowed:
+        raise ValueError(f"{DECODE_REPLAY_ENV} requires borrowed DFlash.")
     if not borrowed and not capture_only:
         return
     if borrowed and capture_only:

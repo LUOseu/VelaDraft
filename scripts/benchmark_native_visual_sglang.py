@@ -28,6 +28,7 @@ from vlm_dflash.eval.native_video import (
 from vlm_dflash.eval.video_mme import load_video_mme
 from vlm_dflash.serving._sglang_proposal_graph import BATCHES_ENV, DEFAULT_CAPACITY, TEXT_ENV, VISUAL_ENV
 from vlm_dflash.serving._sglang_compact_verify_graph import COMPACT_GRAPH_ENV
+from vlm_dflash.serving._sglang_decode_replay import DECODE_REPLAY_ENV
 from vlm_dflash.serving._sglang_verify_budget import VERIFY_CALIBRATION_ENV, VERIFY_WIDTH_ENV, VerificationWidths
 from vlm_dflash.serving._sglang_visual_route import BACKEND_ENV, ROUTE_ENV, VisualRoute
 
@@ -143,6 +144,7 @@ def engine_configuration(args):
         BACKEND_ENV: getattr(args, "visual_route_backend", None),
         VERIFY_WIDTH_ENV: getattr(args, "verify_width_by_visual", None),
         VERIFY_CALIBRATION_ENV: str(args.verify_calibrated_policy.resolve()) if getattr(args, "verify_calibrated_policy", None) else None,
+        DECODE_REPLAY_ENV: "1" if getattr(args, "verify_decode_replay", False) else None,
         COMPACT_GRAPH_ENV: ",".join(map(str, args.compact_target_graph_batches))
         if getattr(args, "compact_target_graph_batches", None) else None,
     }
@@ -514,6 +516,11 @@ def run(args):
                     "shared_visual_kv.py", "_shared_visual_kv_triton.py",
                 )
             }
+            if getattr(args, "verify_decode_replay", False):
+                report["borrowed_runtime_sources_sha256"].update({
+                    name: digest(worker.with_name(name)) for name in
+                    ("_sglang_decode_replay.py", "_sglang_decode_replay_triton.py")
+                })
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("x") as output:
         json.dump(report, output, indent=2, allow_nan=False)
@@ -587,6 +594,8 @@ def parse_args(argv=None):
     verify = parser.add_mutually_exclusive_group()
     verify.add_argument("--verify-width-by-visual", help="Compact verification: visual-threshold:short-drafts:long-drafts.")
     verify.add_argument("--verify-calibrated-policy", type=Path, help="Native compact verification calibration and measured profiles.")
+    verify.add_argument("--verify-decode-replay", action="store_true",
+                        help="Replay fixed causal verifier rows with the deterministic native Triton decode kernel.")
     parser.add_argument("--compact-target-graph-batches", type=int, nargs="+",
                         help="Physical batch sizes eligible for compact Triton target graphs.")
     parser.add_argument("--engine-options", type=Path, help="Local JSON file with additional SGLang Engine options.")
@@ -669,6 +678,8 @@ def parse_args(argv=None):
         if (args.arm != "borrowed" or args.target_graph or args.visual_route is None
                 or route.mode != "attention" or args.visual_route_backend != "triton"):
             parser.error("--verify-calibrated-policy requires borrowed DFlash, disabled built-in graphs and live Triton routing")
+    if args.verify_decode_replay and (args.arm != "borrowed" or args.target_graph):
+        parser.error("--verify-decode-replay requires borrowed DFlash with SGLang target graphs disabled")
     capacities = (args.proposal_graph_text, args.proposal_graph_visual)
     if any(value is not None and value < 1 for value in capacities):
         parser.error("Proposal graph token capacities must be positive")
