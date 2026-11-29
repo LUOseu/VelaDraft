@@ -680,8 +680,6 @@ def parse_args(argv=None):
             parser.error("--verify-calibrated-policy requires borrowed DFlash, disabled built-in graphs and live Triton routing")
     if args.verify_decode_replay and (args.arm != "borrowed" or args.target_graph):
         parser.error("--verify-decode-replay requires borrowed DFlash with SGLang target graphs disabled")
-    if args.verify_decode_replay and args.verify_calibrated_policy and args.compact_target_graph_batches:
-        parser.error("Learned decode replay needs a matching graph cost profile. Use static widths for compact graphs.")
     capacities = (args.proposal_graph_text, args.proposal_graph_visual)
     if any(value is not None and value < 1 for value in capacities):
         parser.error("Proposal graph token capacities must be positive")

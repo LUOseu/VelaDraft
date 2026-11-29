@@ -254,6 +254,30 @@ def test_replay_policy_binds_execution_and_the_full_prefix_bucket_multiset(tmp_p
     with pytest.raises(ValueError, match="execution"):
         policy.validate_runtime(args, torch.bfloat16, "attention:32:33", "triton")
 
+    from vlm_dflash.serving._sglang_compact_verify_graph import CompactGraphConfig, CompactTargetGraphs
+
+    eager = dict(profile.to_payload(), cost_by_total=[[2, .01], [5, .014], [6, .015]])
+    hot = dict(profile.to_payload(), cost_by_total=[[5, .008]])
+    cold = dict(profile.to_payload(), cost_by_total=[[5, .072]])
+    graph_policy = NativeCalibratedWidths.from_payload({
+        **payload, "format": "sglang-native-width-policy-v4", "profiles": [eager],
+        "runtime_identity": {**identity, "graph_batches": [2]}, "graph_profiles": [hot],
+        "capture_profiles": [cold], "capture_horizon": 64,
+    })
+    graph = CompactTargetGraphs(CompactGraphConfig.parse("2"))
+    measured = graph_policy.profile_for("gpu", [100, 600])
+    pool = object()
+    offered, totals = graph_policy.dispatch_profile(measured, graph, pool)
+    assert offered.cost_by_total[5] == pytest.approx(.009)
+    assert totals == {5}
+    graph.pool = pool
+    graph.entries[(2, 7)] = object()
+    offered, totals = graph_policy.dispatch_profile(measured, graph, pool)
+    assert offered.cost_by_total[5] == .008 and totals == {5}
+    NativeVerifyBudget(graph_policy, graph.config, decode_replay=True)
+    with pytest.raises(ValueError, match="batch sizes"):
+        NativeVerifyBudget(policy, graph.config, decode_replay=True)
+
 
 def test_visual_mass_uses_full_causal_normalizer_and_per_head_aggregation():
     from vlm_dflash.serving._sglang_visual_route import visual_probability_mass

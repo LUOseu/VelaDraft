@@ -23,6 +23,7 @@ from .calibrated_verification import (
 VERIFY_WIDTH_ENV = "VELA_SGLANG_VERIFY_WIDTH_BY_VISUAL"
 VERIFY_CALIBRATION_ENV = "VELA_SGLANG_VERIFY_CALIBRATED_POLICY"
 REPLAY_POLICY_FORMAT = "sglang-native-width-policy-v3"
+REPLAY_GRAPH_POLICY_FORMAT = "sglang-native-width-policy-v4"
 
 
 def replay_context_bucket(lengths, granularity):
@@ -73,7 +74,8 @@ class NativeCalibratedWidths:
     @classmethod
     def from_payload(cls, payload):
         version = payload.get("format")
-        if version not in ("sglang-native-width-policy-v1", "sglang-native-width-policy-v2", REPLAY_POLICY_FORMAT):
+        if version not in ("sglang-native-width-policy-v1", "sglang-native-width-policy-v2",
+                           REPLAY_POLICY_FORMAT, REPLAY_GRAPH_POLICY_FORMAT):
             raise ValueError("Unrecognized native width policy format.")
         block = payload["block_size"]
         bucket = payload["context_bucket_tokens"]
@@ -95,8 +97,8 @@ class NativeCalibratedWidths:
         identity = payload["runtime_identity"]
         fields = {"target_config_sha256", "draft_config_sha256", "draft_checkpoint_sha256",
                   "dtype", "page_size", "visual_route", "visual_route_backend"}
-        graph_aware = version.endswith("-v2")
-        replay = version == REPLAY_POLICY_FORMAT
+        graph_aware = version in ("sglang-native-width-policy-v2", REPLAY_GRAPH_POLICY_FORMAT)
+        replay = version in (REPLAY_POLICY_FORMAT, REPLAY_GRAPH_POLICY_FORMAT)
         if graph_aware:
             fields.update(("attention_backend", "graph_batches"))
         if replay:
@@ -139,7 +141,7 @@ class NativeCalibratedWidths:
                 reference = profiles.get(key)
                 if (reference is None or n * (block - 1) not in reference.cost_by_total
                         or not set(profile.cost_by_total) <= reference.cost_by_total.keys()
-                        or any(graph_config.key_for_rows(n, n + total, block, identity["page_size"]) is None
+                        or any(graph_config.key_for_rows(n, n + total, block, identity["page_size"], exact_rows=replay) is None
                                for total in profile.cost_by_total)):
                     raise ValueError("A graph cost needs a matching eager profile and a compact graph shape.")
         return cls(block, bucket, calibration, profiles, identity, graph_config, graph, capture, horizon)
@@ -187,7 +189,8 @@ class NativeCalibratedWidths:
         page_size = self.runtime_identity["page_size"]
 
         def shape(total):
-            return self.graph_config.key_for_rows(n, n + total, self.block_size, page_size)
+            return self.graph_config.key_for_rows(n, n + total, self.block_size, page_size,
+                                                  exact_rows=self.uses_decode_replay)
 
         cold = (self.capture_profiles or {}).get(key)
         measured_captures = {}
@@ -325,8 +328,6 @@ class NativeVerifyBudget:
         self.capture_features = isinstance(policy, NativeCalibratedWidths)
         if self.capture_features and policy.uses_decode_replay != decode_replay:
             raise ValueError("Compact verifier execution differs from the native width policy.")
-        if decode_replay and graph_config is not None and self.capture_features:
-            raise ValueError("Learned replay widths require measured replay graph costs before graph execution.")
         if self.capture_features and graph_config is not None and policy.graph_config != graph_config:
             raise ValueError("The native policy and configured compact graph batch sizes differ.")
         self.featureless_profiles = ({key: policy.feature_invariant_widths(profile) for key, profile in policy.profiles.items()}
