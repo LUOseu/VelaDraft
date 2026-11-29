@@ -36,6 +36,7 @@ ARMS = ("projected_kv", "borrowed_kv")
 PROJECTED_BUDGET = "projected_budget"
 BORROWED_REFERENCE = "borrowed_sdpa"
 BORROWED_CANDIDATE = "borrowed_candidate"
+BORROWED_BIAS = "borrowed_bias"
 SOURCES = (
     "scripts/benchmark_shared_visual_generate.py",
     "vlm_dflash/dflash/draft_model.py",
@@ -91,7 +92,7 @@ def heldout_panel(dataset_run: Path, limit: int):
 @torch.inference_mode()
 def measure_rollout(model, draft, adapter, prompt, *, max_new_tokens, stop_ids, visual_tokens,
                     borrowed_layers=None, borrowed_positions=None, visual_round_config=None, projected_positions=None,
-                    borrowed_reference=False):
+                    borrowed_reference=False, borrowed_logit_biases=None):
     inputs = prompt["inputs"]
     input_ids = inputs["input_ids"]
     device = input_ids.device
@@ -107,6 +108,8 @@ def measure_rollout(model, draft, adapter, prompt, *, max_new_tokens, stop_ids, 
         extra["projected_visual_positions"] = projected_positions
     if borrowed_reference:
         extra["borrowed_visual_reference"] = True
+    if borrowed_logit_biases is not None:
+        extra["borrowed_visual_logit_biases"] = borrowed_logit_biases
     cache_rows = []
 
     def observe_cache(_module, _args, kwargs, _out):
@@ -203,6 +206,7 @@ def run(args) -> int:
         raise ValueError("Supply one in-range native target KV layer per draft layer.")
     arms = tuple(getattr(args, "arms", ARMS))
     candidate_mapping = tuple(getattr(args, "compare_target_layer_ids", None) or ())
+    biases = getattr(args, "visual_logit_biases", None)
     if BORROWED_CANDIDATE in arms and (len(candidate_mapping) != len(draft.layers)
                                        or any(not 0 <= layer < num_layers for layer in candidate_mapping)):
         raise ValueError("Supply one in-range candidate target KV layer per draft layer.")
@@ -246,6 +250,8 @@ def run(args) -> int:
         report["arms"] = list(arms)
     if BORROWED_CANDIDATE in arms:
         report["candidate_native_kv_target_layer_ids"] = list(candidate_mapping)
+    if BORROWED_BIAS in arms:
+        report["visual_logit_biases"] = biases
     write_json(args.output, report)
     for index, (row, images) in enumerate(panel):
         prompt, = prepare_prompts(
@@ -270,7 +276,7 @@ def run(args) -> int:
             order = arms[offset:] + arms[:offset]
             pair = {"order": list(order)}
             for arm in order:
-                borrowed = arm in ("borrowed_kv", BORROWED_REFERENCE, BORROWED_CANDIDATE)
+                borrowed = arm in ("borrowed_kv", BORROWED_REFERENCE, BORROWED_CANDIDATE, BORROWED_BIAS)
                 arm_mapping = candidate_mapping if arm == BORROWED_CANDIDATE else mapping
                 pair[arm] = measure_rollout(
                     model, draft, adapter, prompt, max_new_tokens=args.new_tokens, stop_ids=stop_ids,
@@ -278,6 +284,7 @@ def run(args) -> int:
                     borrowed_positions=positions if borrowed else None,
                     projected_positions=positions if arm == PROJECTED_BUDGET else None,
                     borrowed_reference=arm == BORROWED_REFERENCE,
+                    borrowed_logit_biases=biases if arm == BORROWED_BIAS else None,
                 )
             if repeat >= 0:
                 sample["pairs"].append(pair)
@@ -315,10 +322,11 @@ def main() -> int:
     parser.add_argument("--new-tokens", "--max-new-tokens", type=int, default=32, help="Greedy generation cap per request.")
     parser.add_argument("--target-layer-ids", type=int, nargs="+", help="Ordered native KV source layer per draft layer.")
     parser.add_argument("--compare-target-layer-ids", type=int, nargs="+", help="Alternative mapping for borrowed_candidate.")
+    parser.add_argument("--visual-logit-biases", type=float, nargs="+", help="Per-layer offsets for borrowed_bias.")
     parser.add_argument("--draft-attention-backend", choices=("flex_attention", "sdpa"),
                         help="Override the projected arm's checkpoint attention backend.")
     parser.add_argument("--visual-limit", type=int, help="Borrow the first N prompt image positions. Default uses all.")
-    parser.add_argument("--arms", choices=(*ARMS, PROJECTED_BUDGET, BORROWED_REFERENCE, BORROWED_CANDIDATE),
+    parser.add_argument("--arms", choices=(*ARMS, PROJECTED_BUDGET, BORROWED_REFERENCE, BORROWED_CANDIDATE, BORROWED_BIAS),
                         nargs="+", default=ARMS,
                         help="Include projected_budget to project the same positions selected by --visual-limit.")
     parser.add_argument("--warmup", type=int, default=1, help="Number of discarded warmup pairs per prompt.")
@@ -335,6 +343,8 @@ def main() -> int:
         parser.error("borrowed_candidate requires --compare-target-layer-ids")
     if BORROWED_CANDIDATE not in args.arms and args.compare_target_layer_ids is not None:
         parser.error("--compare-target-layer-ids requires the borrowed_candidate arm")
+    if (BORROWED_BIAS in args.arms) != (args.visual_logit_biases is not None):
+        parser.error("Specify borrowed_bias and --visual-logit-biases together")
     return run(args)
 
 

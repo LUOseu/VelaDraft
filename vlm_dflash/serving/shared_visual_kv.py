@@ -17,7 +17,7 @@ def _valid_requests(slots, capacity):
     return valid.contiguous()
 
 
-def _reference(q, key_pages, value_pages, slots, local_k, local_v, visibility, scale):
+def _reference(q, key_pages, value_pages, slots, local_k, local_v, visibility, scale, visual_logit_bias):
     acc = torch.float64 if q.dtype == torch.float64 else torch.float32
     bsz, heads, nq, dim = q.shape
     pagelen, visual_heads = key_pages.shape[1:3]
@@ -32,6 +32,8 @@ def _reference(q, key_pages, value_pages, slots, local_k, local_v, visibility, s
         vq = q[b].to(acc).reshape(visual_heads, heads // visual_heads, nq, dim)
         lq = q[b].to(acc).reshape(local_heads, heads // local_heads, nq, dim)
         v_scores = torch.einsum("hgqd,khd->hgqk", vq, visual_k).reshape(heads, nq, len(ids)) * scale
+        if visual_logit_bias:
+            v_scores = v_scores + visual_logit_bias
         l_scores = torch.einsum("hgqd,hkd->hgqk", lq, local_k[b].to(acc)).reshape(heads, nq, nlocal) * scale
         if visibility is not None:
             l_scores = l_scores.masked_fill(~visibility[b], -torch.inf)
@@ -48,7 +50,7 @@ def _reference(q, key_pages, value_pages, slots, local_k, local_v, visibility, s
 
 
 def shared_visual_kv_attention(query, key_pages, value_pages, visual_slot_ids, local_key, local_value, *,
-                               local_visibility=None, scale=None, out=None, active_widths=None):
+                               local_visibility=None, scale=None, out=None, active_widths=None, visual_logit_bias=0.):
     """Inference primitive returning [B,Hq,Q,D].
 
     ``key_pages`` and ``value_pages`` are the target's live [pages,page_size,Hv,D]
@@ -62,6 +64,8 @@ def shared_visual_kv_attention(query, key_pages, value_pages, visual_slot_ids, l
     ``local_visibility`` is optional Boolean [B,Q,L], with True for visible keys.
     With no mask every query sees every local slot (including its whole noise
     block). The two segments share one softmax. A fully masked query returns zero.
+    ``visual_logit_bias`` adds a finite scalar to each visible visual logit
+    after attention scaling, before the joint softmax.
 
     Eager evaluation rejects malformed slot IDs. CUDA Graph replay revalidates
     the fixed-shape metadata on the device and zeros a malformed request. Warm up
@@ -103,6 +107,8 @@ def shared_visual_kv_attention(query, key_pages, value_pages, visual_slot_ids, l
         scale = dim ** -0.5
     if not isinstance(scale, Real) or not math.isfinite(scale):
         raise ValueError("scale must be a finite host scalar")
+    if not isinstance(visual_logit_bias, Real) or not math.isfinite(visual_logit_bias):
+        raise ValueError("visual_logit_bias must be a finite host scalar")
     if out is None:
         out = torch.empty(q.shape, dtype=q.dtype, device=q.device)
     else:
@@ -128,7 +134,8 @@ def shared_visual_kv_attention(query, key_pages, value_pages, visual_slot_ids, l
     if q.is_cuda:
         from ._shared_visual_kv_triton import paged_forward
 
-        paged_forward(q, pk, pv, slots, lk, lv, local_visibility, valid, float(scale), out, active_widths)
+        paged_forward(q, pk, pv, slots, lk, lv, local_visibility, valid, float(scale), out, active_widths,
+                      float(visual_logit_bias))
     else:
-        out.copy_(_reference(q, pk, pv, slots, lk, lv, local_visibility, float(scale)))
+        out.copy_(_reference(q, pk, pv, slots, lk, lv, local_visibility, float(scale), float(visual_logit_bias)))
     return out

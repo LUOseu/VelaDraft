@@ -1484,6 +1484,7 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
         capture_verifier_round_timing: bool = False,
         projected_visual_positions: torch.Tensor | None = None,
         borrowed_visual_reference: bool = False,
+        borrowed_visual_logit_biases: tuple[float, ...] | None = None,
     ) -> torch.LongTensor | tuple[torch.LongTensor, _DFlashGenerationStats]:
         """Run block-parallel speculative decoding against a Transformers target.
 
@@ -1528,6 +1529,8 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
                 the retained draft rows keep their original positions.
             borrowed_visual_reference: Materialize borrowed K/V temporarily
                 for an independent SDPA comparison.
+            borrowed_visual_logit_biases: Optional per-layer scalar shift on
+                visual logits while using the same borrowed target K/V.
             proposal_tree: Opt-in greedy Qwen3-VL verifier with a bounded tree of
                 DFlash or DFlash2 candidates. The target scores the tree in one
                 packed call, or traverses it token by token in sequential mode.
@@ -1588,14 +1591,16 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
                 raise ValueError("max_new_tokens must be nonnegative.")
             tree_positions = tree_prompt_positions(target, input_ids, target_kwargs or {})
             tree_stop_tokens = set(stop_token_ids or ())
-        if not borrow_visual and (borrowed_visual_positions is not None or borrowed_visual_reference):
-            raise ValueError("borrowed visual positions and reference attention require borrowed_visual_layers")
+        if not borrow_visual and (borrowed_visual_positions is not None or borrowed_visual_reference
+                                  or borrowed_visual_logit_biases is not None):
+            raise ValueError("borrowed visual options require borrowed_visual_layers")
         trim_projected = projected_visual_positions is not None
         if trim_projected and borrow_visual:
             raise ValueError("Choose projected or borrowed visual positions.")
         prompt_context_rows = None
         if borrow_visual or trim_projected:
             from ..serving.shared_visual_proposer import _BorrowedVisualRound, _native_pages, _visual_slots
+            from ..serving.shared_visual_proposer import _validate_visual_logit_biases
             from transformers.models.qwen3_vl.modeling_qwen3_vl import Qwen3VLForConditionalGeneration
 
             if (type(self) is not Qwen3DFlashDraftModel or not isinstance(target, Qwen3VLForConditionalGeneration)
@@ -1605,6 +1610,7 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
                 raise ValueError("visual KV selection requires plain Qwen3-VL DFlash with a bidirectional block")
             if borrow_visual and torch.is_grad_enabled():
                 raise ValueError("borrowed visual KV generation requires torch.inference_mode() or torch.no_grad()")
+            _validate_visual_logit_biases(self, borrowed_visual_logit_biases)
             visual_rows = qwen3_vl_visual_token_mask(input_ids[0], target.config)
             keep_rows = ~visual_rows
             if trim_projected:
@@ -2166,7 +2172,9 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
                     self, target, past_key_values_target, borrowed_visual_layers, seq=start, device=input_ids.device
                 )
                 slots = visual_signal.slots if use_live_visual_route else visual_slots
-                draft_round_kwargs["borrowed_visual_kv"] = _BorrowedVisualRound(pages, slots, borrowed_visual_reference)
+                draft_round_kwargs["borrowed_visual_kv"] = _BorrowedVisualRound(
+                    pages, slots, borrowed_visual_reference, borrowed_visual_logit_biases
+                )
             if prompt_context_rows is not None:
                 if start == num_input_tokens:
                     columns = torch.cat((prompt_context_rows, block_position_ids[0]))

@@ -18,15 +18,16 @@ def _add_tile(q, k, v, visible, scale, maximum, mass, acc):
     return peak, mass, acc
 
 
-@triton.jit(do_not_specialize=("PAGES", "NQ", "NV", "NL"),
+@triton.jit(do_not_specialize=("PAGES", "NQ", "NV", "NL", "visual_logit_bias"),
             do_not_specialize_on_alignment=("PAGES", "NQ", "NV", "NL"))
-def _paged_visual_local(Q, PK, PV, Slots, LK, LV, Mask, Valid, Widths, Out, scale,
+def _paged_visual_local(Q, PK, PV, Slots, LK, LV, Mask, Valid, Widths, Out, scale, visual_logit_bias,
                         QB, QH, QT, QD: tl.constexpr,
                         KP, KS, KH, KD: tl.constexpr, VP, VS, VH, VD: tl.constexpr,
                         IB, IT, KB, KLH, KT, KLD: tl.constexpr, VB, VLH, VT, VLD: tl.constexpr,
                         MB, MQ, MK, PAGES, NQ, NV, NL,
                         PS: tl.constexpr, H: tl.constexpr, HV: tl.constexpr, HL: tl.constexpr,
                         G: tl.constexpr, D: tl.constexpr, HAS_MASK: tl.constexpr, HAS_WIDTHS: tl.constexpr,
+                        HAS_VISUAL_BIAS: tl.constexpr,
                         BM: tl.constexpr, BN: tl.constexpr, BD: tl.constexpr):
     worker = tl.program_id(1).to(tl.int64)
     b = worker // (H // G)
@@ -61,6 +62,10 @@ def _paged_visual_local(Q, PK, PV, Slots, LK, LV, Mask, Valid, Widths, Out, scal
                         mask=load_kv, other=0.)
             visible = (query_row[:, None] < NQ) & active[None, :]
             maximum, mass, acc = _add_tile(q, k, v, visible, scale, maximum, mass, acc)
+        if HAS_VISUAL_BIAS:
+            # Shift the visual partition once. Its mass and accumulator are
+            # already measured relative to the visual maximum.
+            maximum = maximum + visual_logit_bias
         lhead = first_head // (H // HL)
         for start in range(0, local_len, BN):
             c = start + tl.arange(0, BN)
@@ -79,7 +84,7 @@ def _paged_visual_local(Q, PK, PV, Slots, LK, LV, Mask, Valid, Widths, Out, scal
     tl.store(Out + address, output, mask=in_q)
 
 
-def paged_forward(q, pk, pv, slots, lk, lv, visibility, valid, scale, out, active_widths):
+def paged_forward(q, pk, pv, slots, lk, lv, visibility, valid, scale, out, active_widths, visual_logit_bias):
     batch, heads, nq, dim = q.shape
     pages, page_size, visual_heads, _ = pk.shape
     _, local_heads, nlocal, _ = lk.shape
@@ -90,9 +95,10 @@ def paged_forward(q, pk, pv, slots, lk, lv, visibility, valid, scale, out, activ
     mask = slots if visibility is None else visibility
     mask_strides = (0, 0, 0) if visibility is None else visibility.stride()
     with torch.cuda.device(q.device):
-        _paged_visual_local[grid](q, pk, pv, slots, lk, lv, mask, valid, active_widths, out, scale,
+        _paged_visual_local[grid](q, pk, pv, slots, lk, lv, mask, valid, active_widths, out, scale, visual_logit_bias,
                                   *q.stride(), *pk.stride(), *pv.stride(), *slots.stride(), *lk.stride(), *lv.stride(),
                                   *mask_strides, pages, nq, slots.size(1), nlocal, PS=page_size, H=heads,
                                   HV=visual_heads, HL=local_heads, G=group, D=dim, HAS_MASK=visibility is not None,
                                   HAS_WIDTHS=active_widths is not None,
+                                  HAS_VISUAL_BIAS=visual_logit_bias != 0.,
                                   BM=bm, BN=bn, BD=max(16, triton.next_power_of_2(dim)), num_warps=4, num_stages=1)

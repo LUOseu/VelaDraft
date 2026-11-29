@@ -19,11 +19,13 @@ class _BorrowedVisualRound:
     pages: tuple[tuple[torch.Tensor, torch.Tensor], ...]
     slots: torch.Tensor
     materialize_reference: bool
+    visual_logit_biases: tuple[float, ...] | None = None
 
     def attend(self, index, q, local_k, local_v, scale):
         pk, pv = self.pages[index]
+        bias = self.visual_logit_biases[index] if self.visual_logit_biases is not None else 0.
         if not self.materialize_reference:
-            return shared_visual_kv_attention(q, pk, pv, self.slots, local_k, local_v, scale=scale)
+            return shared_visual_kv_attention(q, pk, pv, self.slots, local_k, local_v, scale=scale, visual_logit_bias=bias)
         # Independent SDPA comparator on the same target representation. Only
         # the comparator builds separate visual K/V tensors and concatenates them.
         take = self.slots[0][self.slots[0] >= 0].long()
@@ -36,7 +38,16 @@ class _BorrowedVisualRound:
                 local = local.repeat_interleave(common_heads // local.size(1), 1)
             return torch.cat((visual, local), 2)
         k, v = gather_and_join(pk, local_k), gather_and_join(pv, local_v)
-        return F.scaled_dot_product_attention(q, k, v, scale=scale, enable_gqa=q.size(1) != common_heads)
+        mask = None
+        if bias and take.numel():
+            mask = torch.zeros((1, k.size(2)), dtype=q.dtype, device=q.device)
+            mask[:, :take.numel()] = bias
+        return F.scaled_dot_product_attention(q, k, v, attn_mask=mask, scale=scale, enable_gqa=q.size(1) != common_heads)
+
+
+def _validate_visual_logit_biases(draft, biases):
+    if biases is not None and (len(biases) != len(draft.layers) or not all(math.isfinite(bias) for bias in biases)):
+        raise ValueError("Supply one finite visual logit bias per draft layer.")
 
 
 def _visual_slots(visual_rows, anchor, selected):
@@ -89,7 +100,7 @@ def _native_pages(draft, target, cache, source_layers, *, seq, device):
 
 @torch.inference_mode()
 def draft_with_borrowed_visual_kv(draft, target, state, input_ids, anchor, target_layer_ids, *,
-                                  visual_slots=None, materialize_reference=False):
+                                  visual_slots=None, materialize_reference=False, visual_logit_biases=None):
     """Return normalized [1, block_size, hidden] for one known text anchor.
 
     ``state`` is the original verifier's single-request ``prefill_branch_teacher``
@@ -124,10 +135,12 @@ def draft_with_borrowed_visual_kv(draft, target, state, input_ids, anchor, targe
         raise ValueError("the anchor must be a known text token inside this verifier request")
     slots = _visual_slots(~state.text_mask, anchor, visual_slots)
     sources = tuple(operator.index(i) for i in target_layer_ids)
+    _validate_visual_logit_biases(draft, visual_logit_biases)
     pages = _native_pages(draft, target, state.past_key_values, sources, seq=seq, device=device)
     text_rows = state.text_mask[:anchor].nonzero().flatten()
     return _draft_round(
-        draft, target, state, ids, anchor, text_rows, _BorrowedVisualRound(pages, slots, materialize_reference)
+        draft, target, state, ids, anchor, text_rows,
+        _BorrowedVisualRound(pages, slots, materialize_reference, visual_logit_biases)
     )
 
 

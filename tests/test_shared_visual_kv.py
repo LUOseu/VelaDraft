@@ -21,7 +21,7 @@ def case(device, dtype):
     return store, q, lk, lv, slots, vis
 
 
-def independent(q, pk, pv, slots, lk, lv, vis, scale=None):
+def independent(q, pk, pv, slots, lk, lv, vis, scale=None, visual_logit_bias=0.):
     # Dense oracle materializes each request's borrowed rows and expands both
     # GQA groups independently. Every query normalizes over the concatenation.
     outs = []
@@ -33,9 +33,33 @@ def independent(q, pk, pv, slots, lk, lv, vis, scale=None):
                 for borrowed, local in ((gather_k, lk), (gather_v, lv)))
         allowed = torch.cat((torch.ones(q.size(2), len(ids), device=q.device, dtype=torch.bool), vis[b]), -1)
         scores = q[b].double() @ k.transpose(1, 2) * (q.size(-1) ** -0.5 if scale is None else scale)
+        scores[..., :len(ids)] += visual_logit_bias
         probs = scores.masked_fill(~allowed, -torch.inf).softmax(-1).nan_to_num(0.)
         outs.append(probs @ v)
     return torch.stack(outs).to(q.dtype)
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires CUDA"))])
+def test_visual_logit_bias_matches_dense_and_leaves_text_only_requests_unchanged(device):
+    from vlm_dflash.serving.shared_visual_kv import shared_visual_kv_attention
+
+    dtype = torch.bfloat16 if device == "cuda" else torch.float64
+    store, q, lk, lv, slots, visibility = case(device, dtype)
+    original = store.clone()
+    pk, pv = store[:, 0], store[:, 1]
+    inputs = (q, pk, pv, slots, lk, lv)
+    default = shared_visual_kv_attention(*inputs, local_visibility=visibility)
+    tol = 0.025 if device == "cuda" else 1e-8
+    for bias in (-1.75, 2.5):
+        actual = shared_visual_kv_attention(*inputs, local_visibility=visibility, visual_logit_bias=bias)
+        dense = independent(*inputs, visibility, visual_logit_bias=bias)
+        torch.testing.assert_close(actual, dense, atol=tol, rtol=tol)
+        torch.testing.assert_close(actual[1], default[1], atol=0, rtol=0)
+        assert not torch.equal(actual[0], default[0])
+    torch.testing.assert_close(store, original, atol=0, rtol=0)
+    with pytest.raises(ValueError, match="finite host scalar"):
+        shared_visual_kv_attention(*inputs, visual_logit_bias=float("inf"))
 
 
 def test_borrowed_pages_gqa_ragged_and_local_visibility():
@@ -94,8 +118,9 @@ def test_cuda_graph_reuses_target_pages_and_accepts_new_visual_lists(dtype):
     pk, pv = store[:, 0], store[:, 1]
     native_ptr = store.untyped_storage().data_ptr()
     out = torch.empty(q.shape, device=q.device, dtype=dtype)
+    bias = -1.25 if dtype == torch.bfloat16 else 0.
     def op():
-        return shared_visual_kv_attention(q, pk, pv, slots, lk, lv, local_visibility=vis, out=out)
+        return shared_visual_kv_attention(q, pk, pv, slots, lk, lv, local_visibility=vis, out=out, visual_logit_bias=bias)
     op()
     torch.cuda.synchronize()
     graph = torch.cuda.CUDAGraph()
@@ -108,7 +133,7 @@ def test_cuda_graph_reuses_target_pages_and_accepts_new_visual_lists(dtype):
             store[3, 1, 2].add_(4)
             vis[1, 0] = False
         graph.replay()
-        ref = independent(q.cpu(), pk.cpu(), pv.cpu(), slots.cpu(), lk.cpu(), lv.cpu(), vis.cpu())
+        ref = independent(q.cpu(), pk.cpu(), pv.cpu(), slots.cpu(), lk.cpu(), lv.cpu(), vis.cpu(), visual_logit_bias=bias)
         tol = .025 if dtype == torch.bfloat16 else 3e-5
         torch.testing.assert_close(out.cpu(), ref, atol=tol, rtol=tol)
     assert pk.untyped_storage().data_ptr() == pv.untyped_storage().data_ptr() == native_ptr

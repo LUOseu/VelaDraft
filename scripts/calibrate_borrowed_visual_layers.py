@@ -44,6 +44,16 @@ def candidate_mappings(baseline, layer_count):
     return mappings
 
 
+def bias_candidates(layer_count):
+    zero = (0.,) * layer_count
+    candidates = dict.fromkeys([zero])
+    for delta in (-4., -2., -1., 1., 2., 4.):
+        candidates[(delta,) * layer_count] = None
+        for layer in range(layer_count):
+            candidates[(*zero[:layer], delta, *zero[layer + 1:])] = None
+    return list(candidates)
+
+
 def survival_counts(proposals, target):
     return proposals.eq(target.unsqueeze(0)).cumprod(dim=-1).sum(dim=1)
 
@@ -80,9 +90,11 @@ def stage_inputs(rows, media, processor, cfg, image_token_id, horizon, *, seed, 
     raise ValueError("Not enough image-disjoint regenerated references with a full proposal horizon.")
 
 
-def score_stage(examples, maps, draft, target, device, visual_limit):
+def score_stage(examples, settings, draft, target, device, visual_limit, *, fixed_mapping=None):
     start = time.perf_counter()
-    counts = torch.zeros((len(maps), draft.block_size - 1), dtype=torch.long, device=device)
+    counts = torch.zeros((len(settings), draft.block_size - 1), dtype=torch.long, device=device)
+    configurations = ([(mapping, None) for mapping in settings] if fixed_mapping is None
+                      else [(fixed_mapping, biases) for biases in settings])
     samples = []
     for name, images, prepared, anchors in examples:
         inputs = build_target_inputs(target, prepared, device)
@@ -96,10 +108,10 @@ def score_stage(examples, maps, draft, target, device, visual_limit):
             slots = visual_positions[visual_positions < anchor]
             budgets.append(slots.numel())
             blocks = []
-            for start_index in range(0, len(maps), 8):
+            for start_index in range(0, len(configurations), 8):
                 hidden = [draft_with_borrowed_visual_kv(draft, target, state, inputs["input_ids"], anchor, mapping,
-                                                        visual_slots=slots)[:, 1:]
-                          for mapping in maps[start_index:start_index + 8]]
+                                                        visual_slots=slots, visual_logit_biases=biases)[:, 1:]
+                          for mapping, biases in configurations[start_index:start_index + 8]]
                 blocks.append(target.lm_head(torch.cat(hidden)).argmax(-1))
             predictions.append(torch.cat(blocks))
         predictions = torch.stack(predictions, dim=1)
@@ -108,7 +120,8 @@ def score_stage(examples, maps, draft, target, device, visual_limit):
                         "teacher_ids": teacher_ids.tolist(), "draft_ids_by_mapping": predictions.tolist()})
         del state
     runtime.synchronize(device)
-    return {"mappings": maps, "samples": samples, "survival_counts": counts.tolist(),
+    return {("mappings" if fixed_mapping is None else "visual_logit_biases"): settings,
+            "samples": samples, "survival_counts": counts.tolist(),
             "synchronized_seconds": time.perf_counter() - start}
 
 
@@ -128,19 +141,26 @@ def run(args):
     target.eval().requires_grad_(False)
     device = next(target.parameters()).device
     draft.to(device, dtype=target.get_input_embeddings().weight.dtype).eval()
-    baseline = tuple(args.target_layer_ids or draft.target_layer_ids)
-    if len(baseline) != len(draft.layers):
+    source_layers = tuple(args.target_layer_ids or draft.target_layer_ids)
+    if len(source_layers) != len(draft.layers):
         raise ValueError("Supply one default target K/V layer per draft layer.")
-    maps = candidate_mappings(baseline, len(target.model.language_model.layers))
+    if args.calibrate_bias:
+        fixed_mapping = source_layers
+        settings = bias_candidates(len(draft.layers))
+        baseline = settings[0]
+    else:
+        fixed_mapping = None
+        baseline = source_layers
+        settings = candidate_mappings(baseline, len(target.model.language_model.layers))
     data = args.dataset_run / "regen" / "target_data.jsonl"
     rows, media = load_sharegpt(data, meta_path=args.dataset_run / "data" / "meta.json")
     screen, select = stage_inputs(rows, media, processor, cfg, target.config.image_token_id, draft.block_size - 1,
                                   seed=args.seed, per_stage=args.images_per_stage, anchors_per_image=args.anchors_per_image,
                                   excluded_images=holdout_hashes)
-    search = score_stage(screen, maps, draft, target, device, args.visual_limit)
-    ranked = rank_mappings(maps, search["survival_counts"], baseline)
+    search = score_stage(screen, settings, draft, target, device, args.visual_limit, fixed_mapping=fixed_mapping)
+    ranked = rank_mappings(settings, search["survival_counts"], baseline)
     shortlist = [baseline, *(mapping for mapping in ranked if mapping != baseline)][:1 + args.shortlist]
-    selection = score_stage(select, shortlist, draft, target, device, args.visual_limit)
+    selection = score_stage(select, shortlist, draft, target, device, args.visual_limit, fixed_mapping=fixed_mapping)
     ranked_selection = rank_mappings(shortlist, selection["survival_counts"], baseline)
     write_json(args.output, {
         "checkpoint_sha256": sha256_file(args.checkpoint), "config_file_sha256": sha256_file(args.config),
@@ -150,6 +170,7 @@ def run(args):
         "baseline": baseline, "selected": ranked_selection[0], "shortlist_size": args.shortlist,
         "search": search, "selection": selection, "torch": str(torch.__version__),
         "device": runtime.device_name(device),
+        **({"native_kv_target_layer_ids": fixed_mapping} if fixed_mapping is not None else {}),
     })
 
 
@@ -165,6 +186,7 @@ def main():
     parser.add_argument("--shortlist", type=int, default=4)
     parser.add_argument("--holdout-limit", type=int, default=16)
     parser.add_argument("--target-layer-ids", type=int, nargs="+")
+    parser.add_argument("--calibrate-bias", action="store_true", help="Calibrate visual logit biases with a fixed mapping.")
     args = parser.parse_args()
     if min(args.images_per_stage, args.anchors_per_image, args.shortlist, args.visual_limit, args.holdout_limit) < 1:
         parser.error("sample counts, shortlist size and visual budget must be positive")

@@ -17,11 +17,12 @@ def load(raw, name):
         return json.load(stream)
 
 
-def verify_stage(stage, baseline, heldout):
-    maps = [tuple(mapping) for mapping in stage["mappings"]]
+def verify_stage(stage, baseline, heldout, *, settings_key="mappings"):
+    maps = [tuple(mapping) for mapping in stage[settings_key]]
     samples = stage["samples"]
     if (len(samples) != 12 or len({row["id"] for row in samples}) != 12 or len(maps) != len(set(maps))
-            or maps[0] != baseline or any(tuple(sorted(set(mapping))) != mapping for mapping in maps)):
+            or maps[0] != baseline
+            or settings_key == "mappings" and any(tuple(sorted(set(mapping))) != mapping for mapping in maps)):
         raise ValueError("The planned calibration stage changed.")
     hashes = set()
     counts = [[0] * 7 for _ in maps]
@@ -49,6 +50,30 @@ def verify_stage(stage, baseline, heldout):
     return ranked, hashes
 
 
+def readout(holdout, arms):
+    runs = {arm: [] for arm in arms}
+    for sample in holdout["samples"]:
+        pair, = sample["pairs"]
+        visual = sample["prompt_visual_tokens"]
+        text = sample["prompt_tokens"] - visual
+        if min(visual, 128) != sample["borrowed_visual_tokens"]:
+            raise ValueError("The held-out visual budget changed.")
+        for arm in arms:
+            row = pair[arm]
+            projected = arm == "projected_budget"
+            cache = text + (min(visual, 128) if projected else 0) + 8
+            events = row["acceptance_events"]
+            slots = [(sum(event["accepted_tokens"] >= k for event in events),
+                      sum(event["draft_tokens"] >= k for event in events)) for k in range(1, 8)]
+            if (not row["token_exact"] or row["tokens"] != sample["target_tokens"] or row["new_tokens"] != 32
+                    or len(row["tokens"]) != 32 or not row["cache_geometry_verified"]
+                    or row["first_draft_cache_rows"] != [cache] * 3 or len(events) != row["verify_steps"]
+                    or row["draft_attention_backends"] != ["flex_attention" if projected else "shared_visual_triton"] * 3):
+                raise ValueError(f"Invalid acceptance or cache trace for {sample['id']}/{arm}.")
+            runs[arm].append((32, len(events), slots))
+    return runs
+
+
 def summarize(raw):
     calibration = load(raw, "calibration")
     holdout = load(raw, "holdout")
@@ -74,26 +99,7 @@ def summarize(raw):
             or {item["sha256"] for row in holdout["samples"] for item in row["images"]} != heldout):
         raise ValueError("Calibration decisions or held-out controls changed.")
 
-    runs = {arm: [] for arm in ARMS}
-    for sample in holdout["samples"]:
-        pair, = sample["pairs"]
-        visual = sample["prompt_visual_tokens"]
-        text = sample["prompt_tokens"] - visual
-        if min(visual, 128) != sample["borrowed_visual_tokens"]:
-            raise ValueError("The held-out visual budget changed.")
-        for arm in ARMS:
-            row = pair[arm]
-            projected = arm == "projected_budget"
-            cache = text + (min(visual, 128) if projected else 0) + 8
-            events = row["acceptance_events"]
-            slots = [(sum(event["accepted_tokens"] >= k for event in events),
-                      sum(event["draft_tokens"] >= k for event in events)) for k in range(1, 8)]
-            if (not row["token_exact"] or row["tokens"] != sample["target_tokens"] or row["new_tokens"] != 32
-                    or len(row["tokens"]) != 32 or not row["cache_geometry_verified"]
-                    or row["first_draft_cache_rows"] != [cache] * 3 or len(events) != row["verify_steps"]
-                    or row["draft_attention_backends"] != ["flex_attention" if projected else "shared_visual_triton"] * 3):
-                raise ValueError(f"Invalid acceptance or cache trace for {sample['id']}/{arm}.")
-            runs[arm].append((32, len(events), slots))
+    runs = readout(holdout, ARMS)
     result = {arm: metrics(items) for arm, items in runs.items()}
     alternative, default = runs["borrowed_candidate"], runs["borrowed_kv"]
     per_image = [b[1] - a[1] for a, b in zip(alternative, default)]
