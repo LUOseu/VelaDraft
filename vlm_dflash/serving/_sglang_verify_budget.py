@@ -22,6 +22,12 @@ from .calibrated_verification import (
 
 VERIFY_WIDTH_ENV = "VELA_SGLANG_VERIFY_WIDTH_BY_VISUAL"
 VERIFY_CALIBRATION_ENV = "VELA_SGLANG_VERIFY_CALIBRATED_POLICY"
+REPLAY_POLICY_FORMAT = "sglang-native-width-policy-v3"
+
+
+def replay_context_bucket(lengths, granularity):
+    bounds = sorted(((length + granularity - 1) // granularity) * granularity for length in lengths)
+    return "prefix-le-" + "+".join(map(str, bounds))
 
 
 def _compact_count(value, count):
@@ -67,7 +73,7 @@ class NativeCalibratedWidths:
     @classmethod
     def from_payload(cls, payload):
         version = payload.get("format")
-        if version not in ("sglang-native-width-policy-v1", "sglang-native-width-policy-v2"):
+        if version not in ("sglang-native-width-policy-v1", "sglang-native-width-policy-v2", REPLAY_POLICY_FORMAT):
             raise ValueError("Unrecognized native width policy format.")
         block = payload["block_size"]
         bucket = payload["context_bucket_tokens"]
@@ -90,12 +96,29 @@ class NativeCalibratedWidths:
         fields = {"target_config_sha256", "draft_config_sha256", "draft_checkpoint_sha256",
                   "dtype", "page_size", "visual_route", "visual_route_backend"}
         graph_aware = version.endswith("-v2")
+        replay = version == REPLAY_POLICY_FORMAT
         if graph_aware:
             fields.update(("attention_backend", "graph_batches"))
+        if replay:
+            fields.update(("attention_backend", "verifier_execution"))
         if set(identity) - {"enable_deterministic_inference"} != fields:
             raise ValueError("Missing native verifier calibration runtime identity.")
         if type(identity.get("enable_deterministic_inference", False)) is not bool:
             raise ValueError("Native verifier calibration deterministic mode must be a boolean.")
+        if replay:
+            if (identity["verifier_execution"] != "decode_replay" or identity["attention_backend"] != "triton"
+                    or not identity.get("enable_deterministic_inference", False)):
+                raise ValueError("Replay policy requires deterministic Triton decode_replay execution.")
+            for profile in profiles.values():
+                name = profile.context_bucket
+                try:
+                    bounds = [int(value) for value in name.removeprefix("prefix-le-").split("+")]
+                except ValueError as error:
+                    raise ValueError("Invalid replay prefix bucket.") from error
+                if (len(bounds) != profile.batch_size or any(x <= 0 or x % bucket for x in bounds)
+                        or name != replay_context_bucket(bounds, bucket)
+                        or profile.batch_size * (block - 1) not in profile.cost_by_total):
+                    raise ValueError("A replay profile must cover the full width and all request prefix buckets.")
         calibration = VerificationCalibration.from_payload(payload["calibration"])
         if not graph_aware:
             return cls(block, bucket, calibration, profiles, identity)
@@ -121,7 +144,13 @@ class NativeCalibratedWidths:
                     raise ValueError("A graph cost needs a matching eager profile and a compact graph shape.")
         return cls(block, bucket, calibration, profiles, identity, graph_config, graph, capture, horizon)
 
-    def validate_runtime(self, server_args, target_dtype, route, route_backend):
+    @property
+    def uses_decode_replay(self):
+        return self.runtime_identity.get("verifier_execution") == "decode_replay"
+
+    def validate_runtime(self, server_args, target_dtype, route, route_backend, *, decode_replay=False):
+        if self.uses_decode_replay != decode_replay:
+            raise ValueError("Verifier execution mode differs from the native width policy.")
         target = Path(server_args.model_path)
         draft = Path(server_args.speculative_draft_model_path)
         runtime = {
@@ -134,13 +163,16 @@ class NativeCalibratedWidths:
             "visual_route_backend": route_backend,
             "enable_deterministic_inference": getattr(server_args, "enable_deterministic_inference", False),
         }
+        if decode_replay:
+            runtime["attention_backend"] = server_args.attention_backend
+            runtime["verifier_execution"] = "decode_replay"
         mismatch = [key for key in runtime if self.runtime_identity.get(key, False) != runtime[key]]
         if mismatch:
             raise ValueError("Native verification policy configuration differs at: " + ", ".join(mismatch))
 
     def profile_for(self, hardware, lengths):
-        bound = ((max(lengths) + self.context_bucket_tokens - 1) // self.context_bucket_tokens) * self.context_bucket_tokens
-        return self.profiles.get((hardware, len(lengths), f"prefix-le-{bound}"))
+        sizes = lengths if self.uses_decode_replay else (max(lengths),)
+        return self.profiles.get((hardware, len(lengths), replay_context_bucket(sizes, self.context_bucket_tokens)))
 
     def dispatch_profile(self, eager, graphs=None, pool=None):
         """Use the measured costs available for the current graph cache.
@@ -284,9 +316,11 @@ class NativeVerifyBudget:
     def __init__(self, policy, graph_config=None, *, decode_replay=False):
         self.policy = policy
         self.decode_replay = decode_replay
-        if decode_replay and (not isinstance(policy, VerificationWidths) or graph_config is not None):
-            raise ValueError("Decode replay with compact verification requires a static eager width policy.")
         self.capture_features = isinstance(policy, NativeCalibratedWidths)
+        if self.capture_features and policy.uses_decode_replay != decode_replay:
+            raise ValueError("Compact verifier execution differs from the native width policy.")
+        if decode_replay and graph_config is not None:
+            raise ValueError("Compact decode replay requires an eager width policy.")
         if self.capture_features and graph_config is not None and policy.graph_config != graph_config:
             raise ValueError("The native policy and configured compact graph batch sizes differ.")
         self.featureless_profiles = (
@@ -339,7 +373,7 @@ class NativeVerifyBudget:
 
     def validate_runtime(self, server_args, target_dtype, route, route_backend):
         if isinstance(self.policy, NativeCalibratedWidths):
-            self.policy.validate_runtime(server_args, target_dtype, route, route_backend)
+            self.policy.validate_runtime(server_args, target_dtype, route, route_backend, decode_replay=self.decode_replay)
 
     def begin_proposal(self, lengths, pool=None):
         if not self.capture_features:

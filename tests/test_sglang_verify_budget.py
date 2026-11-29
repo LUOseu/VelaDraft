@@ -188,6 +188,44 @@ def test_graph_budget_prices_capture_then_only_uses_measured_available_paths():
     assert state_budget.begin_proposal([50, 80], pool)
 
 
+def test_replay_policy_binds_execution_and_the_full_prefix_bucket_multiset(tmp_path):
+    from types import SimpleNamespace
+
+    from vlm_dflash.utils import sha256_file
+    from vlm_dflash.serving._sglang_verify_budget import NativeCalibratedWidths, NativeVerifyBudget
+    from vlm_dflash.serving.calibrated_verification import (
+        VerificationObservation, VerifierCostProfile, fit_verification_calibration,
+    )
+
+    target, draft = tmp_path / "target", tmp_path / "draft"
+    target.mkdir()
+    draft.mkdir()
+    (target / "config.json").write_text("target")
+    (draft / "config.json").write_text("draft")
+    (draft / "model.safetensors").write_bytes(b"weights")
+    identity = dict(target_config_sha256=sha256_file(target / "config.json"),
+                    draft_config_sha256=sha256_file(draft / "config.json"),
+                    draft_checkpoint_sha256=sha256_file(draft / "model.safetensors"),
+                    dtype="bfloat16", page_size=16, visual_route="attention:32:33", visual_route_backend="triton",
+                    enable_deterministic_inference=True, attention_backend="triton", verifier_execution="decode_replay")
+    calibration = fit_verification_calibration([VerificationObservation(.4, 3., 3, 1)], calibration_id="replay")
+    profile = VerifierCostProfile("gpu", 2, "prefix-le-512+1024", "measured", {2: .01, 6: .015})
+    payload = dict(format="sglang-native-width-policy-v3", block_size=4, context_bucket_tokens=512,
+                   calibration=calibration.to_payload(), profiles=[profile.to_payload()], runtime_identity=identity)
+    policy = NativeCalibratedWidths.from_payload(payload)
+    assert policy.profile_for("gpu", [100, 600]) == policy.profile_for("gpu", [600, 100]) == profile
+    assert policy.profile_for("gpu", [600, 600]) is None
+    assert policy.profile_for("gpu", [600]) is None
+    with pytest.raises(ValueError, match="execution"):
+        NativeVerifyBudget(policy)
+    NativeVerifyBudget(policy, decode_replay=True)
+    args = SimpleNamespace(model_path=target, speculative_draft_model_path=draft, page_size=16,
+                           enable_deterministic_inference=True, attention_backend="triton")
+    policy.validate_runtime(args, torch.bfloat16, "attention:32:33", "triton", decode_replay=True)
+    with pytest.raises(ValueError, match="execution"):
+        policy.validate_runtime(args, torch.bfloat16, "attention:32:33", "triton")
+
+
 def test_visual_mass_uses_full_causal_normalizer_and_per_head_aggregation():
     from vlm_dflash.serving._sglang_visual_route import visual_probability_mass
 
