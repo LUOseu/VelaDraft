@@ -527,7 +527,7 @@ class _VelaWorker:
                     or graph.decode.backend != "disabled" or graph.prefill.backend != "disabled"
                     or target_runner.dtype != torch.bfloat16):
                 raise ValueError(
-                    "Verifier decode replay requires BF16 deterministic Triton and eager target execution."
+                    "Verifier decode replay requires BF16 deterministic Triton and disabled built-in target graphs."
                 )
         if self._vela_verify_budget is not None:
             graph = get_exec().graph.cuda_graph_config

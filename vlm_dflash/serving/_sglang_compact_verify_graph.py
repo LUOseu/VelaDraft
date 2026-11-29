@@ -1,7 +1,7 @@
 """Bucketed CUDA graphs for packed target queries with SGLang Triton attention."""
 
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from itertools import accumulate
 
@@ -101,11 +101,13 @@ def eager_compact_triton(forward, backend, compact, layout, *args, **kwargs):
 
 
 class CompactTargetGraph:
-    def __init__(self, runner, compact, bucket, block):
+    def __init__(self, runner, compact, bucket, block, decode_replay=None):
         self.runner = runner
         self.backend = runner.attn_backend
         self.bucket = bucket
         self.page_size = runner.token_to_kv_pool.page_size
+        self.padding_capacity = min(block, self.page_size) - 1
+        self.decode_replay = decode_replay
         self.last_widths = None
         translator = runner.kv_index_translator
         source = self.backend.forward_metadata
@@ -129,7 +131,7 @@ class CompactTargetGraph:
         plan.bind(self.batch, translator)
         self.meta = replace(
             source, qo_indptr=source.qo_indptr.new_empty((compact.batch_size + 1,)),
-            max_extend_len=block + min(block, self.page_size) - 1,
+            max_extend_len=block + self.padding_capacity,
             kv_indptr=torch.empty_like(source.kv_indptr),
             kv_indices=source.kv_indices.new_empty((compact.batch_size * self.backend.max_context_len,)),
         )
@@ -149,6 +151,8 @@ class CompactTargetGraph:
         self.meta.kv_indices[:used_prefix].copy_(source.kv_indices[:used_prefix])
         self._launch(forward, router, *args, **kwargs)
         rows = layout.rows.numel()
+        if self.decode_replay is not None:
+            self.decode_replay.record_compact_graph(widths=layout.widths, physical_rows=self.bucket)
         if router is not None:
             router.pending = (True, self.query[:rows])
             router.graph_forwards += 1
@@ -180,13 +184,17 @@ class CompactTargetGraph:
         current = torch.cuda.current_stream(device)
         stream = torch.cuda.Stream(device=device)
         stream.wait_stream(current)
-        with torch.cuda.stream(stream):
+        def metadata_scope():
+            return (nullcontext() if self.decode_replay is None else
+                    self.decode_replay.compact_graph_forward(rows=self.bucket, padding_capacity=self.padding_capacity))
+
+        with torch.cuda.stream(stream), metadata_scope():
             forward(self.batch, *args, **kwargs)
         current.wait_stream(stream)
         if router is not None:
             router.pending = None
         graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(graph, stream=stream):
+        with torch.cuda.graph(graph, stream=stream), metadata_scope():
             output = forward(self.batch, *args, **kwargs)
         if output.can_run_graph or output.logits_output.next_token_logits.size(0) != self.bucket:
             raise RuntimeError("Expected a direct full output from the captured compact target.")
@@ -223,7 +231,7 @@ class CompactTargetGraphs:
                 "eager_fallbacks": self.eager_fallbacks, "padded_rows": self.padded_rows,
                 "padded_replays": self.padded_replays, "shape_replays": dict(self.shapes)}
 
-    def run(self, runner, forward, compact, layout, prefix_lengths, router, *args, **kwargs):
+    def run(self, runner, forward, compact, layout, prefix_lengths, router, *args, decode_replay=None, **kwargs):
         pool = runner.token_to_kv_pool
         if pool is not self.pool:
             self.clear()
@@ -234,7 +242,7 @@ class CompactTargetGraphs:
             return eager_compact_triton(forward, runner.attn_backend, compact, layout, *args, **kwargs)
         entry = self.entries.get(key)
         if entry is None:
-            entry = CompactTargetGraph(runner, compact, key[1], layout.block)
+            entry = CompactTargetGraph(runner, compact, key[1], layout.block, decode_replay=decode_replay)
             self.entries[key] = entry
             self.captures += 1
         output = entry.run(forward, compact, layout, prefix_lengths, router, *args, **kwargs)

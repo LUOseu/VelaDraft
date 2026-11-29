@@ -1,6 +1,7 @@
 """Replay causal verifier queries with the native deterministic decode kernel."""
 
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import replace
 from functools import partial
 import os
@@ -63,12 +64,13 @@ def _ragged_layout(batch):
     return getattr(getattr(batch, "spec_info", None), "ragged_verify_layout", None)
 
 
-def plan(backend, layer, batch, current, width):
+def plan(backend, layer, batch, current, width, *, query_offsets=None, extra_context=0):
     ragged = _ragged_layout(batch)
+    if query_offsets is None and ragged is not None:
+        query_offsets = ragged.qo_indptr_device
     lengths, offsets, slots = pack_replay_slots(
         current.kv_indptr, current.kv_indices, batch.out_cache_loc,
-        width=width, max_context=backend.max_context_len,
-        query_offsets=None if ragged is None else ragged.qo_indptr_device,
+        width=width, max_context=backend.max_context_len + extra_context, query_offsets=query_offsets,
     )
     splits = torch.empty_like(lengths)
     backend.get_num_kv_splits(splits, lengths)
@@ -88,6 +90,8 @@ class NativeDecodeReplay:
         self._batches = Counter()
         self._rows = 0
         self._compact_batches = self._compact_rows = self._mixed_batches = 0
+        self._graph_batches = self._graph_rows = self._graph_padded_rows = 0
+        self._graph_layout = self._graph_plan = None
 
     def install(self, backend):
         if self._backend is backend and backend is not None:
@@ -100,6 +104,31 @@ class NativeDecodeReplay:
         self._backend = backend
         backend.forward_extend = partial(self.forward_extend, backend, backend.forward_extend)
 
+    @contextmanager
+    def compact_graph_forward(self, *, rows, padding_capacity):
+        # Warmup and capture each build a fresh plan. The captured plan reads
+        # staged query offsets and slots on every launch without host updates.
+        self._graph_layout = (rows, padding_capacity)
+        try:
+            yield
+        finally:
+            self._graph_layout = self._graph_plan = None
+
+    def _record(self, batch_size, rows, compact_widths=None):
+        self._batches[batch_size] += 1
+        self._rows += rows
+        if compact_widths is not None:
+            self._compact_batches += 1
+            self._compact_rows += rows
+            self._mixed_batches += int(len(set(compact_widths)) > 1)
+
+    def record_compact_graph(self, *, widths, physical_rows):
+        live_rows = sum(widths)
+        self._record(len(widths), live_rows, widths)
+        self._graph_batches += 1
+        self._graph_rows += live_rows
+        self._graph_padded_rows += physical_rows - live_rows
+
     def forward_extend(self, backend, extend, q, k, v, layer, forward_batch, save_kv_cache=True,
                        sinks=None, score_mod=None, aux_tensors=None):
         batch = forward_batch
@@ -109,7 +138,10 @@ class NativeDecodeReplay:
         current = backend.forward_metadata
         width = current.max_extend_len
         ragged = _ragged_layout(batch)
+        graph = self._graph_layout
         expected = batch.batch_size * width if ragged is None else ragged.total_verify_tokens
+        if graph is not None:
+            expected, padding_capacity = graph
         if (current.custom_mask is not None or not save_kv_cache or k is None or v is None
                 or sinks is not None or score_mod is not None or aux_tensors is not None
                 or (layer.sliding_window_size is not None and layer.sliding_window_size >= 0)
@@ -117,16 +149,16 @@ class NativeDecodeReplay:
                     ragged.verify_lens_cpu is None or len(ragged.verify_lens_cpu) != batch.batch_size)):
             raise ValueError("Verifier decode replay requires a causal verifier batch with complete row metadata.")
 
-        cached = getattr(batch, "_vela_decode_replay", None)
+        cached = self._graph_plan if graph is not None else getattr(batch, "_vela_decode_replay", None)
         if cached is None or cached[0] is not current:
-            scratch = plan(backend, layer, batch, current, width)
-            batch._vela_decode_replay = (current, scratch)
-            self._batches[batch.batch_size] += 1
-            self._rows += q.shape[0]
-            if ragged is not None:
-                self._compact_batches += 1
-                self._compact_rows += q.shape[0]
-                self._mixed_batches += int(len(set(ragged.verify_lens_cpu)) > 1)
+            if graph is None:
+                scratch = plan(backend, layer, batch, current, width)
+                batch._vela_decode_replay = (current, scratch)
+                self._record(batch.batch_size, q.shape[0], None if ragged is None else ragged.verify_lens_cpu)
+            else:
+                scratch = plan(backend, layer, batch, current, width, query_offsets=current.qo_indptr,
+                               extra_context=padding_capacity)
+                self._graph_plan = (current, scratch)
         else:
             scratch = cached[1]
         backend.forward_metadata = scratch
@@ -141,4 +173,7 @@ class NativeDecodeReplay:
         if self._compact_batches:
             result.update(compact_batches=self._compact_batches, compact_rows=self._compact_rows,
                           mixed_width_batches=self._mixed_batches)
+        if self._graph_batches:
+            result.update(graph_batches=self._graph_batches, graph_rows=self._graph_rows,
+                          graph_padded_rows=self._graph_padded_rows)
         return result

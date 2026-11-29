@@ -325,8 +325,8 @@ class NativeVerifyBudget:
         self.capture_features = isinstance(policy, NativeCalibratedWidths)
         if self.capture_features and policy.uses_decode_replay != decode_replay:
             raise ValueError("Compact verifier execution differs from the native width policy.")
-        if decode_replay and graph_config is not None:
-            raise ValueError("Compact decode replay requires an eager width policy.")
+        if decode_replay and graph_config is not None and self.capture_features:
+            raise ValueError("Learned replay widths require measured replay graph costs before graph execution.")
         if self.capture_features and graph_config is not None and policy.graph_config != graph_config:
             raise ValueError("The native policy and configured compact graph batch sizes differ.")
         self.featureless_profiles = ({key: policy.feature_invariant_widths(profile) for key, profile in policy.profiles.items()}
@@ -503,7 +503,9 @@ class NativeVerifyBudget:
                 prefix = [worker._vela_text.requests[req].prefix_len for req in schedule.reqs]
                 captures = self.graphs.captures
                 output = self.graphs.run(runner, original_forward, compact, layout, prefix,
-                                         worker._vela_router, *args, **kwargs)
+                                         worker._vela_router, *args,
+                                         decode_replay=worker._vela_decode_replay if self.decode_replay else None,
+                                         **kwargs)
                 if self.capture_features:
                     if not output.can_run_graph:
                         raise RuntimeError("The graph budget selected an unavailable target execution.")

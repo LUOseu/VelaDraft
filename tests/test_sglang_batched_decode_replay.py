@@ -93,3 +93,61 @@ def test_verify_replay_accepts_unequal_native_query_widths(monkeypatch):
     assert len(calls) == 1
     assert replay.stats() == {"batches": 1, "rows": 4, "batches_by_request_count": {2: 1},
                               "compact_batches": 1, "compact_rows": 4, "mixed_width_batches": 1}
+
+
+def test_compact_graph_capture_plans_each_forward_and_counts_only_live_replay(monkeypatch):
+    from vlm_dflash.serving import _sglang_decode_replay as module
+
+    replay = module.NativeDecodeReplay()
+    offsets = torch.tensor([0, 2, 8], dtype=torch.int32)
+    native = SimpleNamespace(max_extend_len=15, custom_mask=None, qo_indptr=offsets)
+    batch = SimpleNamespace(batch_size=2, forward_mode=SimpleNamespace(is_target_verify=lambda: True))
+    backend = SimpleNamespace(forward_metadata=native, forward_decode=lambda q, *args, **kwargs: q)
+    layer = SimpleNamespace(sliding_window_size=-1)
+    query = torch.empty(8, 2, 3)
+    calls = []
+
+    def plan(*args, **kwargs):
+        calls.append(kwargs)
+        return object()
+
+    monkeypatch.setattr(module, "plan", plan)
+    for _ in range(2):
+        with replay.compact_graph_forward(rows=8, padding_capacity=7):
+            for _ in range(3):
+                assert replay.forward_extend(backend, None, query, query, query, layer, batch) is query
+                assert backend.forward_metadata is native
+    assert len(calls) == 2
+    assert all(call["query_offsets"] is offsets and call["extra_context"] == 7 for call in calls)
+    assert replay.stats()["rows"] == 0
+    replay.record_compact_graph(widths=(2, 4), physical_rows=8)
+    assert replay.stats() == {"batches": 1, "rows": 6, "batches_by_request_count": {2: 1},
+                              "compact_batches": 1, "compact_rows": 6, "mixed_width_batches": 1,
+                              "graph_batches": 1, "graph_rows": 6, "graph_padded_rows": 2}
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_compact_replay_graph_rebuilds_causal_rails_when_request_widths_change():
+    pytest.importorskip("triton")
+    from vlm_dflash.serving._sglang_decode_replay import pack_replay_slots
+
+    prefix_ptr = torch.tensor([0, 2, 5], device="cuda", dtype=torch.int32)
+    prefix = torch.tensor([10, 11, 20, 21, 22], device="cuda")
+    writes = torch.tensor([30, 31, 32, 33], device="cuda")
+    query_offsets = torch.tensor([0, 1, 4], device="cuda", dtype=torch.int32)
+
+    def run():
+        return pack_replay_slots(prefix_ptr, prefix, writes, width=3, max_context=6, query_offsets=query_offsets)
+
+    run()
+    torch.cuda.synchronize()
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        lengths, offsets, rails = run()
+    graph.replay()
+    assert lengths.tolist() == [3, 4, 5, 6]
+    query_offsets[1] = 3
+    graph.replay()
+    assert lengths.tolist() == [3, 4, 5, 4]
+    assert offsets.tolist() == [0, 3, 7, 12, 16]
+    assert rails[:16].tolist() == [10, 11, 30, 10, 11, 30, 31, 10, 11, 30, 31, 32, 20, 21, 22, 33]

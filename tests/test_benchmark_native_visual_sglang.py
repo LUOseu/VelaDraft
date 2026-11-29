@@ -77,7 +77,7 @@ def test_draft_proposal_graph_is_independent_of_native_target_graph(tmp_path):
     assert env["VELA_SGLANG_VISUAL_ROUTE"] == "attention:32:33"
 
 
-def test_decode_replay_is_explicit_and_exclusive_to_eager_borrowed_verification(tmp_path):
+def test_decode_replay_requires_borrowed_mode_and_supports_plugin_target_graphs(tmp_path):
     required = required_args(tmp_path)
     target, draft = tmp_path / "target", tmp_path / "draft"
     target.mkdir()
@@ -91,9 +91,10 @@ def test_decode_replay_is_explicit_and_exclusive_to_eager_borrowed_verification(
     env = bench.engine_configuration(bench.parse_args(static))[1]
     assert env["VELA_SGLANG_VERIFY_DECODE_REPLAY"] == "1"
     assert env["VELA_SGLANG_VERIFY_WIDTH_BY_VISUAL"] == "8192:1:2"
+    graph_env = bench.engine_configuration(bench.parse_args([*static, "--compact-target-graph-batches", "2"]))[1]
+    assert graph_env["VELA_SGLANG_COMPACT_TARGET_GRAPH_BATCHES"] == "2"
     for invalid in ([*required, "--verify-decode-replay"],
                     [*flags, "--verify-decode-replay", "--target-graph"],
-                    [*static, "--compact-target-graph-batches", "2"],
                     [*flags, "--verify-decode-replay", "--verify-calibrated-policy", str(tmp_path / "policy.json")]):
         with pytest.raises(SystemExit):
             bench.parse_args(invalid)
