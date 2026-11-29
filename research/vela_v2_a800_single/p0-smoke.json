@@ -1,0 +1,186 @@
+{
+  "scope": "development smoke with 32 references, eight updates per arm, step milestones",
+  "preparation_seconds_charged_per_arm": 22.83230786025524,
+  "arms": {
+    "projected-full": {
+      "train_wall_seconds": 30.433531563729048,
+      "points": [
+        {
+          "step": 2,
+          "train_seconds_through_checkpoint": 22.911683082580566,
+          "training_update_seconds": 1.3231669291853905,
+          "allocated_gpu_hours": 0.012706664138370091,
+          "al": 1.0,
+          "evaluation_seconds": 27.080190740525723,
+          "new_tokens": 128,
+          "sample_count": 4
+        },
+        {
+          "step": 4,
+          "train_seconds_through_checkpoint": 25.23166251182556,
+          "training_update_seconds": 2.1169179752469063,
+          "allocated_gpu_hours": 0.013351102868715922,
+          "al": 1.024,
+          "evaluation_seconds": 27.09180749580264,
+          "new_tokens": 128,
+          "sample_count": 4
+        },
+        {
+          "step": 6,
+          "train_seconds_through_checkpoint": 27.298644304275513,
+          "training_update_seconds": 2.6887765489518642,
+          "allocated_gpu_hours": 0.013925264477729798,
+          "al": 1.103448275862069,
+          "evaluation_seconds": 28.492101822048426,
+          "new_tokens": 128,
+          "sample_count": 4
+        },
+        {
+          "step": 8,
+          "train_seconds_through_checkpoint": 29.41662573814392,
+          "training_update_seconds": 3.2497614584863186,
+          "allocated_gpu_hours": 0.014513592653804355,
+          "al": 1.0,
+          "evaluation_seconds": 26.524336621165276,
+          "new_tokens": 128,
+          "sample_count": 4
+        }
+      ]
+    },
+    "projected-topk": {
+      "train_wall_seconds": 26.77833630144596,
+      "points": [
+        {
+          "step": 2,
+          "train_seconds_through_checkpoint": 19.517544269561768,
+          "training_update_seconds": 1.2497756220400333,
+          "allocated_gpu_hours": 0.011763847801420424,
+          "al": 1.0,
+          "evaluation_seconds": 27.667937520891428,
+          "new_tokens": 128,
+          "sample_count": 4
+        },
+        {
+          "step": 4,
+          "train_seconds_through_checkpoint": 21.744526147842407,
+          "training_update_seconds": 1.9984980449080467,
+          "allocated_gpu_hours": 0.012382453878720601,
+          "al": 1.024,
+          "evaluation_seconds": 26.536647256463766,
+          "new_tokens": 128,
+          "sample_count": 4
+        },
+        {
+          "step": 6,
+          "train_seconds_through_checkpoint": 23.80950927734375,
+          "training_update_seconds": 2.552468292415142,
+          "allocated_gpu_hours": 0.012956060303582085,
+          "al": 1.103448275862069,
+          "evaluation_seconds": 26.5664704144001,
+          "new_tokens": 128,
+          "sample_count": 4
+        },
+        {
+          "step": 8,
+          "train_seconds_through_checkpoint": 25.86149263381958,
+          "training_update_seconds": 3.1021566800773144,
+          "allocated_gpu_hours": 0.013526055680380927,
+          "al": 1.032258064516129,
+          "evaluation_seconds": 26.849796127527952,
+          "new_tokens": 128,
+          "sample_count": 4
+        }
+      ]
+    },
+    "borrowed-full": {
+      "train_wall_seconds": 26.858772847801447,
+      "points": [
+        {
+          "step": 2,
+          "train_seconds_through_checkpoint": 19.60996961593628,
+          "training_update_seconds": 1.305875364691019,
+          "allocated_gpu_hours": 0.011789521508746677,
+          "al": 1.0,
+          "evaluation_seconds": 26.478329740464687,
+          "new_tokens": 128,
+          "sample_count": 4
+        },
+        {
+          "step": 4,
+          "train_seconds_through_checkpoint": 21.852951049804688,
+          "training_update_seconds": 2.096833433955908,
+          "allocated_gpu_hours": 0.012412571907043457,
+          "al": 1.032258064516129,
+          "evaluation_seconds": 26.11309164762497,
+          "new_tokens": 128,
+          "sample_count": 4
+        },
+        {
+          "step": 6,
+          "train_seconds_through_checkpoint": 23.879934549331665,
+          "training_update_seconds": 2.666022442281246,
+          "allocated_gpu_hours": 0.012975622879134284,
+          "al": 1.0,
+          "evaluation_seconds": 26.407113552093506,
+          "new_tokens": 128,
+          "sample_count": 4
+        },
+        {
+          "step": 8,
+          "train_seconds_through_checkpoint": 25.906918048858643,
+          "training_update_seconds": 3.2348247691988945,
+          "allocated_gpu_hours": 0.01353867385122511,
+          "al": 1.0,
+          "evaluation_seconds": 26.28302114084363,
+          "new_tokens": 128,
+          "sample_count": 4
+        }
+      ]
+    },
+    "borrowed-topk": {
+      "train_wall_seconds": 26.946622524410486,
+      "points": [
+        {
+          "step": 2,
+          "train_seconds_through_checkpoint": 19.670060873031616,
+          "training_update_seconds": 1.3032650239765644,
+          "allocated_gpu_hours": 0.011806213524606493,
+          "al": 1.0,
+          "evaluation_seconds": 26.641090642660856,
+          "new_tokens": 128,
+          "sample_count": 4
+        },
+        {
+          "step": 4,
+          "train_seconds_through_checkpoint": 21.915042877197266,
+          "training_update_seconds": 2.0925404019653797,
+          "allocated_gpu_hours": 0.012429819636874728,
+          "al": 1.0,
+          "evaluation_seconds": 26.55474704131484,
+          "new_tokens": 128,
+          "sample_count": 4
+        },
+        {
+          "step": 6,
+          "train_seconds_through_checkpoint": 23.942026615142822,
+          "training_update_seconds": 2.657107263803482,
+          "allocated_gpu_hours": 0.012992870675192938,
+          "al": 1.0,
+          "evaluation_seconds": 26.730764988809824,
+          "new_tokens": 128,
+          "sample_count": 4
+        },
+        {
+          "step": 8,
+          "train_seconds_through_checkpoint": 25.99201011657715,
+          "training_update_seconds": 3.225643713027239,
+          "allocated_gpu_hours": 0.013562310536702473,
+          "al": 1.032258064516129,
+          "evaluation_seconds": 27.075947284698486,
+          "new_tokens": 128,
+          "sample_count": 4
+        }
+      ]
+    }
+  }
+}
