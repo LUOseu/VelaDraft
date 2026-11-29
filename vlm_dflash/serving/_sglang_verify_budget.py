@@ -227,24 +227,30 @@ class NativeCalibratedWidths:
         return (len(self.calibration.pooled.at_risk) >= width and full in costs
                 and all(costs[full] < seconds for slots, seconds in costs.items() if slots < full))
 
-    def full_width_feature_invariant(self, profile):
+    def feature_invariant_widths(self, profile):
+        """Return a width tuple only when every possible feature stratum selects it."""
         if self.full_width_dominates(profile):
-            return True
-        # Inspect all feature strata and the pooled case for singleton and
-        # paired profiles at policy load time.
-        full = (self.block_size,) * profile.batch_size
-        if profile.batch_size > 2 or profile.batch_size * (self.block_size - 1) not in profile.cost_by_total:
-            return False
-        visual = self.calibration.visual_mass_threshold
-        margin = self.calibration.margin_threshold
-        representatives = tuple(product((0., visual) if visual else (0.,), (0., margin) if margin else (0.,)))
-        if visual is not None and margin is not None:
-            representatives += ((None, None),)
+            return (self.block_size,) * profile.batch_size
+        pooled = (None, None)
+        if self.calibration.strata and profile.batch_size > 2:
+            return None
         try:
-            return all(self.widths_from_features(profile, features) == full
-                       for features in product(representatives, repeat=profile.batch_size))
+            widths = self.widths_from_features(profile, [pooled] * profile.batch_size)
+            if not self.calibration.strata:
+                return widths
+            visual = self.calibration.visual_mass_threshold
+            margin = self.calibration.margin_threshold
+            strata = tuple(product((0., visual) if visual else (0.,), (0., margin) if margin else (0.,)))
+            # Missing either runtime feature uses the same pooled prediction.
+            if all(self.widths_from_features(profile, features) == widths
+                   for features in product((*strata, pooled), repeat=profile.batch_size)):
+                return widths
         except UnsupportedVerifierProfileError:
-            return False
+            pass
+        return None
+
+    def full_width_feature_invariant(self, profile):
+        return self.feature_invariant_widths(profile) == (self.block_size,) * profile.batch_size
 
 
 def verification_policy(widths, policy_path):
@@ -323,18 +329,14 @@ class NativeVerifyBudget:
             raise ValueError("Compact decode replay requires an eager width policy.")
         if self.capture_features and graph_config is not None and policy.graph_config != graph_config:
             raise ValueError("The native policy and configured compact graph batch sizes differ.")
-        self.featureless_profiles = (
-            {key for key, profile in policy.profiles.items()
-             if policy.full_width_feature_invariant(
-                 policy.dispatch_profile(profile)[0] if graph_config is not None else profile
-             )}
-            if self.capture_features else set()
-        )
+        self.featureless_profiles = ({key: policy.feature_invariant_widths(profile) for key, profile in policy.profiles.items()}
+                                     if self.capture_features and graph_config is None else {})
         self.hardware = None
         self.calibrated_batches = self.unprofiled_batches = self.featureless_full_batches = 0
+        self.featureless_compact_batches = 0
         self.profile_histogram = Counter()
         self.graph_budget_modes = Counter()
-        self._graph_full_width = {}
+        self._graph_invariant_widths = {}
         self.clear()
         self.compacted_batches = self.mixed_batches = self.fallback_batches = 0
         self.target_rows = self.rectangular_rows = 0
@@ -360,7 +362,7 @@ class NativeVerifyBudget:
         self.last_widths = None
         self.profile = None
         self.graph_totals = set()
-        self.direct_full_width = False
+        self.fixed_widths = None
         self.active_features = False
         self.first_slot_margins = None
 
@@ -380,23 +382,22 @@ class NativeVerifyBudget:
             return False
         if isinstance(self.policy, NativeCalibratedWidths):
             self.profile = self.policy.profile_for(self.hardware, lengths)
-            if self.profile is not None and self.graphs is not None:
-                if pool is None:
-                    raise ValueError("Graph-aware width selection requires the live target KV pool.")
-                self.profile, self.graph_totals = self.policy.dispatch_profile(self.profile, self.graphs, pool)
-            self.direct_full_width = self.profile is not None and (
-                self.profile.hardware, self.profile.batch_size, self.profile.context_bucket
-            ) in self.featureless_profiles
-            if self.profile is not None and self.graphs is not None and not self.direct_full_width:
-                # A cold or full cache can make the deployed costs more
-                # conservative than the optimistic hot profile. The shortcut
-                # must follow those actual costs when they imply full width.
-                key = (self.profile.hardware, self.profile.batch_size, self.profile.context_bucket,
-                       tuple(self.profile.cost_by_total.items()))
-                if key not in self._graph_full_width:
-                    self._graph_full_width[key] = self.policy.full_width_feature_invariant(self.profile)
-                self.direct_full_width = self._graph_full_width[key]
-            self.active_features = self.profile is not None and not self.direct_full_width
+            self.fixed_widths = None
+            if self.profile is not None:
+                key = (self.profile.hardware, self.profile.batch_size, self.profile.context_bucket)
+                if self.graphs is None:
+                    self.fixed_widths = self.featureless_profiles.get(key)
+                else:
+                    if pool is None:
+                        raise ValueError("Graph-aware width selection requires the live target KV pool.")
+                    self.profile, self.graph_totals = self.policy.dispatch_profile(self.profile, self.graphs, pool)
+                    # A width decision proved under hot pricing may change when
+                    # a graph is absent, capturing, or evicted.
+                    dispatch_key = (*key, tuple(sorted(self.profile.cost_by_total.items())))
+                    if dispatch_key not in self._graph_invariant_widths:
+                        self._graph_invariant_widths[dispatch_key] = self.policy.feature_invariant_widths(self.profile)
+                    self.fixed_widths = self._graph_invariant_widths[dispatch_key]
+            self.active_features = self.profile is not None and self.fixed_widths is None
         else:
             self.active_features = True
         return self.active_features
@@ -411,11 +412,14 @@ class NativeVerifyBudget:
         if isinstance(self.policy, VerificationWidths):
             visual = [len(worker._vela_text.requests[req].visual_positions) for req in requests]
             return self.policy.widths(visual, block)
-        if self.direct_full_width:
+        if self.fixed_widths is not None:
             self.calibrated_batches += 1
-            self.featureless_full_batches += 1
+            if min(self.fixed_widths) == block:
+                self.featureless_full_batches += 1
+            else:
+                self.featureless_compact_batches += 1
             self.profile_histogram[self.profile.measurement_id] += 1
-            return (block,) * len(requests)
+            return self.fixed_widths
         features = self.features(worker._vela_router) if self.profile is not None else None
         if features is not None:
             try:
@@ -437,6 +441,7 @@ class NativeVerifyBudget:
             "draft_width_histogram": dict(self.width_histogram),
             "calibrated_batches": self.calibrated_batches, "unprofiled_batches": self.unprofiled_batches,
             "featureless_full_batches": self.featureless_full_batches,
+            "featureless_compact_batches": self.featureless_compact_batches,
             "profile_histogram": dict(self.profile_histogram),
             "graph_budget_modes": dict(self.graph_budget_modes),
             "compact_target_graph": None if self.graphs is None else self.graphs.stats(),

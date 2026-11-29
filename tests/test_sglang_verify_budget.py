@@ -103,6 +103,7 @@ def test_calibrated_native_widths_require_exact_profile_and_use_current_features
     assert singleton.widths_from_features(costly, [(0., 0.)]) == (2,)
     assert singleton.widths_from_features(costly, [(None, None)]) == (1,)
     assert not singleton.full_width_feature_invariant(costly)
+    assert singleton.feature_invariant_widths(costly) is None
     shallow = fit_verification_calibration([VerificationObservation(.5, .5, 1, 0)], calibration_id="shallow")
     assert not replace(policy, calibration=shallow).full_width_dominates(dominated)
     budget = NativeVerifyBudget(replace(policy, profiles={("test-gpu", 2, "prefix-le-512"): dominated}))
@@ -110,6 +111,15 @@ def test_calibrated_native_widths_require_exact_profile_and_use_current_features
     assert not budget.begin_proposal([60, 370])
     assert budget.widths_for_batch(SimpleNamespace(block_size=4), [object(), object()]) == (4, 4)
     assert budget.stats()["featureless_full_batches"] == 1
+    compact = VerifierCostProfile("test-gpu", 2, "prefix-le-512", "compact", {3: .4, 6: 2.})
+    fixed = replace(policy, calibration=always_accepts, profiles={("test-gpu", 2, "prefix-le-512"): compact})
+    expected = fixed.widths_from_features(compact, [(None, None)] * 2)
+    assert expected != (4, 4)
+    budget = NativeVerifyBudget(fixed)
+    budget.hardware = "test-gpu"
+    assert not budget.begin_proposal([60, 370])
+    assert budget.widths_for_batch(SimpleNamespace(block_size=4), [object(), object()]) == expected
+    assert budget.stats()["featureless_compact_batches"] == 1
     args = SimpleNamespace(model_path=target, speculative_draft_model_path=draft, page_size=16)
     policy.validate_runtime(args, torch.bfloat16, "attention:32:33", "triton")
     with pytest.raises(ValueError, match="visual_route"):
@@ -185,7 +195,14 @@ def test_graph_budget_prices_capture_then_only_uses_measured_available_paths():
     assert state_budget.widths_for_batch(SimpleNamespace(block_size=4), [object(), object()]) == (4, 4)
     state_budget.graphs.pool = pool
     state_budget.graphs.entries[(2, 4)] = SimpleNamespace(graph=object())
-    assert state_budget.begin_proposal([50, 80], pool)
+    assert not state_budget.begin_proposal([50, 80], pool)
+    warm_widths = state_budget.widths_for_batch(SimpleNamespace(block_size=4), [object(), object()])
+    assert warm_widths != (4, 4)
+    assert state_budget.stats()["featureless_compact_batches"] == 1
+    state_budget.graphs.entries.clear()
+    state_budget.graphs.pool = None
+    assert not state_budget.begin_proposal([50, 80], pool)
+    assert state_budget.widths_for_batch(SimpleNamespace(block_size=4), [object(), object()]) == (4, 4)
 
 
 def test_replay_policy_binds_execution_and_the_full_prefix_bucket_multiset(tmp_path):
