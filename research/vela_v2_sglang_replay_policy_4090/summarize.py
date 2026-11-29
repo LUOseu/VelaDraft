@@ -26,8 +26,8 @@ def summarize(raw):
         raise ValueError("The replay policy or disjoint calibration split changed.")
     if any(report[key] != ar[key] for key in CONTROLS):
         raise ValueError("Held-out inputs or deterministic backend differ from the AR control.")
-    with gzip.open(raw / "calibration.log.gz", "rb") as trace:
-        log = trace.read()
+    with gzip.open(raw / "calibration.log.gz", "rt") as trace:
+        log = trace.read().encode()
     with gzip.open(raw / "policy.json.gz", "rb") as bundle:
         digest = sha256(bundle.read()).hexdigest()
     if sha256(log).hexdigest() != policy["profile_log_sha256"]:
