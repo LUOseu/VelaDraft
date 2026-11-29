@@ -1,0 +1,104 @@
+{
+  "capacity_groups": {
+    "1": {
+      "cache_loads": 1208,
+      "fetch_sum_s": 3.299932261928916,
+      "positions_per_s": 16515.685220351646,
+      "samples_per_s": 44.20575693624296
+    },
+    "16": {
+      "cache_loads": 32,
+      "fetch_sum_s": 2.0190686844289303,
+      "positions_per_s": 16570.600941868877,
+      "samples_per_s": 44.352743937083694
+    }
+  },
+  "identities": {
+    "checkpoint_sha256": "86b40b550dae022d8f8669302022c50aaf36441c6f36c1f0adde6628f5c6135c",
+    "device_name": "NVIDIA GeForce RTX 4090",
+    "feature_digest": "3bf8169cce428c07df0e91ce6e2f6721051598c57da8f4d5dd8290bcef27b938",
+    "seed": 42,
+    "torch": "2.8.0+cu128",
+    "worktree_source_sha256": "e6e5fc3202aadcbfce059e0fcba2851356e778f96071572a6c2c4181b5f8c8f6"
+  },
+  "per_step_metrics_equal": true,
+  "runs": {
+    "one-a": {
+      "cache": {
+        "capacity_shards": 1,
+        "hits": 36,
+        "loads": 604,
+        "resident_shards": 1
+      },
+      "fetch_median_ms_per_update": 209.70522612333298,
+      "fetch_sum_s": 1.6548921503126621,
+      "optimizer_cuda_median_ms": 39.51462364196777,
+      "peak_allocated_gib": 13.863821029663086,
+      "positions_per_s": 16549.819457862497,
+      "process_peak_rss_gib": 10.456546783447266,
+      "process_s": 65.012,
+      "samples_per_s": 44.29712037569318,
+      "supervised_positions": 191288,
+      "updated_samples": 512,
+      "window_s": 11.558313399553299
+    },
+    "one-b": {
+      "cache": {
+        "capacity_shards": 1,
+        "hits": 36,
+        "loads": 604,
+        "resident_shards": 1
+      },
+      "fetch_median_ms_per_update": 208.0954471603036,
+      "fetch_sum_s": 1.6450401116162539,
+      "optimizer_cuda_median_ms": 39.53371238708496,
+      "peak_allocated_gib": 13.863821029663086,
+      "positions_per_s": 16481.69149772547,
+      "process_peak_rss_gib": 10.445320129394531,
+      "process_s": 64.717,
+      "samples_per_s": 44.11476959785998,
+      "supervised_positions": 191288,
+      "updated_samples": 512,
+      "window_s": 11.606090310961008
+    },
+    "sixteen-a": {
+      "cache": {
+        "capacity_shards": 16,
+        "hits": 624,
+        "loads": 16,
+        "resident_shards": 16
+      },
+      "fetch_median_ms_per_update": 119.9258603155613,
+      "fetch_sum_s": 1.0002187713980675,
+      "optimizer_cuda_median_ms": 39.54841613769531,
+      "peak_allocated_gib": 13.866273403167725,
+      "positions_per_s": 16561.885949411044,
+      "process_peak_rss_gib": 10.966846466064453,
+      "process_s": 64.692,
+      "samples_per_s": 44.32941745482442,
+      "supervised_positions": 191288,
+      "updated_samples": 512,
+      "window_s": 11.54989236034453
+    },
+    "sixteen-b": {
+      "cache": {
+        "capacity_shards": 16,
+        "hits": 624,
+        "loads": 16,
+        "resident_shards": 16
+      },
+      "fetch_median_ms_per_update": 129.77814301848412,
+      "fetch_sum_s": 1.0188499130308628,
+      "optimizer_cuda_median_ms": 39.51359939575195,
+      "peak_allocated_gib": 13.866273403167725,
+      "positions_per_s": 16579.32511094837,
+      "process_peak_rss_gib": 10.653656005859375,
+      "process_s": 64.06,
+      "samples_per_s": 44.37609498141842,
+      "supervised_positions": 191288,
+      "updated_samples": 512,
+      "window_s": 11.537743467837572
+    }
+  },
+  "throughput_delta_pct": 0.3325064675461453
+}
