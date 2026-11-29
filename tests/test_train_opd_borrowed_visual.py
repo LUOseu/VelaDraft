@@ -12,6 +12,70 @@ from tests.test_train_opd_gdn import _write_opd_inputs
 from vlm_dflash.target.branch_scoring import prefill_branch_teacher
 
 
+def test_p0_projected_budget_matches_serial_rows_before_each_anchor():
+    from vlm_dflash.dflash.train_opd import _projected_anchor_states
+    from vlm_dflash.serving.shared_visual_proposer import _draft_round
+
+    model, draft, request = _tiny_model(), tiny_draft().train(), _two_image_trunk()
+    state = prefill_branch_teacher(model, request)
+    ids, anchors = request["input_ids"], torch.tensor([16, 8, 1])
+    actual = _projected_anchor_states(draft, model, state, ids, anchors, horizon=3, budget=5)
+    expected = []
+    for anchor in anchors.tolist():
+        text = state.text_mask[:anchor].nonzero().flatten()
+        visual = (~state.text_mask[:anchor]).nonzero().flatten()[:5]
+        rows = torch.cat((text, visual)).sort().values
+        expected.append(_draft_round(draft, model, state, ids, anchor, rows)[:, 1:])
+    torch.testing.assert_close(actual, torch.cat(expected), rtol=3e-5, atol=3e-5)
+
+
+def test_p0_reference_ce_keeps_single_token_answers_and_masks_turn_gaps():
+    from vlm_dflash.dflash.train_opd import _reference_ce_rows, _select_anchors
+
+    mask = torch.tensor([False, False, True, False, True, True])
+    anchors = _select_anchors({"meta": {"loss_mask": mask}}, "reference_ce", 7)
+    assert anchors.tolist() == [1, 3, 4]
+    labels, valid = _reference_ce_rows(torch.arange(6).view(1, -1), anchors, mask, 7)
+    assert labels[valid].tolist() == [2, 4, 5, 5]
+
+
+def test_p0_visual_arms_start_at_same_seeded_weights_and_record_budget(tmp_path):
+    from transformers import Qwen3VLForConditionalGeneration
+
+    from scripts.init_dflash_reference import initialize
+    from vlm_dflash.cli import main
+    from vlm_dflash.utils import sha256_file
+
+    config = _tiny_model().config
+    config.text_config.num_hidden_layers = 5
+    config.text_config.vocab_size = 65
+    config.text_config.rope_parameters["mrope_interleaved"] = True
+    target = Qwen3VLForConditionalGeneration(config).eval()
+    argv = _write_opd_inputs(tmp_path, target, dtype="bfloat16", draft_layers=2)
+    initial = tmp_path / "p0-init.pt"
+    initialize(tmp_path / "config.json", initial, seed=42)
+    payload = torch.load(initial, weights_only=True)
+    assert payload["step"] == 0 and payload["initialization"] == {"mode": "random", "seed": 42}
+    argv[argv.index("--checkpoint") + 1] = str(initial)
+    base = argv + ["--objective", "reference_ce", "--teacher-hidden-capture", "selected",
+                   "--set", "drafter.attention_backend=sdpa", "--save-weights-only"]
+    arms = {
+        "projected": ["--projected-visual-budget", "2"],
+        "borrowed": ["--borrowed-visual-layers", "2", "4", "--borrowed-visual-budget", "2",
+                     "--borrowed-anchor-execution", "packed"],
+    }
+    for name, flags in arms.items():
+        out = tmp_path / name
+        assert main(base + flags + ["--run-dir", str(out)]) == 0
+        assert (out / "train" / "ckpt_init.pt").samefile(initial)
+        cp = torch.load(out / "train" / "ckpt_final.pt", weights_only=True)
+        assert cp["base_checkpoint"]["sha256"] == sha256_file(initial)
+        assert cp["step"] == 2 and cp["objective_profile"] == "reference_ce"
+        options = cp["on_policy_training"]
+        assert (options["projected_visual_budget"] if name == "projected" else options["borrowed_visual_kv"]["visual_budget"]) == 2
+        assert any(not torch.equal(value, payload["model"][key].to(value.dtype)) for key, value in cp["model"].items())
+
+
 def test_packed_borrowed_anchors_match_serial_outputs_and_gradients():
     from vlm_dflash.dflash.train_opd import _borrowed_anchor_states
 

@@ -6,6 +6,7 @@ import math
 import time
 from collections import Counter
 from contextlib import contextmanager
+from errno import EXDEV
 from functools import lru_cache, partial
 
 import torch
@@ -41,6 +42,7 @@ from .on_policy import (
     SelectorDraftBlock,
     branch_tv_objective,
     draft_anchor_states,
+    reference_ce_objective,
     reference_distribution_stats,
     sample_proposals,
 )
@@ -74,7 +76,7 @@ def video_next_uses(rows, cursor, seed, objective, horizon, limit):
     first_uses = {}
     if not limit:
         return first_uses
-    minimum = 3 if objective == "edr" else horizon + 1
+    minimum = {"edr": 3, "reference_ce": 1}.get(objective, horizon + 1)
     eligible_offset = 0
     for index in range(cursor, cursor + (limit + 1) * len(rows)):
         row = rows[next_training_row(index, len(rows), seed)]
@@ -114,6 +116,15 @@ def build_target_inputs(model, prepared, device):
 
 def _select_anchors(prepared, objective, horizon):
     mask = prepared["meta"]["loss_mask"].bool()
+    if objective == "reference_ce":
+        # A one-token OCR answer can be taught from its preceding prompt row.
+        # Keep only text anchors and let the CE mask clip short answer tails.
+        next_supervised = mask[1:].clone()
+        types = prepared.get("inputs", {}).get("mm_token_type_ids")
+        if types is not None:
+            prefix = types.flatten()[:next_supervised.numel()]
+            next_supervised[:prefix.numel()] &= prefix.eq(0)
+        return next_supervised.nonzero().flatten()
     if objective != "edr":
         return eligible_anchors(mask, horizon)
     # Fixed-horizon EDR uses a contiguous known output path. Each position
@@ -129,6 +140,13 @@ def _select_anchors(prepared, objective, horizon):
 def _reference_rows(state, ids, anchors, width):
     positions = (anchors[:, None] + torch.arange(width, device=ids.device)).clamp(max=ids.size(1) - 2)
     return state.hidden_states[-1][0, positions].clone(), ids[0, positions + 1]
+
+
+def _reference_ce_rows(ids, anchors, loss_mask, horizon):
+    positions = anchors[:, None] + torch.arange(1, horizon + 1, device=ids.device)
+    safe = positions.clamp(max=ids.size(1) - 1)
+    present = (positions < ids.size(1)) & loss_mask.to(device=ids.device, dtype=torch.bool)[safe]
+    return ids[0, safe], present.cumprod(dim=-1).bool()
 
 
 def _prefill(model, model_inputs, candidates, probe_config, priority, *, replay_anchors, hidden_layer_ids=None,
@@ -167,7 +185,11 @@ def _borrowed_anchor_states(draft, target, state, ids, anchors, *, horizon, opti
     # rows at every shorter prefix. Future positions remain invisible.
     slots = _visual_slots(~state.text_mask, seq, None)[:, :options["visual_budget"]]
     if options.get("anchor_execution") == "packed":
-        return _packed_borrowed_anchor_states(draft, target, state, ids, anchors, pages, slots, horizon=horizon)
+        end = anchors.max()
+        visible = torch.arange(seq, device=ids.device) < end
+        text = (state.text_mask & visible).nonzero().flatten()
+        slots = slots[:, slots[0] < end]
+        return _packed_anchor_states(draft, target, state, ids, anchors, text, horizon=horizon, pages=pages, slots=slots)
     rows = []
     for anchor in anchors.tolist():
         text = state.text_mask[:anchor].nonzero().flatten()
@@ -178,39 +200,55 @@ def _borrowed_anchor_states(draft, target, state, ids, anchors, *, horizon, opti
     return torch.cat(rows)
 
 
-def _packed_borrowed_anchor_states(draft, target, state, ids, anchors, pages, slots, *, horizon):
+def _projected_anchor_states(draft, target, state, ids, anchors, *, horizon, budget):
+    from ..serving.shared_visual_proposer import _validate_borrowed_reference
+
+    _validate_borrowed_reference(draft, target, state, ids)
+    if not state.text_mask[anchors].all():
+        raise ValueError("Budgeted projection requires known text anchors.")
+    visible = torch.arange(ids.size(1), device=ids.device) < anchors.max()
+    text = (state.text_mask & visible).nonzero().flatten()
+    visual = (~state.text_mask & visible).nonzero().flatten()[:budget]
+    context = torch.cat((text, visual)).sort().values
+    return _packed_anchor_states(draft, target, state, ids, anchors, context, horizon=horizon)
+
+
+def _packed_anchor_states(draft, target, state, ids, anchors, context, *, horizon, pages=None, slots=None):
     from ..serving.shared_visual_proposer import _BorrowedVisualRound
 
     block = draft.block_size
     if not anchors.numel() or not 1 <= horizon < block:
-        raise ValueError("Packed borrowed training requires text anchors and a valid draft horizon.")
-    end = anchors.max()
-    text = (state.text_mask & (torch.arange(ids.size(1), device=ids.device) < end)).nonzero().flatten()
-    slots = slots[:, slots[0] < end]
-    target_hidden = torch.cat([state.hidden_states[layer + 1].index_select(1, text) for layer in draft.target_layer_ids], -1)
+        raise ValueError("Packed training requires text anchors and a valid draft horizon.")
+    target_hidden = torch.cat([state.hidden_states[layer + 1].index_select(1, context) for layer in draft.target_layer_ids], -1)
     offsets = torch.arange(block, device=ids.device)
     noise = ids.new_full((anchors.numel(), block), draft.mask_token_id)
     noise[:, 0] = ids[0, anchors]
     with torch.no_grad():
         embeddings = target.get_input_embeddings()(noise.flatten().unsqueeze(0))
     noise_positions = (anchors[:, None] + offsets).flatten()
-    positions = torch.cat((text, noise_positions)).unsqueeze(0)
+    positions = torch.cat((context, noise_positions)).unsqueeze(0)
     multimodal = None
     if draft.spatial_rope_enabled:
         noise_mrope = state.position_ids.index_select(-1, anchors).unsqueeze(-1) + offsets
-        multimodal = torch.cat((state.position_ids.index_select(-1, text), noise_mrope.flatten(2)), -1)
+        multimodal = torch.cat((state.position_ids.index_select(-1, context), noise_mrope.flatten(2)), -1)
     cutoff = anchors.repeat_interleave(block)[:, None]
     noise_blocks = torch.arange(anchors.numel(), device=ids.device).repeat_interleave(block)
-    visibility = torch.cat((slots < cutoff, text[None] < cutoff, noise_blocks[:, None] == noise_blocks[None]), dim=1)
-    borrowed = _BorrowedVisualRound(pages, slots, materialize_reference=True, visibility=visibility)
+    visibility = torch.cat((context[None] < cutoff, noise_blocks[:, None] == noise_blocks[None]), dim=1)
+    borrowed, attention_mask = None, None
+    if pages is None:
+        attention_mask = visibility[None, None]
+    else:
+        visibility = torch.cat((slots < cutoff, visibility), dim=1)
+        borrowed = _BorrowedVisualRound(pages, slots, materialize_reference=True, visibility=visibility)
     output = draft(position_ids=positions, multimodal_position_ids=multimodal, target_hidden=target_hidden,
-                   noise_embedding=embeddings, borrowed_visual_kv=borrowed)
+                   noise_embedding=embeddings, attention_mask=attention_mask, borrowed_visual_kv=borrowed)
     return output.reshape(anchors.numel(), block, -1)[:, 1:horizon + 1]
 
 
 def _objective(model, draft, model_inputs, candidates, args, generator, probe_config, teacher_mode, backend, backward,
                *, borrowed_visual=None, contiguous_context=False, dspark_confidence_coef=0.0,
-               teacher_hidden_capture="all", teacher_mlp_chunk_rows=0, cached_prefill=None, store_prefill=None):
+               teacher_hidden_capture="all", teacher_mlp_chunk_rows=0, cached_prefill=None, store_prefill=None,
+               reference_loss_mask=None):
     ids = model_inputs["input_ids"]
     head = model.lm_head
     selector = getattr(draft, "candidate_selector", None)
@@ -246,6 +284,9 @@ def _objective(model, draft, model_inputs, candidates, args, generator, probe_co
     def states(anchors):
         if borrowed_visual is not None:
             return _borrowed_anchor_states(draft, model, state, ids, anchors, horizon=horizon, options=borrowed_visual)
+        projected_budget = getattr(args, "projected_visual_budget", None)
+        if projected_budget is not None:
+            return _projected_anchor_states(draft, model, state, ids, anchors, horizon=horizon, budget=projected_budget)
         return draft_anchor_states(
             draft, model, state, ids, anchors, horizon=horizon, backend=backend, backward_mode=backward,
             contiguous_context=contiguous_context,
@@ -311,6 +352,13 @@ def _objective(model, draft, model_inputs, candidates, args, generator, probe_co
         }
 
     student = states(selected)
+    if mode == "reference_ce":
+        labels, visible = _reference_ce_rows(ids, selected, reference_loss_mask, horizon)
+        labels = labels[visible]
+        return reference_ce_objective(head, student[visible], labels, chunk_rows=args.chunk_rows), {
+            **metrics, "anchor_count": count, "available_anchors": candidates.numel(), "branch_rows": 0,
+            "student_proposal_slots": count * horizon, "supervised_reference_slots": labels.numel(),
+        }
     block = proposal_block(student)
     anchor_tokens = ids[0, selected] if block is not None else None
     if mode == "on_policy_tv":
@@ -427,8 +475,8 @@ def _borrowed_visual_options(args):
         raise ValueError("Set --borrowed-visual-layers and --borrowed-visual-budget together.")
     if budget < 1 or min(layers) < 0:
         raise ValueError("Borrowed visual KV requires a positive budget and zero-based target layer indices.")
-    if args.objective not in ("on_policy_tv", "off_policy_tv"):
-        raise ValueError("Borrowed visual KV training requires on_policy_tv or off_policy_tv.")
+    if args.objective not in ("on_policy_tv", "off_policy_tv", "reference_ce"):
+        raise ValueError("Borrowed visual KV training requires on_policy_tv, off_policy_tv or reference_ce.")
     options = {"target_layer_ids": list(layers), "visual_budget": budget, "selection": "first_prefix_image_rows"}
     if execution != "serial":
         options["anchor_execution"] = execution
@@ -619,6 +667,11 @@ def _run_locked(args, *, borrowed_visual=None):
     runtime.seed_all(seed, device)
     contract = resolve_contract(cfg["target"]["model"], contract_defaults_from_config(cfg))
     model_type = contract["target"]["model_type"]
+    projected_budget = getattr(args, "projected_visual_budget", None)
+    if projected_budget is not None and (projected_budget < 1 or borrowed_visual is not None or backend != "sdpa"):
+        raise ValueError("A projected visual budget requires a positive row count, SDPA and no borrowed visual KV.")
+    if (projected_budget is not None or args.objective == "reference_ce") and (algorithm.name != "dflash" or model_type != "qwen3_vl"):
+        raise ValueError("Budgeted projection and reference CE in train-opd require plain Qwen3-VL DFlash.")
     video_panel = getattr(args, "video_panel", None)
     rope_chunk = getattr(args, "video_rope_chunk_rows", 0)
     mlp_chunk = getattr(args, "teacher_mlp_chunk_rows", 0)
@@ -699,6 +752,8 @@ def _run_locked(args, *, borrowed_visual=None):
         opts["dspark_confidence_coef"] = dspark_confidence_coef
     if borrowed_visual is not None:
         opts["borrowed_visual_kv"] = borrowed_visual
+    if projected_budget is not None:
+        opts["projected_visual_budget"] = projected_budget
     identity = {
         "config_sha256": sha256_json(cfg),
         "dataset_sha256": dataset_digest,
@@ -727,12 +782,12 @@ def _run_locked(args, *, borrowed_visual=None):
         raise ValueError("DFlash2 branch training requires at least two candidates to differentiate selector scores.")
     if getattr(draft.config, "attention_dropout", 0):
         raise ValueError("Branch checkpoint replay requires a deterministic drafter with zero attention dropout.")
-    if borrowed_visual is not None:
-        if len(borrowed_visual["target_layer_ids"]) != len(draft.layers):
+    if borrowed_visual is not None or projected_budget is not None or args.objective == "reference_ce":
+        if borrowed_visual is not None and len(borrowed_visual["target_layer_ids"]) != len(draft.layers):
             raise ValueError("Specify one borrowed visual KV target layer per draft layer.")
         if (draft.sample_from_anchor or draft.inference_in_block_causal or draft.visual_conditioning_enabled
                 or draft.projector_type is not None):
-            raise ValueError("Borrowed visual KV training requires plain fixed-anchor DFlash with a bidirectional block.")
+            raise ValueError("Budgeted visual and reference CE training require plain fixed-anchor DFlash with a bidirectional block.")
     draft.config._attn_implementation = model_attention_implementation(backend)
     dtype = {"bfloat16": torch.bfloat16, "float16": torch.float16, "float32": torch.float32}.get(
         train.get("draft_dtype", "bfloat16")
@@ -793,7 +848,15 @@ def _run_locked(args, *, borrowed_visual=None):
     else:
         write_json(args.run_dir / "contract.json", contract)
         write_json(args.run_dir / "config.json", cfg)
-        _atomic_save(original, initial_checkpoint)
+        if weights_only and original.get("initialization", {}).get("mode") == "random":
+            try:
+                _atomic_link_checkpoint(args.checkpoint, initial_checkpoint)
+            except OSError as error:
+                if error.errno != EXDEV:
+                    raise
+                _atomic_save(original, initial_checkpoint)
+        else:
+            _atomic_save(original, initial_checkpoint)
     export_metadata = _continuation_metadata(
         original, identity, training_backend=training_backend, draft_device=next(draft.parameters()).device,
         target_device=model.lm_head.weight.device, references_per_update=accumulation,
@@ -911,6 +974,7 @@ def _run_locked(args, *, borrowed_visual=None):
                     dspark_confidence_coef=dspark_confidence_coef, teacher_hidden_capture=teacher_hidden_capture,
                     teacher_mlp_chunk_rows=mlp_chunk,
                     cached_prefill=cached_prefill, store_prefill=store_prefill,
+                    reference_loss_mask=prepared["meta"]["loss_mask"] if args.objective == "reference_ce" else None,
                 )
             if video_panel is not None:
                 counts["video_tokens"] = prepared["meta"]["video_tokens"]

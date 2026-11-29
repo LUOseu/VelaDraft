@@ -205,6 +205,21 @@ def _score_checkpoint(fn, student, *args):
     return fn(student, *args)
 
 
+def reference_ce_objective(head, draft_states, labels, *, chunk_rows):
+    """Supervise draft slots on reference tokens with bounded vocabulary activation storage."""
+    _validate_projection(head, 1., chunk_rows)
+    if draft_states.shape[:-1] != labels.shape or not labels.numel():
+        raise ValueError("Reference CE requires nonempty matched draft rows and labels.")
+
+    def score(student, target_ids):
+        return torch.nn.functional.cross_entropy(_logits_at_temperature(head, student, 1.), target_ids, reduction="sum")
+
+    losses = [_score_checkpoint(score, student, target_ids) for student, target_ids in zip(
+        draft_states.reshape(-1, draft_states.size(-1)).split(chunk_rows), labels.flatten().split(chunk_rows), strict=True,
+    )]
+    return torch.stack(losses).sum() / labels.numel()
+
+
 def branch_tv_objective(head, draft_states, teacher_states, *, temperature, chunk_rows):
     """Full-vocabulary E2E-TV with one shared draft projection per anchor/slot."""
     _validate_projection(head, temperature, chunk_rows)
