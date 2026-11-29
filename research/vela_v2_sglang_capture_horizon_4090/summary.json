@@ -1,0 +1,178 @@
+{
+  "arms": {
+    "long-ar": {
+      "output_tokens_per_second": 10.468178888349865
+    },
+    "long-eager": {
+      "budget": {
+        "calibrated_batches": 210,
+        "compact_target_graph": null,
+        "compacted_batches": 210,
+        "draft_width_histogram": {
+          "5": 399
+        },
+        "fallback_batches": 0,
+        "featureless_compact_batches": 210,
+        "featureless_full_batches": 0,
+        "graph_budget_modes": {},
+        "mixed_batches": 0,
+        "profile_histogram": {
+          "1496321d2ae77aa5-prefix-le-20480": 21,
+          "1496321d2ae77aa5-prefix-le-20480+40960": 189
+        },
+        "rectangular_rows": 3192,
+        "target_rows": 2394,
+        "unprofiled_batches": 0
+      },
+      "native_widths": {
+        "6": 399
+      },
+      "output_tokens_per_second": 10.575956276811493,
+      "replay": {
+        "batches": 210,
+        "batches_by_request_count": {
+          "1": 21,
+          "2": 189
+        },
+        "compact_batches": 210,
+        "compact_rows": 2394,
+        "mixed_width_batches": 0,
+        "rows": 2394
+      },
+      "request_rounds": 399,
+      "tpot_p50_ms": 93.09642035148892,
+      "vs_deterministic_ar": {
+        "exact_requests": 2,
+        "identical_positions": 512
+      }
+    },
+    "long-graph": {
+      "budget": {
+        "calibrated_batches": 210,
+        "compact_target_graph": {
+          "captures": 1,
+          "eager_fallbacks": 0,
+          "layout_changes": 0,
+          "padded_replays": 0,
+          "padded_rows": 0,
+          "replays": 189,
+          "shape_replays": {
+            "2:12": 189
+          }
+        },
+        "compacted_batches": 210,
+        "draft_width_histogram": {
+          "5": 399
+        },
+        "fallback_batches": 0,
+        "featureless_compact_batches": 209,
+        "featureless_full_batches": 0,
+        "graph_budget_modes": {
+          "capture": 1,
+          "eager": 21,
+          "replay": 188
+        },
+        "mixed_batches": 0,
+        "profile_histogram": {
+          "1496321d2ae77aa5-prefix-le-20480": 21,
+          "1496321d2ae77aa5-prefix-le-20480+40960": 189
+        },
+        "rectangular_rows": 3192,
+        "target_rows": 2394,
+        "unprofiled_batches": 0
+      },
+      "native_widths": {
+        "6": 399
+      },
+      "output_tokens_per_second": 10.52880691041637,
+      "replay": {
+        "batches": 210,
+        "batches_by_request_count": {
+          "1": 21,
+          "2": 189
+        },
+        "compact_batches": 210,
+        "compact_rows": 2394,
+        "graph_batches": 189,
+        "graph_padded_rows": 0,
+        "graph_rows": 2268,
+        "mixed_width_batches": 0,
+        "rows": 2394
+      },
+      "request_rounds": 399,
+      "tpot_p50_ms": 92.7604128880536,
+      "vs_deterministic_ar": {
+        "exact_requests": 2,
+        "identical_positions": 512
+      }
+    },
+    "short": {
+      "budget": {
+        "calibrated_batches": 106,
+        "compact_target_graph": {
+          "captures": 0,
+          "eager_fallbacks": 0,
+          "layout_changes": 0,
+          "padded_replays": 0,
+          "padded_rows": 0,
+          "replays": 0,
+          "shape_replays": {}
+        },
+        "compacted_batches": 106,
+        "draft_width_histogram": {
+          "5": 141
+        },
+        "fallback_batches": 0,
+        "featureless_compact_batches": 106,
+        "featureless_full_batches": 0,
+        "graph_budget_modes": {
+          "eager": 106
+        },
+        "mixed_batches": 0,
+        "profile_histogram": {
+          "1496321d2ae77aa5-prefix-le-20480": 36,
+          "1496321d2ae77aa5-prefix-le-20480+40960": 35,
+          "1496321d2ae77aa5-prefix-le-40960": 35
+        },
+        "rectangular_rows": 1128,
+        "target_rows": 846,
+        "unprofiled_batches": 0
+      },
+      "native_widths": {
+        "6": 141
+      },
+      "output_tokens_per_second": 3.4455340239576815,
+      "replay": {
+        "batches": 106,
+        "batches_by_request_count": {
+          "1": 71,
+          "2": 35
+        },
+        "compact_batches": 106,
+        "compact_rows": 846,
+        "mixed_width_batches": 0,
+        "rows": 846
+      },
+      "request_rounds": 141,
+      "tpot_p50_ms": 229.0856493489137,
+      "vs_deterministic_ar": {
+        "exact_requests": 4,
+        "identical_positions": 256
+      }
+    }
+  },
+  "fixed_horizon_short_reference": {
+    "graph": {
+      "captures": 1,
+      "eager_fallbacks": 0,
+      "layout_changes": 0,
+      "padded_replays": 0,
+      "padded_rows": 0,
+      "replays": 39,
+      "shape_replays": {
+        "2:12": 39
+      }
+    },
+    "output_tokens_per_second": 3.4197079836358726
+  }
+}

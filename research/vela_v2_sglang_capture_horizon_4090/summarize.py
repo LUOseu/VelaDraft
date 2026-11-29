@@ -81,7 +81,12 @@ def summarize(raw):
     ar = read_json(PROTOTYPE, "reference-ar")
     prior = read_json(previous, "graph")
     long_ar = controls["long-ar"]
+    if long_ar["configuration"].get("speculative_algorithm") is not None:
+        raise ValueError("The long reference must use autoregressive decoding.")
     long_case, long_ref = request_rows(long_ar, count=2, tokens=256, ignore_eos=True)
+    identity = ("draft_config_sha256", "draft_checkpoint_sha256", "borrowed_runtime_sources_sha256")
+    if any(controls[name][key] != controls["short"][key] for name in ("long-eager", "long-graph") for key in identity):
+        raise ValueError("A replay arm changed the actual weights or runtime source.")
     result = {"long-ar": {"output_tokens_per_second": long_case["summary"]["output_tokens_per_second"]}}
     for name in ("short", "long-eager", "long-graph"):
         report = controls[name]
