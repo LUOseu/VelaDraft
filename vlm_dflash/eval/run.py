@@ -16,7 +16,7 @@ from ..data.sharegpt import load_sharegpt, row_image_path, row_image_paths, row_
 from ..provenance import assert_identity, identity_from_contract, record_stage
 from ..target.load import load_target, require_single_device_target
 from ..target.prompts import encode_prompt, messages_from_row, render_conversation
-from ..utils import ensure_dir, log, write_json, write_jsonl
+from ..utils import ensure_dir, log, sha256_json, write_json, write_jsonl
 from .accept import summarize_samples
 from .equivalence import sequences_equal
 
@@ -231,6 +231,7 @@ def run_checkpoints(
     if stop_ids is None:
         stop_ids = set(_stops(model))
     sequential_verification = verification == "sequential"
+    record_acceptance_events = bool((cfg.get("eval") or {}).get("record_acceptance_events"))
     target_only_wall = sum(entry["wall_seconds"] for entry in prompts) / max(1, len(prompts))
     # "parity" disables the reference verify-time SDPA backend narrowing so the
     # verification logits are computed with the same backend as generate()
@@ -238,7 +239,7 @@ def run_checkpoints(
     algorithm.configure_verify_backend(verify_backend == "reference")
     all_results, equivalence_runs, per_sample_rows = {}, {}, []
     for checkpoint_name in checkpoint_names:
-        draft, _ = algorithm.load_decoder(run_dir / "train" / checkpoint_name)
+        draft, checkpoint_metadata = algorithm.load_decoder(run_dir / "train" / checkpoint_name)
         draft.to(device=device, dtype=draft_dtype)
         draft.eval()
         samples, equivalent_flags = [], []
@@ -316,12 +317,19 @@ def run_checkpoints(
                     "draft_seconds": float(stats.get("draft_seconds", 0.0)),
                     "spec_tokens": spec_tokens,
                     "target_tokens": entry["tokens"],
+                    **({"prompt_len": prompt_len, "prompt_ids_sha256": sha256_json(inputs["input_ids"][0].tolist()),
+                        "acceptance_events": stats["acceptance_events"]}
+                       if record_acceptance_events else {}),
                 }
             )
-        summary = summarize_samples(samples, block_size)
+        # Anchor-slot drafters use one additional proposal at this block size.
+        round_width = block_size + int(bool(getattr(draft, "sample_from_anchor", False)))
+        summary = summarize_samples(samples, round_width)
         summary["role"] = (
-            "acceptance baseline (random-init drafter)" if "init" in checkpoint_name else "trained drafter"
+            "acceptance baseline (initial checkpoint)" if "init" in checkpoint_name else "trained drafter"
         )
+        if "step" in checkpoint_metadata:
+            summary["checkpoint_step"] = checkpoint_metadata["step"]
         # Serving-time in-block attention actually used by the draft forward
         # (JetSpec checkpoints serve the causal mask they were trained with).
         summary["draft_inference_in_block_causal"] = bool(
@@ -454,7 +462,7 @@ def evaluate(
         # checkpoints older than the tag). Training/feature provenance only:
         # eval itself always uses the live target.
         "checkpoint_feature_modes": checkpoint_feature_modes,
-        "al_definition": "AL = new_tokens / target_verification_steps (bonus-token-inclusive tokens per target forward)",
+        "al_definition": "AL = new_tokens / verification_rounds (including correction and bonus tokens)",
         "settings": {
             "num_prompts": len(rows),
             "workload": workload,
@@ -464,6 +472,7 @@ def evaluate(
             "attn_impl": attn_name,
             "block_size": block_size,
             "target_tie_word_embeddings": target_tied_head,
+            "record_acceptance_events": bool(eval_cfg.get("record_acceptance_events")),
         },
         "equivalence_check": {
             "num_prompts": len(rows),

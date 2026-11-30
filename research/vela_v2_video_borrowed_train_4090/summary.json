@@ -1,0 +1,118 @@
+{
+  "arms": {
+    "packed-a": {
+      "peak_allocated_gib": 34.584768295288086,
+      "steady_student_p50_ms": 7.8643200397491455,
+      "steady_update_p50_seconds": 9.551740119233727,
+      "student_forward_ms": [
+        85.07071685791016,
+        7.837696075439453,
+        7.890944004058838
+      ],
+      "update_seconds": [
+        10.214783469215035,
+        9.566427923738956,
+        9.537052314728498
+      ]
+    },
+    "packed-b": {
+      "peak_allocated_gib": 34.584768295288086,
+      "steady_student_p50_ms": 7.913471937179565,
+      "steady_update_p50_seconds": 9.569011548534036,
+      "student_forward_ms": [
+        91.00800323486328,
+        7.775231838226318,
+        8.051712036132812
+      ],
+      "update_seconds": [
+        10.303767323493958,
+        9.587424153462052,
+        9.550598943606019
+      ]
+    },
+    "serial-a": {
+      "peak_allocated_gib": 34.584768295288086,
+      "steady_student_p50_ms": 21.276095390319824,
+      "steady_update_p50_seconds": 9.54496789444238,
+      "student_forward_ms": [
+        81.31993865966797,
+        20.937599182128906,
+        21.614591598510742
+      ],
+      "update_seconds": [
+        10.2772800270468,
+        9.539721561595798,
+        9.550214227288961
+      ]
+    },
+    "serial-b": {
+      "peak_allocated_gib": 34.584768295288086,
+      "steady_student_p50_ms": 20.95975971221924,
+      "steady_update_p50_seconds": 9.607780954800546,
+      "student_forward_ms": [
+        77.66451263427734,
+        21.091360092163086,
+        20.82815933227539
+      ],
+      "update_seconds": [
+        10.309989590197802,
+        9.58503876440227,
+        9.630523145198822
+      ]
+    }
+  },
+  "heldout": {
+    "packed-a": {
+      "al_progress_tokens_per_round": 1.92,
+      "exact_outputs": 96,
+      "first_rejections_per_slot": [
+        19,
+        16,
+        9,
+        1,
+        2,
+        0,
+        0
+      ]
+    },
+    "serial-a": {
+      "al_progress_tokens_per_round": 1.92,
+      "exact_outputs": 96,
+      "first_rejections_per_slot": [
+        19,
+        16,
+        9,
+        1,
+        2,
+        0,
+        0
+      ]
+    }
+  },
+  "order": [
+    "serial-a",
+    "packed-a",
+    "packed-b",
+    "serial-b"
+  ],
+  "speedup": {
+    "mean_student_forward_ms": 2.676917984740768,
+    "mean_update_seconds": 1.001673426967262
+  },
+  "steady_pooled": {
+    "packed": {
+      "mean_student_forward_ms": 7.8888959884643555,
+      "mean_update_seconds": 9.560375833883882
+    },
+    "serial": {
+      "mean_student_forward_ms": 21.11792755126953,
+      "mean_update_seconds": 9.576374424621463
+    }
+  },
+  "weights_sha256": {
+    "packed-a": "ff79ec17de91423739d4189ab89323358c4b23fe1757d9283f2f8c181b24582e",
+    "packed-b": "ff79ec17de91423739d4189ab89323358c4b23fe1757d9283f2f8c181b24582e",
+    "serial-a": "6608509ae087ed7bfb0a3ef07e5a9536b307e5fe1c62d556dd6ebe4a9e61d84d",
+    "serial-b": "62e8c00974d79562dd7148c1df18a41725fcd44675afd79b266324079bd330e6"
+  }
+}

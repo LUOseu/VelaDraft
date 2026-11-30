@@ -546,3 +546,45 @@ def test_split_plan_does_not_take_the_identity_bypass():
     regroup = _regroup_config(module, mode="canonical", sub_batch=2, identity_bypass=True)
     _run_regroup_arm(module, batch, regroup, seed=7)
     assert regroup["stats"] == {"batches": 1, "identity_batches": 0}
+
+
+def test_anchor_and_lpt_grouping_cover_all_samples_and_use_distinct_cost_models():
+    rows = [SampleStat(str(i), c, a, 1., i) for i, (c, a) in enumerate(
+        [(400, 20), (100, 16), (300, 15), (210, 1), (100, 3), (100, 0)])]
+    by_anchor = plan_groups(rows, 'anchor', 2, 10.)
+    assert by_anchor == [[5, 3], [4, 2], [1, 0]]
+    lpt = plan_groups(rows, 'lpt', 2, 10.)
+    assert sorted(map(sorted, lpt)) == [[0, 5], [1, 3], [2, 4]]
+    assert lpt == plan_groups(rows, 'lpt', 2, 10.)
+
+
+def test_regroup_workload_counts_all_physical_groups():
+    torch.set_num_threads(2)
+    rows = _make_rows()
+    module = _build_module(dtype=torch.float32)
+    batch = _collated_batch(rows, torch.float32)
+    regroup = _regroup_config(module, mode="canonical", sub_batch=2, identity_bypass=False)
+    _run_regroup_arm(module, batch, regroup, seed=7)
+    assert module.last_workload["microbatches"] == 1
+    assert module.last_workload["samples"] == len(rows)
+    assert module.last_workload["physical_groups"] == (len(rows) + 1) // 2
+
+
+def test_regroup_normalizer_has_no_per_anchor_host_scalar_reads():
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    class CountReads(TorchDispatchMode):
+        def __init__(self):
+            self.reads = 0
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            if func == torch.ops.aten._local_scalar_dense.default:
+                self.reads += 1
+            return func(*args, **(kwargs or {}))
+
+    mask = torch.tensor([[0., 1., 0., 1., 1., 1.]])
+    anchors = torch.tensor([[0, 3, 5]])
+    mode = CountReads()
+    with mode:
+        z = sample_z_rows(mask, anchors, torch.ones_like(anchors, dtype=torch.bool), 4, 1, None)
+    assert z == [4.]
+    assert mode.reads == 0

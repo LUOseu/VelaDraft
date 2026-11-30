@@ -17,6 +17,7 @@ import json
 import math
 import os
 import time
+from functools import partial
 from pathlib import Path
 
 import torch
@@ -39,6 +40,8 @@ from ..training_plan import (
 from ..utils import ensure_dir, log, read_json, set_seed, write_json
 from .decay_loss import DFlashDecayLoss
 from .features import FeatureDataset, collate_features, offline_feature_digest
+from .master_weights import copy_gradients_to_masters, copy_master_weights_to_model
+from .visual_routing import visual_probe_kwargs
 from .regroup import COST_ANCHOR_WEIGHT, SampleStat, plan_groups, row_weights, sample_z_rows
 
 
@@ -70,6 +73,18 @@ def _make_optimizer_and_scheduler(parameters, train_cfg: dict, total_steps: int,
         return min_lr_ratio + (1.0 - min_lr_ratio) * 0.5 * (1.0 + math.cos(math.pi * min(1.0, progress)))
 
     return optimizer, torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
+
+
+@torch.no_grad()
+def _step_with_master_weights(pairs, optimizer, scheduler, max_grad_norm, *, copy_foreach):
+    """Apply the update to FP32 masters and copy them back to the compute weights."""
+    copy_gradients_to_masters(pairs, copy_foreach=copy_foreach)
+    norm = torch.nn.utils.clip_grad_norm_([master for _, master in pairs], max_grad_norm)
+    optimizer.step()
+    scheduler.step()
+    optimizer.zero_grad(set_to_none=True)
+    copy_master_weights_to_model(pairs, copy_foreach=copy_foreach)
+    return norm
 
 
 def compute_total_steps(dataset_len: int, train_cfg: dict, steps: int | None = None) -> int:
@@ -293,6 +308,7 @@ def _regrouped_forward(module, batch, batch_lengths, regroup, *, accumulation, s
                 multimodal_position_ids=position3,
                 teacher_hidden=teacher_hidden,
                 anchor_table=anchor_table,
+                **visual_probe_kwargs(module, batch),
             )
         finally:
             module.loss_fn = regroup["weighted_loss_fn"]
@@ -343,6 +359,7 @@ def _regrouped_forward(module, batch, batch_lengths, regroup, *, accumulation, s
                 "accept_len_sum": None, "valid_blocks": None}
     pos_correct = None
     pos_count = None
+    workload = {"microbatches": 1, "samples": bsz, "physical_groups": 0}
     for group in groups:
         n_g = min(module.num_anchors, max(int(keep_cpu[i].sum().item()) for i in group))
         if n_g <= 0:
@@ -356,7 +373,7 @@ def _regrouped_forward(module, batch, batch_lengths, regroup, *, accumulation, s
         s_g = min(s_g, seq_len)
         index = torch.tensor(group, dtype=torch.long, device=device)
         group_weights = torch.tensor([weights[str(pos)] for pos in group], dtype=torch.float32, device=device)
-        group_kwargs = {}
+        group_kwargs = visual_probe_kwargs(module, batch, index)
         if image_mask is not None:
             group_kwargs["image_mask"] = image_mask[index][:, :s_g]
         if position3 is not None:
@@ -376,6 +393,12 @@ def _regrouped_forward(module, batch, batch_lengths, regroup, *, accumulation, s
         if not torch.isfinite(metrics.loss):
             raise RuntimeError(f"Non-finite training loss (train.regroup group {group}): {float(metrics.loss)}")
         (metrics.loss / accumulation).backward()
+        workload["physical_groups"] += 1
+        for key, value in module.last_workload.items():
+            if key == "max_sample_blocks":
+                workload[key] = max(workload.get(key, 0), value)
+            elif key not in {"microbatches", "samples", "physical_groups"}:
+                workload[key] = workload.get(key, 0) + value
         group_loss = metrics.loss.detach()
         total_loss = group_loss if total_loss is None else total_loss + group_loss
         for key in counters:
@@ -386,6 +409,7 @@ def _regrouped_forward(module, batch, batch_lengths, regroup, *, accumulation, s
             pos_count = metrics.pos_count if pos_count is None else pos_count + metrics.pos_count
     if total_loss is None:
         raise RuntimeError("train.regroup produced no executable groups for this batch.")
+    module.last_workload = workload
     valid_tokens = counters["valid_tokens"]
     correct_tokens = counters["correct_tokens"]
     accept_len_sum = counters["accept_len_sum"]
@@ -435,11 +459,31 @@ def run_training_loop(
     micro_batch = int(train_cfg.get("micro_batch_size", 8))
     accumulation = max(1, int(train_cfg.get("grad_accumulation_steps", 1)))
     log_every = int(train_cfg.get("log_every_steps", 10))
+    defer_step_metrics = bool(train_cfg.get("defer_step_metrics", False))
     max_grad_norm = float(train_cfg.get("max_grad_norm", 1.0))
+    offline_anchor_counts = bool(train_cfg.get("offline_anchor_counts", False))
+    check_loss_at_update = accumulation > 1 and bool(train_cfg.get("check_loss_at_update", False))
+    master_copy_foreach = bool(train_cfg.get("master_copy_foreach", False))
+    if master_copy_foreach and not hasattr(torch, "_foreach_copy_"):
+        raise ValueError("train.master_copy_foreach requires a PyTorch build with foreach copy.")
     regroup_cfg = train_cfg.get("regroup") or {}
     regroup_mode = regroup_cfg.get("mode") if isinstance(regroup_cfg, dict) else None
+    use_regroup = regroup_mode not in (None, "", "null", "none", "off")
+    from .trainer_core import DFlashTrainerModule, NoValidAnchorsError
+
+    base_dataset = _unwrap_subset(dataset)
+    online_source = getattr(base_dataset, "require_main_process", False)
+    if offline_anchor_counts and (
+        online_source
+        or use_regroup
+        or type(module) is not DFlashTrainerModule
+        or module.loss_type != "dflash"
+        or module.sample_from_anchor
+        or module._recipe_active()
+    ):
+        raise ValueError("train.offline_anchor_counts requires offline, fixed-anchor DFlash controlled CE without regrouping.")
     regroup = None
-    if regroup_mode not in (None, "", "null", "none", "off"):
+    if use_regroup:
         if getattr(module, "loss_type", None) != "dflash" or getattr(module, "sample_from_anchor", False):
             raise ValueError(
                 "train.regroup supports the fixed-anchor dflash objective only "
@@ -491,8 +535,7 @@ def run_training_loop(
     # Checked before anything touches the module so a misconfigured run fails
     # fast with the actionable error.
     num_workers = int(train_cfg.get("num_workers", 0))
-    base_dataset = _unwrap_subset(dataset)
-    if getattr(base_dataset, "require_main_process", False) and num_workers != 0:
+    if online_source and num_workers != 0:
         raise ValueError(
             "feature_mode=online requires train.num_workers=0: the target model cannot be copied "
             f"into DataLoader workers (got train.num_workers={num_workers})."
@@ -542,7 +585,7 @@ def run_training_loop(
             batch_size=micro_batch,
             shuffle=shuffle,
             generator=generator,
-            collate_fn=lambda batch: collate_features(batch, image_token_id),
+            collate_fn=partial(collate_features, image_token_id=image_token_id),
             drop_last=False,
             num_workers=num_workers,
             pin_memory=pin_memory,
@@ -588,6 +631,9 @@ def run_training_loop(
         name: parameter.detach().float().clone().requires_grad_(True)
         for name, parameter in module.draft_model.named_parameters()
     }
+    parameter_pairs = tuple(
+        (parameter, master_parameters[name]) for name, parameter in module.draft_model.named_parameters()
+    )
     optimizer, scheduler = _make_optimizer_and_scheduler(
         list(master_parameters.values()), train_cfg, total_steps, device=device
     )
@@ -653,7 +699,6 @@ def run_training_loop(
     runtime.synchronize(device)
     started = time.time()
     epoch_wall_seconds: list[float] = []
-    from .trainer_core import NoValidAnchorsError
 
     skippable_errors = tuple(getattr(module, "skippable_errors", ()) or ()) or (NoValidAnchorsError,)
     optimizer.zero_grad(set_to_none=True)
@@ -720,12 +765,50 @@ def run_training_loop(
         source=getattr(base_dataset, "source", None),
         out_dir=log_path.parent if log_path is not None else None,
     )
+    pending_update = None
+
+    def read_update(step_number, metrics, grad_norm, lr):
+        row = {
+            "step": step_number,
+            "loss": float(metrics.loss.detach()),
+            "accuracy": float(metrics.accuracy),
+            "accept_len": float(metrics.accept_len),
+            "valid_tokens": int(metrics.valid_tokens),
+            "lr": lr,
+            "grad_norm": float(grad_norm),
+        }
+        if getattr(metrics, "extra_metrics", None):
+            row.update({key: float(value) for key, value in metrics.extra_metrics.items()})
+        if metrics.pos_correct is not None and metrics.pos_count is not None:
+            row["slot0_accuracy"] = float(metrics.pos_correct[0] / metrics.pos_count[0].clamp_min(1))
+        return row
+
+    def record_update(row, log_fields):
+        history.append(row)
+        if log_path is not None:
+            measured = {
+                key: int(value) if torch.is_tensor(value) else value for key, value in log_fields.items()
+            }
+            with open(log_path, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps({**row, **measured}) + "\n")
+        if log_every and row["step"] % log_every == 0:
+            log(f"step {row['step']}/{total_steps} loss={row['loss']:.4f} acc={row['accuracy']:.3f} "
+                f"al={row['accept_len']:.2f}")
+
+    def flush_update():
+        nonlocal pending_update
+        if pending_update is not None:
+            values, log_fields = pending_update
+            pending_update = None
+            record_update(read_update(*values), log_fields)
+
     stop_at_step = train_cfg.get("stop_at_step")
     stop_at_step = None if stop_at_step is None else int(stop_at_step)
     instrument.start(step)
     if validation_hook is not None:
         instrument.aux("validation", validation_hook, step, epoch_end=False, final=step >= total_steps)
     stopping = stop_at_step is not None and step >= stop_at_step
+    pending_losses = []
     while step < total_steps and not stopping:
         # Epochs may end before the accumulation window is full: with a small
         # dataset, one optimizer step can span several epochs. The stall guard
@@ -740,14 +823,26 @@ def run_training_loop(
             try:
                 batch = next(iterator)
             except StopIteration:
+                flush_update()
                 break
+            except Exception:
+                flush_update()
+                raise
+            instrument.data_s += time.perf_counter() - fetch_started
+            # CPU collation can run while the preceding optimizer kernels are
+            # still in flight. Read that update before launching this forward.
+            flush_update()
             compute_started = time.perf_counter()
-            instrument.data_s += compute_started - fetch_started
             if recorder is not None and recorder["left"] > 0:
                 torch.save(batch, recorder["dir"] / f"mb{recorder['index']:06d}.pt")
                 recorder["index"] += 1
                 recorder["left"] -= 1
             batch_lengths = batch.get("lengths")
+            anchor_options = {}
+            if offline_anchor_counts:
+                mask = batch["loss_mask"]
+                candidate_end = max(mask.size(1) - module.block_size, 0) + 1
+                anchor_options["anchor_counts"] = tuple((mask[:, :candidate_end] > 0.5).sum(dim=1).tolist())
             batch = {key: value for key, value in batch.items() if key != "lengths"}
             batch = {
                 key: value.to(device, non_blocking=bool(train_cfg.get("non_blocking", False)))
@@ -773,6 +868,8 @@ def run_training_loop(
                         # states for distillation objectives (JetSpec); older stores
                         # do not have the key and pass None.
                         teacher_hidden=batch.get("final_hidden"),
+                        **anchor_options,
+                        **visual_probe_kwargs(module, batch),
                     )
                 else:
                     metrics = _regrouped_forward(
@@ -786,8 +883,11 @@ def run_training_loop(
                 continue
             valid_micro += 1
             loss = metrics.loss
-            if not torch.isfinite(loss):
+            if check_loss_at_update:
+                pending_losses.append(loss.detach())
+            elif not torch.isfinite(loss):
                 nan_seen = True
+                module.draft_model.zero_grad(set_to_none=True)
                 raise RuntimeError(f"Non-finite training loss at step {step}: {loss.item()}")
             if regroup is None:
                 # Regrouped forwards backprop per physical group inside
@@ -800,6 +900,15 @@ def run_training_loop(
             instrument.samples += int(batch["input_ids"].shape[0])
             micro_step += 1
             if micro_step % accumulation == 0:
+                if pending_losses:
+                    losses_to_check = torch.stack(pending_losses)
+                    pending_losses.clear()
+                    if not torch.isfinite(losses_to_check).all():
+                        nan_seen = True
+                        # A retry may reuse this module after the failed window.
+                        module.draft_model.zero_grad(set_to_none=True)
+                        bad_loss = next(value for value in losses_to_check.tolist() if not math.isfinite(value))
+                        raise RuntimeError(f"Non-finite training loss at step {step}: {bad_loss}")
                 if step == coverage_audit_step:
                     # Gradient coverage audit (GOAL §13): a new head that never
                     # receives a gradient still trains the rest of the model and
@@ -826,63 +935,42 @@ def run_training_loop(
                                 f"grad_norm={group['grad_norm']:.4g}"
                             )
                 optim_started = time.perf_counter()
-                with torch.no_grad():
-                    for name, parameter in module.draft_model.named_parameters():
-                        master = master_parameters[name]
-                        master.grad = None if parameter.grad is None else parameter.grad.detach().float()
-                        parameter.grad = None
-                grad_norm = torch.nn.utils.clip_grad_norm_(list(master_parameters.values()), max_grad_norm)
-                optimizer.step()
-                scheduler.step()
-                optimizer.zero_grad(set_to_none=True)
-                with torch.no_grad():
-                    for name, parameter in module.draft_model.named_parameters():
-                        parameter.copy_(master_parameters[name])
+                grad_norm = _step_with_master_weights(
+                    parameter_pairs, optimizer, scheduler, max_grad_norm, copy_foreach=master_copy_foreach
+                )
                 instrument.optim_s += time.perf_counter() - optim_started
                 step += 1
-                row = {
-                    "step": step,
-                    "loss": float(loss.detach()),
-                    "accuracy": float(metrics.accuracy),
-                    "accept_len": float(metrics.accept_len),
-                    "valid_tokens": int(metrics.valid_tokens),
-                    "lr": float(scheduler.get_last_lr()[0]),
-                    "grad_norm": float(grad_norm),
+                stopping = stop_at_step is not None and step >= stop_at_step
+                finished = step >= total_steps or stopping
+                defer_update = defer_step_metrics and not finished
+                values = (step, metrics, grad_norm, float(scheduler.get_last_lr()[0]))
+                row = None if defer_update else read_update(*values)
+                measured = instrument.finish_update(step, defer_workload_read=defer_update)
+                # Timing is log-only. Resumable history has the same numeric
+                # training metrics in both modes.
+                log_fields = {
+                    **measured,
+                    "micro_step": micro_step,
+                    "consumed_microbatches": micro_step + skipped_batches,
+                    "recipe_stage": getattr(module, "recipe_stage_index", None),
                 }
-                if getattr(metrics, "extra_metrics", None):
-                    row.update({key: float(value) for key, value in metrics.extra_metrics.items()})
-                if metrics.pos_correct is not None and metrics.pos_count is not None:
-                    row["slot0_accuracy"] = float(metrics.pos_correct[0] / metrics.pos_count[0].clamp_min(1))
-                history.append(row)
-                measured = instrument.finish_update(step)
-                if log_path is not None:
-                    # Measurement fields go to the log only; ``history`` (carried
-                    # in every resumable state) keeps the training metrics.
-                    logged = {
-                        **row,
-                        **measured,
-                        "micro_step": micro_step,
-                        "consumed_microbatches": micro_step + skipped_batches,
-                        "recipe_stage": getattr(module, "recipe_stage_index", None),
-                    }
-                    with open(log_path, "a", encoding="utf-8") as fh:
-                        fh.write(json.dumps(logged) + "\n")
-                if log_every and step % log_every == 0:
-                    log(f"step {step}/{total_steps} loss={row['loss']:.4f} acc={row['accuracy']:.3f} "
-                        f"al={row['accept_len']:.2f}")
+                if defer_update:
+                    pending_update = values, log_fields
+                else:
+                    record_update(row, log_fields)
                 if (
                     on_checkpoint is not None
                     and save_every
                     and (step % save_every == 0 or step in (extra_save_steps or ()))
                     and step < total_steps
                 ):
+                    flush_update()
                     instrument.aux("checkpoint", lambda: on_checkpoint(train_state()))
                 if validation_hook is not None:
+                    flush_update()
                     instrument.aux("validation", validation_hook, step, epoch_end=False, final=step >= total_steps)
-                instrument.boundary(step)
-                if stop_at_step is not None and step >= stop_at_step:
-                    stopping = True
-                if step >= total_steps or stopping:
+                instrument.boundary(step, before_sync=flush_update)
+                if finished:
                     epoch_wall_seconds.append(time.time() - epoch_started)
                     epoch_complete = False
                     break
@@ -914,6 +1002,7 @@ def run_training_loop(
         else:
             stall_epochs = 0
 
+    flush_update()
     if on_checkpoint is not None and bool(train_cfg.get("save_final_state", True)):
         # Persist the completed run as the resumable state: a later exact
         # resume of a finished run has zero steps left to replay instead of
@@ -1358,17 +1447,20 @@ def train_dflash(
                     online_source.set_phase("train")
         else:
             features_dir = Path(features_dir) if features_dir is not None else run_dir / "features"
-            dataset = FeatureDataset(features_dir)
+            dataset_factory = partial(
+                FeatureDataset, features_dir, mmap=bool(train_cfg.get("offline_feature_mmap", False)),
+                mmap_cache_shards=train_cfg.get("offline_feature_mmap_cache_shards", 1),
+            )
+            dataset = dataset_factory()
+            manifest = dataset.store.manifest
             if limit is not None:
                 dataset = Subset(dataset, list(range(min(limit, len(dataset)))))
-            manifest = FeatureDataset(features_dir).store.manifest
             assert_source_identity(identity_from_contract(contract), manifest["identity"], "train vs features")
             # Resume/provenance digest: content-only over the manifest, index and
             # shard/head bytes (absolute model paths are audit info; moving the
             # same store to another directory must not invalidate a resume), and
             # versioned so a changed digest scheme refuses instead of mis-matching.
             feature_source_digest = offline_feature_digest(features_dir)
-            dataset_factory = lambda: FeatureDataset(features_dir)
             log(
                 f"train: features from {features_dir.resolve()} "
                 f"({manifest.get('num_samples')} samples, seq {manifest.get('seq_length')}, "
@@ -1473,6 +1565,10 @@ def train_dflash(
             "training_plan_version": plan_version,
             "training_plan_digest": plan_digest,
         }
+        if checkpoint_common.get("visual_routing"):
+            if not manifest.get("visual_probe"):
+                raise ValueError("routed training requires single-pass probe metadata in the feature source")
+            checkpoint_common["visual_routing"]["probe"] = manifest["visual_probe"]
         if online_source is not None:
             checkpoint_common["target_device"] = str(online_source.target_device)
 
@@ -1640,7 +1736,7 @@ def train_dflash(
             # train.stop_at_step: a bounded segment (init state, timing window,
             # pilot). The resumable state is written; no final checkpoint or
             # post-training diagnostics, and the train stage is not recorded.
-            partial = {
+            partial_summary = {
                 **output["summary"],
                 "partial": True,
                 "overfit_sanity": overfit,
@@ -1650,8 +1746,8 @@ def train_dflash(
                 "draft_device": str(device),
                 "feature_source": online_source.summary() if online_source is not None else None,
             }
-            write_json(train_dir / "train_summary.json", partial)
-            return partial
+            write_json(train_dir / "train_summary.json", partial_summary)
+            return partial_summary
         torch.save({**checkpoint_common, "step": output["summary"]["steps"], "model": module.draft_model.state_dict()},
                    train_dir / "ckpt_final.pt")
 

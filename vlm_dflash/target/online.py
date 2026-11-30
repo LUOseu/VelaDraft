@@ -47,6 +47,7 @@ from ..provenance import identity_from_contract
 from ..utils import read_json, sha256_file, sha256_json
 from .cache_budget import CacheBudgetController
 from .load import load_target
+from .visual_probe import PROBE_TENSORS, visual_probe_from_config
 from .. import runtime
 from .sample_capture import (
     extract_target_head,
@@ -180,6 +181,9 @@ def online_source_digest(cfg: dict, contract: dict, rows: list[dict], media_dir,
         "target_dtype": str(target_cfg.get("dtype", "bfloat16")),
         "attn_implementation": str(target_cfg.get("attn_implementation", "sdpa")),
     }
+    probe = visual_probe_from_config(cfg, contract)
+    if probe is not None:
+        settings["visual_probe"] = probe.manifest()
     # The per-sample path keeps its original digest scheme (no extra field for
     # batch size 1). A batched run folds its batch size into the digest: batch
     # composition changes the padding/numerics, so an exact resume must not
@@ -309,7 +313,7 @@ class OnlineFeatureDataset(Dataset):
 
     def _placeholder_record(self, index: str) -> dict:
         length = 2
-        return {
+        out = {
             "input_ids": torch.zeros(length, dtype=torch.long),
             "loss_mask": torch.zeros(length, dtype=torch.float32),
             "hidden": torch.zeros(length, self.source.fused_hidden_size, dtype=self.source.dtype),
@@ -317,6 +321,16 @@ class OnlineFeatureDataset(Dataset):
             "image_span": (0, 0),
             "sample_id": f"fast-forward:{index}",
         }
+        probe = getattr(self.source, "visual_probe", None)
+        if probe is not None:
+            out.update(
+                probe_positions=torch.empty(0, dtype=torch.int32),
+                visual_mass=torch.empty(0), target_entropy=torch.empty(0),
+                visual_topk_indices=torch.empty(0, probe.top_k, dtype=torch.int32),
+                visual_topk_scores=torch.empty(0, probe.top_k),
+                visual_probe_fingerprint=probe.manifest()["fingerprint"],
+            )
+        return out
 
     @staticmethod
     def _normalize(record: dict) -> dict:
@@ -343,6 +357,9 @@ class OnlineFeatureDataset(Dataset):
             out["n_turns"] = int(record.get("n_turns", 1))
         if record.get("turn_spans") is not None:
             out["turn_spans"] = [tuple(span) for span in record["turn_spans"]]
+        if "visual_probe_fingerprint" in record:
+            out.update({key: record[key].detach().clone() for key in PROBE_TENSORS})
+            out["visual_probe_fingerprint"] = record["visual_probe_fingerprint"]
         return out
 
 
@@ -405,6 +422,7 @@ class OnlineFeatureSource:
         self.seq_length = int(cap_cfg.get("seq_length", 2048))
         self.dtype = storage_dtype(cap_cfg.get("dtype", "bfloat16"))
         self.store_final_hidden = bool(cap_cfg.get("store_final_hidden", False))
+        self.visual_probe = visual_probe_from_config(cfg, contract)
         from ..contract import contract_capture_layer_ids
 
         self.layer_ids = contract_capture_layer_ids(contract)
@@ -644,6 +662,7 @@ class OnlineFeatureSource:
             dtype=self.dtype,
             store_final_hidden=self.store_final_hidden,
             tokenizer=getattr(self.processor, "tokenizer", None),
+            **({"visual_probe": self.visual_probe} if self.visual_probe is not None else {}),
         )
         self._sync_target()
         elapsed = time.perf_counter() - started
@@ -844,6 +863,7 @@ class OnlineFeatureSource:
             "seq_length": self.seq_length,
             "storage_dtype": str(self.dtype).replace("torch.", ""),
             "stores_final_hidden": self.store_final_hidden,
+            **({"visual_probe": self.visual_probe.manifest()} if self.visual_probe is not None else {}),
             "draft_layer_ids": self.layer_ids,
             "capture_layer_ids": self.layer_ids,
             "hidden_size": self.hidden_size,

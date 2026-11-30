@@ -1,0 +1,76 @@
+{
+  "cases": {
+    "625-32k": {
+      "audited": true,
+      "per_mode": {
+        "all": {
+          "hidden_count": 37,
+          "live_prefill_delta_gib": 14.772586822509766,
+          "logical_hidden_gib": 9.937370300292969,
+          "logical_kv_gib": 4.8343963623046875,
+          "peak_gib": 45.17118787765503,
+          "prefill_seconds": 8.115115072578192
+        },
+        "selected": {
+          "hidden_count": 4,
+          "live_prefill_delta_gib": 5.909526824951172,
+          "logical_hidden_gib": 1.074310302734375,
+          "logical_kv_gib": 4.8343963623046875,
+          "peak_gib": 29.014228343963623,
+          "prefill_seconds": 8.11681249924004
+        }
+      },
+      "status": "completed"
+    },
+    "625-64k-all": {
+      "audited": false,
+      "status": "oom"
+    },
+    "625-64k-selected": {
+      "audited": true,
+      "per_mode": {
+        "selected": {
+          "hidden_count": 4,
+          "live_prefill_delta_gib": 11.814900875091553,
+          "logical_hidden_gib": 2.14642333984375,
+          "logical_kv_gib": 9.658905029296875,
+          "peak_gib": 40.499749183654785,
+          "prefill_seconds": 21.04597671702504
+        }
+      },
+      "status": "completed"
+    },
+    "sav-32k": {
+      "audited": true,
+      "per_mode": {
+        "all": {
+          "hidden_count": 37,
+          "live_prefill_delta_gib": 14.667257308959961,
+          "logical_hidden_gib": 9.86651611328125,
+          "logical_kv_gib": 4.7999267578125,
+          "peak_gib": 45.046571254730225,
+          "prefill_seconds": 7.988735378719866
+        },
+        "selected": {
+          "hidden_count": 4,
+          "live_prefill_delta_gib": 5.867391586303711,
+          "logical_hidden_gib": 1.066650390625,
+          "logical_kv_gib": 4.7999267578125,
+          "peak_gib": 28.948976039886475,
+          "prefill_seconds": 7.988575124181807
+        }
+      },
+      "status": "completed"
+    }
+  },
+  "controls": {
+    "checkpoint_sha256": "86b40b550dae022d8f8669302022c50aaf36441c6f36c1f0adde6628f5c6135c",
+    "device": "NVIDIA GeForce RTX 4090",
+    "draft_layer_ids": [
+      1,
+      17,
+      33
+    ],
+    "torch": "2.8.0+cu128"
+  }
+}

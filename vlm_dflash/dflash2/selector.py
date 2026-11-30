@@ -46,9 +46,15 @@ class CandidateSelector(nn.Module):
 
     def context(self, hidden_states: torch.Tensor, predecessor_ids: torch.Tensor) -> torch.Tensor:
         """Elementwise predecessor and hidden-state interaction."""
+        return self._condition(self.hidden_projection(hidden_states), predecessor_ids)
+
+    def _condition(self, projected_hidden, predecessor_ids):
         predecessor = self.predecessor_codebook[predecessor_ids.long()]
-        projected_hidden = self.hidden_projection(hidden_states)
         return predecessor * projected_hidden.to(predecessor.dtype)
+
+    def _score_context(self, context, candidate_ids):
+        successors = self.successor_codebook[candidate_ids.long()]
+        return (context.unsqueeze(-2) * successors).sum(dim=-1)
 
     def transition_scores(
         self,
@@ -57,9 +63,12 @@ class CandidateSelector(nn.Module):
         candidate_ids: torch.Tensor,
     ) -> torch.Tensor:
         """Score selected candidate IDs (the bilinear edge term only)."""
-        context = self.context(hidden_states, predecessor_ids)
-        successors = self.successor_codebook[candidate_ids.long()]
-        return (context.unsqueeze(-2) * successors).sum(dim=-1)
+        return self._score_context(self.context(hidden_states, predecessor_ids), candidate_ids)
+
+    def score_projected_candidates(self, unary_scores, projected_hidden, predecessor_ids, candidate_ids):
+        """Score an already-projected block on a fixed unary candidate support."""
+        transition_scores = self._score_context(self._condition(projected_hidden, predecessor_ids), candidate_ids)
+        return unary_scores + transition_scores.to(unary_scores.dtype)
 
     def score_candidates(
         self,

@@ -93,6 +93,29 @@ At inference the head chains over *sampled* tokens: slot 0 conditions on the
 anchor token, slot `k > 0` on the token sampled at slot `k - 1`. Training
 teacher-forces the same chain with ground-truth previous tokens.
 
+## Shared-trunk continuation
+
+`vlm-dflash train-opd` reads the proposal width from the checkpoint and
+supports both slot conventions. `off_policy_tv` and `edr` replay reference
+predecessors. `on_policy_tv` samples each branch with the current Markov head
+and scores the same branch with a frozen target after one shared multimodal
+prefill. The vanilla, gated and recurrent heads use the deployed conditional
+features. Recurrent state stays private to each anchor and branch.
+
+TV uses the full verifier vocabulary. LM-head and Markov projections are
+scored in bounded chunks. The differentiable vocabulary computations are
+recomputed during backward. The confidence head fits detached per-slot token
+overlap on the same histories through BCE, weighted by
+`algorithm.dspark.confidence_head_alpha` or the confidence coefficient from
+`upstream_dspark` when that recipe appears in the config. The branch CLI
+`--objective` determines the acceptance loss. EDR uses its sampled occupancy
+weights for the auxiliary confidence loss.
+
+The Oracle reports unary and Markov overlap, confidence probabilities and
+actual greedy acceptance, with every offered slot in the denominator. Export
+records the confidence coefficient, slot convention and parent digest.
+[SpecOPD implementation](https://arxiv.org/html/2611.02846v1#A4.SS1) · [Single-card reproduction](../../research/vela_v2_dspark_4090/REPRODUCE.md)
+
 ## Faithful reference recipe (`algorithm.train_recipe: upstream_dspark`)
 
 The speculators default objective for DSpark — forward

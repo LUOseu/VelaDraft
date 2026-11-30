@@ -1,0 +1,206 @@
+{
+  "calibration_observations": 78,
+  "calibration_requests": 6,
+  "diagnostic_replay_rows": 1032,
+  "heldout_budget": {
+    "calibrated_batches": 101,
+    "compact_target_graph": null,
+    "compacted_batches": 101,
+    "draft_width_histogram": {
+      "4": 24,
+      "5": 117
+    },
+    "fallback_batches": 0,
+    "featureless_full_batches": 0,
+    "graph_budget_modes": {},
+    "mixed_batches": 0,
+    "profile_histogram": {
+      "d7dc711b3c7591c1-prefix-le-20480": 31,
+      "d7dc711b3c7591c1-prefix-le-20480+40960": 40,
+      "d7dc711b3c7591c1-prefix-le-40960": 30
+    },
+    "rectangular_rows": 1128,
+    "target_rows": 822,
+    "unprofiled_batches": 0
+  },
+  "heldout_by_request": {
+    "355-2": {
+      "video_tokens": 18816,
+      "width_histogram": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        6,
+        27
+      ]
+    },
+    "355-3": {
+      "video_tokens": 18816,
+      "width_histogram": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        6,
+        32
+      ]
+    },
+    "625-1": {
+      "video_tokens": 37632,
+      "width_histogram": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        6,
+        28
+      ]
+    },
+    "625-2": {
+      "video_tokens": 37632,
+      "width_histogram": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        6,
+        30
+      ]
+    }
+  },
+  "heldout_replay": {
+    "batches": 101,
+    "batches_by_request_count": {
+      "1": 61,
+      "2": 40
+    },
+    "compact_batches": 101,
+    "compact_rows": 822,
+    "mixed_width_batches": 0,
+    "rows": 822
+  },
+  "policy_sha256": "d79b2be0d291efa37ba23db9778c484cec10be6252098dfe5df4bf891b53d4a9",
+  "prior_controls": {
+    "full": {
+      "replay_rows": 1128,
+      "tokens_per_second": 3.4049404905563785
+    },
+    "static": {
+      "replay_rows": 730,
+      "tokens_per_second": 3.449876249363553
+    }
+  },
+  "profiles": [
+    {
+      "batch_size": 1,
+      "context_bucket": "prefix-le-20480",
+      "cost_by_total": [
+        [
+          0,
+          0.04442828750610352
+        ],
+        [
+          1,
+          0.04526681518554688
+        ],
+        [
+          3,
+          0.045059070587158204
+        ],
+        [
+          5,
+          0.045050880432128904
+        ],
+        [
+          7,
+          0.04601241683959961
+        ]
+      ],
+      "format": "verifier-cost-profile-v1",
+      "hardware": "NVIDIA GeForce RTX 4090",
+      "measurement_id": "d7dc711b3c7591c1-prefix-le-20480"
+    },
+    {
+      "batch_size": 1,
+      "context_bucket": "prefix-le-40960",
+      "cost_by_total": [
+        [
+          0,
+          0.04764691162109375
+        ],
+        [
+          1,
+          0.04821401596069336
+        ],
+        [
+          3,
+          0.04853657531738281
+        ],
+        [
+          5,
+          0.05069823837280273
+        ],
+        [
+          7,
+          0.052450302124023435
+        ]
+      ],
+      "format": "verifier-cost-profile-v1",
+      "hardware": "NVIDIA GeForce RTX 4090",
+      "measurement_id": "d7dc711b3c7591c1-prefix-le-40960"
+    },
+    {
+      "batch_size": 2,
+      "context_bucket": "prefix-le-20480+40960",
+      "cost_by_total": [
+        [
+          0,
+          0.05062124633789063
+        ],
+        [
+          2,
+          0.05127679824829102
+        ],
+        [
+          6,
+          0.052566017150878906
+        ],
+        [
+          8,
+          0.05390028762817383
+        ],
+        [
+          10,
+          0.0551383056640625
+        ],
+        [
+          14,
+          0.057078784942626956
+        ]
+      ],
+      "format": "verifier-cost-profile-v1",
+      "hardware": "NVIDIA GeForce RTX 4090",
+      "measurement_id": "d7dc711b3c7591c1-prefix-le-20480+40960"
+    }
+  ],
+  "rows_saved_at_realized_rounds": 306,
+  "tokens_per_second": 3.458056495835152,
+  "tpot_p50_ms": 231.07790550778782,
+  "vs_deterministic_ar": {
+    "exact_requests": 4,
+    "identical_positions": 256
+  },
+  "vs_full": {
+    "exact_requests": 4,
+    "identical_positions": 256
+  },
+  "vs_static": {
+    "exact_requests": 4,
+    "identical_positions": 256
+  }
+}

@@ -133,6 +133,7 @@ def test_export_records_online_feature_mode(tmp_path):
         "format": "vlm-dflash-ckpt-v1",
         "draft_config": config.to_dict(),
         "attention_backend": "sdpa",
+        "training_attention_backend": "vela_attn",
         "mask_token_id": 255,
         "block_size": 8,
         "num_anchors": 16,
@@ -150,6 +151,8 @@ def test_export_records_online_feature_mode(tmp_path):
     exported = json.loads((export_dir / "config.json").read_text(encoding="utf-8"))
     assert exported["feature_mode"] == "online"
     assert exported["training"]["feature_mode"] == "online"
+    assert exported["drafter"]["attention_backend"] == "sdpa"
+    assert exported["drafter"]["training_attention_backend"] == "vela_attn"
     card = (export_dir / "model_card.md").read_text(encoding="utf-8")
     assert "online (live target extraction)" in card
 

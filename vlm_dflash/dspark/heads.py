@@ -70,13 +70,21 @@ class VanillaMarkov(nn.Module):
     def project_bias(self, latent_states: torch.Tensor) -> torch.Tensor:
         return self.markov_w2(latent_states)
 
+    def condition_step(self, prev_embeddings, hidden_states, state=None):
+        """Return the vocabulary projection input and the next private path state."""
+        return prev_embeddings, state
+
+    def conditional_block_features(self, prev_embeddings, hidden_states):
+        """Replay the serving condition on a block of known predecessors."""
+        return self.condition_step(prev_embeddings, hidden_states)[0]
+
     def compute_step_bias(
         self,
         token_ids: torch.Tensor,
         hidden_states: torch.Tensor | None,
     ) -> torch.Tensor:
-        del hidden_states
-        return self.project_bias(self.get_prev_embeddings(token_ids))
+        latent, _ = self.condition_step(self.get_prev_embeddings(token_ids), hidden_states)
+        return self.project_bias(latent)
 
     def compute_block_bias(
         self,
@@ -122,9 +130,11 @@ class VanillaMarkov(nn.Module):
         sampled_tokens = []
         corrected_logits = []
         prev_token_ids = first_prev_token_ids.long()
+        state = None
         for step_idx in range(proposal_len):
             step_hidden = None if hidden_states is None else hidden_states[:, step_idx, ...]
-            step_logits = base_logits[:, step_idx, :] + self.compute_step_bias(prev_token_ids, step_hidden)
+            latent, state = self.condition_step(self.get_prev_embeddings(prev_token_ids), step_hidden, state)
+            step_logits = base_logits[:, step_idx, :] + self.project_bias(latent)
             corrected_logits.append(step_logits.unsqueeze(1))
             next_token_ids = _sample(step_logits.unsqueeze(1), temperature=temperature).squeeze(1)
             sampled_tokens.append(next_token_ids)
@@ -140,17 +150,12 @@ class GatedMarkovHead(VanillaMarkov):
         self.markov_head_type = "gated"
         self.gate_proj = nn.Linear(hidden_size + markov_rank, markov_rank)
 
-    def compute_step_bias(
-        self,
-        token_ids: torch.Tensor,
-        hidden_states: torch.Tensor | None,
-    ) -> torch.Tensor:
+    def condition_step(self, prev_embeddings, hidden_states, state=None):
         if hidden_states is None:
             raise ValueError("GatedMarkovHead requires hidden states.")
-        prev_embeddings = self.get_prev_embeddings(token_ids)
         gate_inputs = torch.cat([hidden_states, prev_embeddings], dim=-1)
         gate = torch.sigmoid(self.gate_proj(gate_inputs)).to(dtype=prev_embeddings.dtype)
-        return self.project_bias(gate * prev_embeddings)
+        return gate * prev_embeddings, state
 
 
 class RNNHead(VanillaMarkov):
@@ -165,18 +170,27 @@ class RNNHead(VanillaMarkov):
         self.markov_head_type = "rnn"
         self.joint_proj = nn.Linear(2 * markov_rank + hidden_size, 3 * markov_rank)
 
-    def _rnn_step(
-        self,
-        state: torch.Tensor,
-        prev_embeddings: torch.Tensor,
-        hidden_states: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+    def condition_step(self, prev_embeddings, hidden_states, state=None):
+        if hidden_states is None:
+            raise ValueError("RNNHead requires hidden states.")
+        if state is None:
+            state = hidden_states.new_zeros(prev_embeddings.shape)
         z = torch.cat([state, prev_embeddings, hidden_states], dim=-1)
         gate_raw, candidate_raw, output_raw = self.joint_proj(z).chunk(3, dim=-1)
         gate = torch.sigmoid(gate_raw)
         new_state = gate * state + (1.0 - gate) * torch.tanh(candidate_raw)
-        bias = self.project_bias(torch.tanh(output_raw))
-        return new_state, bias
+        return torch.tanh(output_raw), new_state
+
+    def _condition_path(self, prev_embeddings, hidden_states):
+        if hidden_states is None:
+            raise ValueError("RNNHead requires hidden states.")
+        state = None
+        for embeddings, hidden in zip(prev_embeddings.unbind(-2), hidden_states.unbind(-2), strict=True):
+            latent, state = self.condition_step(embeddings, hidden, state)
+            yield latent
+
+    def conditional_block_features(self, prev_embeddings, hidden_states):
+        return torch.stack(tuple(self._condition_path(prev_embeddings, hidden_states)), dim=-2)
 
     def compute_block_bias(
         self,
@@ -185,45 +199,9 @@ class RNNHead(VanillaMarkov):
         hidden_states: torch.Tensor | None,
         prev_emb: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        if hidden_states is None:
-            raise ValueError("RNNHead requires hidden states.")
-        leading = prev_token_ids.shape[:-1]
-        block_size = prev_token_ids.shape[-1]
-        state = torch.zeros(*leading, self.markov_rank, device=prev_token_ids.device, dtype=hidden_states.dtype)
-        biases = []
-        for k in range(block_size):
-            prev_emb_k = self.get_prev_embeddings(prev_token_ids[..., k])
-            state, bias = self._rnn_step(state, prev_emb_k, hidden_states[..., k, :])
-            biases.append(bias)
+        embeddings = self.get_prev_embeddings(prev_token_ids)
+        biases = [self.project_bias(latent) for latent in self._condition_path(embeddings, hidden_states)]
         return torch.stack(biases, dim=-2)
-
-    def sample_block_tokens(
-        self,
-        base_logits: torch.Tensor,
-        *,
-        first_prev_token_ids: torch.Tensor,
-        hidden_states: torch.Tensor | None,
-        temperature: float = 0.0,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        if hidden_states is None:
-            raise ValueError("RNNHead requires hidden states.")
-        batch_size, proposal_len = base_logits.shape[:2]
-        if proposal_len == 0:
-            empty = torch.empty(batch_size, 0, dtype=torch.long, device=base_logits.device)
-            return empty, base_logits
-        state = torch.zeros(batch_size, self.markov_rank, device=base_logits.device, dtype=hidden_states.dtype)
-        sampled_tokens = []
-        corrected_logits = []
-        prev_token_ids = first_prev_token_ids.long()
-        for step_idx in range(proposal_len):
-            prev_emb = self.get_prev_embeddings(prev_token_ids)
-            state, bias = self._rnn_step(state, prev_emb, hidden_states[:, step_idx, :])
-            step_logits = base_logits[:, step_idx, :] + bias
-            corrected_logits.append(step_logits.unsqueeze(1))
-            next_token_ids = _sample(step_logits.unsqueeze(1), temperature=temperature).squeeze(1)
-            sampled_tokens.append(next_token_ids)
-            prev_token_ids = next_token_ids
-        return torch.stack(sampled_tokens, dim=1), torch.cat(corrected_logits, dim=1)
 
 
 class ConfidenceHead(nn.Module):

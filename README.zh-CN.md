@@ -29,6 +29,12 @@
 
 ## 最新动态
 
+- **[2026-11-30]** 🚀 落地 **VelaDraft V2** 核心训推同构系统组件（围绕只读视觉前缀解耦设计）：
+  - **Routed VelaAttn 与 Stationary-KV VS-CSBP：** 16K 视觉长度下较同掩码 FlexAttention 提速 **3.94×–4.07×**（A800/4090，短图自动回退 FlexAttention/SDPA）；BF16 Tensor Core 视觉分片结合冻结视觉 K/V 反向（A800 128K 较可训练 K/V 快 **4.54×**；4×A6000 真实 NCCL 256K 较 `all_gather_kv` 快 **18.23×**、显存少 **16.5×**，最大相对 L2 误差 ≤ 0.40%）。
+  - **Post-Attention Value Bridge（PAVB）与压紧共享教师缓存：** 保持草稿私有视觉 KV 严格 **0 字节** 的同时完成精确注意力后值空间对齐（`vlm_dflash/dflash/post_attention_value_bridge.py`）；Top-128 压紧教师缓存节省 **45.75%** 落盘（A6000 500/500 位级一致）。
+  - **页摘要分摊混合路由与共享视觉主干 MM-SpecOPD：** 训推同构页包络路由（`vlm_dflash/page_summary_route.py`）、单次图文预填充多分支树打分（Qwen3-VL **5.36×–9.92×**、GDN **−74.6%**）以及调度感知前瞻缓存（**−16.7%** 位级一致提速）。
+  - **VelaServe 与原生验证器法医审计：** 有界 `TextKVPool`、Roofline 分桶 CUDA Graph 验证（[docs/serving-bridge.md](docs/serving-bridge.md)）与三层无损审计（`scripts/audit_native_verifier.py`——vLLM 0.22.1 FP32 FlexAttention 32/32 逐 token 一致，BF16 首分歧边际 ≤ 0.25）。详见 [docs/vela-training.md](docs/vela-training.md) 与 [INTERVENTION_PLAN.md](INTERVENTION_PLAN.md)。
+
 - **[2026-10-29]** 🤗 感谢 [@khazic](https://github.com/khazic) 使用 **VelaDraft** 训练模型，并在 Hugging Face 分享 **Qwen3.6** 与 **Qwen3-VL-8B** 的 **14 个 checkpoint 仓库**，覆盖全部七种 drafter 方法！
   - **Qwen3.6:** [DFlash](https://huggingface.co/khazic/veladraft-qwen36-400k-dflash) · [DFlash2](https://huggingface.co/khazic/veladraft-qwen36-400k-dflash2) · [DSpark](https://huggingface.co/khazic/veladraft-qwen36-400k-dspark) · [DFly](https://huggingface.co/khazic/veladraft-qwen36-400k-dfly) · [DFlare](https://huggingface.co/khazic/veladraft-qwen36-400k-dflare) · [Domino](https://huggingface.co/khazic/veladraft-qwen36-400k-domino) · [JetSpec](https://huggingface.co/khazic/veladraft-qwen36-400k-jetspec)
   - **Qwen3-VL-8B:** [DFlash](https://huggingface.co/khazic/veladraft-qwen3vl8b-200k-dflash) · [DFlash2](https://huggingface.co/khazic/veladraft-qwen3vl8b-200k-dflash2) · [DSpark](https://huggingface.co/khazic/veladraft-qwen3vl8b-200k-dspark) · [DFly](https://huggingface.co/khazic/veladraft-qwen3vl8b-200k-dfly) · [DFlare](https://huggingface.co/khazic/veladraft-qwen3vl8b-200k-dflare) · [Domino](https://huggingface.co/khazic/veladraft-qwen3vl8b-200k-domino) · [JetSpec](https://huggingface.co/khazic/veladraft-qwen3vl8b-200k-jetspec)
@@ -73,7 +79,10 @@ VelaDraft 将三个环节连接起来：
 
 | 训练特点 | 系统处理 | 证据与适用边界 |
 |---|---|---|
-| 冻结 target 在多个 epoch 中重复提取特征 | 复用兼容的 offline store；online 可选有容量上限的主机内存缓存，支持自适应预算与固定保留计划 | 命中缓存时原样返回已存张量；不同 batch padding 下重新提取可能改变 bf16 数值。[模式、计数器与数值说明](docs/online-training.md) |
+| 冻结 target 在多个 epoch 中重复提取特征 | 复用兼容的 offline store；online 可选有容量上限的主机内存缓存；Top-K 压紧共享教师缓存（`--reference-cache-compact-topk`） | 命中缓存时原样返回已存张量；Top-128 压紧缓存节省 **45.75%** 落盘（A6000 500/500 位级一致）。[模式、计数器与数值说明](docs/online-training.md) · [VelaDraft V2 训练文档](docs/vela-training.md) |
+| 长视觉上下文（4K–256K）受限于注意力算力、显存与多卡 KV 通信 | **Routed VelaAttn**（单卡稀疏三段核）+ **Stationary-KV Query-Exchange VS-CSBP**（BF16 Tensor Core 视觉分片 + 冻结视觉 K/V 反向） | 16K 较同掩码 FlexAttention 快 **3.94×–4.07×**（低于 ~3K 视觉 token 自动回退 FlexAttention/SDPA）；A800 128K 冻结 K/V 快 **4.54×**；4×A6000 256K NCCL 快 **18.23×**、显存少 **16.5×**。[VelaDraft V2 训练文档](docs/vela-training.md) |
+| 零视觉 KV 借用推理存在值空间错位及高并发/长视频开销 | **Post-Attention Value Bridge（PAVB）** + **页摘要分摊混合路由** + **Text-Only 环形池** + **Roofline CUDA-Graph 分桶** | 草稿私有视觉 KV 严格 **0 字节**；vLLM 0.22.1 FP32 审计 32/32 逐 token 一致；大规模 P0/G2–G4 正式实验仍在进行中。[Serving bridge](docs/serving-bridge.md) |
+| 多模态 On-Policy 蒸馏重复做图文预填充、长视频朴素 LRU 抖动 | **共享视觉主干 MM-SpecOPD**（GQA 树掩码 / GDN 索引回放）+ **调度感知前瞻准入缓存** | 短图分支打分 **5.36×–9.92×**、32K 视频后缀 **7.42×**，前瞻缓存实现 **−16.7%** 位级一致提速（对照朴素 LRU +34.2%）。[VelaDraft V2 训练文档](docs/vela-training.md) |
 | Anchor 展开产生零权重 padding block，但这些行仍进入 LM head 和 loss | 在 row-local 评分前压缩无效行；recipe 运行跳过不参与优化的 CE 标量 | 梯度一致性回归测试；row compaction 目前对 DFlare/DFly 自动启用，并非支持所有目标函数。[评分优化](docs/online-training.md#recipe-run-scoring-cost-drafterrecipe_row_compaction) |
 | 部分 recipe stage 的分块 TV/KL 运算占比较高 | 可选编译原有运算，失败时回退 eager | 收益依赖硬件与 stage，不适用于所有 loss。[执行优化](docs/online-training.md#execution-optimization-compile-the-tvkl-chunk-arithmetic) |
 

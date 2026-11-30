@@ -4,9 +4,8 @@ Two kinds of timing, kept apart on purpose:
 
 * **Per-update host fields** (``update_s``, ``data_s``, ``compute_host_s``,
   ``optim_host_s``) are CPU ``perf_counter`` deltas taken without extra device
-  synchronization. The loop already blocks once per update when it reads the
-  loss, and the online source synchronizes around every target forward, so they
-  track real time closely, but they are host-side numbers, not GPU latency.
+  synchronization. Deferred metrics can overlap one update with the following
+  data fetch. These fields describe host progress, not GPU latency.
 * **Windows and segments** synchronize every participating device at their
   boundaries only, so their wall time is the authoritative measurement:
   ``timing_windows`` (explicit ``[start_step, stop_step]`` pairs, e.g. 50
@@ -133,7 +132,7 @@ class LoopInstrument:
 
     def add_workload(self, counts: dict | None) -> None:
         for key, value in (counts or {}).items():
-            self.workload[key] = self.workload.get(key, 0) + int(value)
+            self.workload[key] = self.workload.get(key, 0) + (value if torch.is_tensor(value) else int(value))
 
     def aux(self, kind: str, fn, *args, **kwargs):
         """Run validation/checkpoint work outside every timed interval."""
@@ -155,8 +154,12 @@ class LoopInstrument:
             if self.segment is not None:
                 self.segment["aux_s"] += spent
 
-    def finish_update(self, step: int) -> dict:
+    def finish_update(self, step: int, *, defer_workload_read: bool = False) -> dict:
         """Fields for the update that just completed (``step`` updates done)."""
+        if not defer_workload_read:
+            for key, value in self.workload.items():
+                if torch.is_tensor(value):
+                    self.workload[key] = int(value)
         now = time.perf_counter()
         interval = now - self.last_t
         update_s = interval - self.aux_in_update
@@ -182,13 +185,15 @@ class LoopInstrument:
         self._reset_update()
         return fields
 
-    def boundary(self, step: int) -> None:
+    def boundary(self, step: int, *, before_sync=None) -> None:
         """Called after every update (and once at start): close/open windows and segments."""
         closing = [w for w in self.open_windows if w["stop_step"] == step]
         segment_due = self.segment_every and step % self.segment_every == 0
         opening = self.windows.get(step, [])
         if not (closing or segment_due or opening or self.segment is None and self.segment_every):
             return
+        if before_sync is not None:
+            before_sync()
         self.sync()
         now = time.perf_counter()
         self._fold_peaks()
@@ -224,6 +229,7 @@ class LoopInstrument:
 
     def _close(self, holder: dict, now: float, target: dict, step: int) -> dict:
         wall = now - holder["t0"] - holder["aux_s"]
+        workload = {key: int(value) for key, value in holder["workload"].items()}
         record = {
             "kind": holder["kind"],
             "start_step": holder["start_step"],
@@ -235,9 +241,9 @@ class LoopInstrument:
             "update_time_ms": 1000.0 * wall / holder["updates"] if holder["updates"] else None,
             "samples_per_s": holder["samples"] / wall if wall > 0 else None,
             "effective_positions_per_s": (
-                holder["workload"].get("effective_positions", 0) / wall if wall > 0 else None
+                workload.get("effective_positions", 0) / wall if wall > 0 else None
             ),
-            "workload": holder["workload"],
+            "workload": workload,
             "target": {key: target[key] - holder["target0"][key] for key in target},
             "peak": self._peak_gib(holder["peak"]),
             "devices": [str(d) for d in self.devices],

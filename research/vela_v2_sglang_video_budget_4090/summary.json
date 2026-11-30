@@ -1,0 +1,254 @@
+{
+  "calibration_clips": {
+    "163": "993f59b80d530378644a2eb5e4ffd4c3a37429a453baaba2cf8dde453b910f68",
+    "275": "e14909322ba4c8b139f32cc2fc79886bcc0d7b25485635164170ade2cba4e1fa"
+  },
+  "calibration_observations": 216,
+  "evaluation": {
+    "128": {
+      "calibrated": {
+        "accepted_drafts": 88,
+        "calibrated_batches": 83,
+        "compacted_batches": 0,
+        "completed_requests": 6,
+        "correct_options": 4,
+        "e2e_p50_ms": 12986.385504715145,
+        "extracted_options": 6,
+        "featureless_full_batches": 0,
+        "mixed_batches": 0,
+        "output_tokens": 192,
+        "rectangular_rows": 800,
+        "target_rows": 800,
+        "tokens_per_second": 4.62092788975142,
+        "tpot_p50_ms": 74.27280549440654,
+        "ttft_p50_ms": 9119.1776227206,
+        "unprofiled_batches": 0,
+        "verification_rounds": 100,
+        "widths": {
+          "8": 100
+        }
+      },
+      "dense": {
+        "accepted_drafts": 88,
+        "completed_requests": 6,
+        "correct_options": 4,
+        "e2e_p50_ms": 13123.034129850566,
+        "extracted_options": 6,
+        "output_tokens": 192,
+        "target_rows": 800,
+        "tokens_per_second": 4.618078388314175,
+        "tpot_p50_ms": 74.91667830054797,
+        "ttft_p50_ms": 9182.12913069874,
+        "verification_rounds": 100
+      },
+      "exact_output_matches": 6,
+      "native_video_tokens": 18816
+    },
+    "256": {
+      "calibrated": {
+        "accepted_drafts": 91,
+        "calibrated_batches": 53,
+        "compacted_batches": 0,
+        "completed_requests": 6,
+        "correct_options": 4,
+        "e2e_p50_ms": 27596.01622261107,
+        "extracted_options": 6,
+        "featureless_full_batches": 0,
+        "mixed_batches": 0,
+        "output_tokens": 192,
+        "rectangular_rows": 776,
+        "target_rows": 776,
+        "tokens_per_second": 2.350517883759457,
+        "tpot_p50_ms": 296.26125358645953,
+        "ttft_p50_ms": 17851.356722414494,
+        "unprofiled_batches": 0,
+        "verification_rounds": 97,
+        "widths": {
+          "8": 97
+        }
+      },
+      "dense": {
+        "accepted_drafts": 91,
+        "completed_requests": 6,
+        "correct_options": 4,
+        "e2e_p50_ms": 27458.826287649572,
+        "extracted_options": 6,
+        "output_tokens": 192,
+        "target_rows": 776,
+        "tokens_per_second": 2.3607951245365473,
+        "tpot_p50_ms": 294.0144343301654,
+        "ttft_p50_ms": 17849.29654095322,
+        "verification_rounds": 97
+      },
+      "exact_output_matches": 6,
+      "native_video_tokens": 37632
+    }
+  },
+  "feature_invariant_video_smoke": {
+    "128": {
+      "accepted_drafts": 31,
+      "calibrated_batches": 19,
+      "compacted_batches": 0,
+      "completed_requests": 2,
+      "correct_options": 2,
+      "e2e_p50_ms": 15239.135736599565,
+      "exact_output_matches_to_calibrated": 2,
+      "extracted_options": 2,
+      "featureless_full_batches": 19,
+      "mixed_batches": 0,
+      "output_tokens": 64,
+      "rectangular_rows": 256,
+      "target_rows": 256,
+      "tokens_per_second": 4.169999715576183,
+      "tpot_p50_ms": 84.33651407399485,
+      "ttft_p50_ms": 12624.703800305724,
+      "unprofiled_batches": 0,
+      "verification_rounds": 32,
+      "widths": {
+        "8": 32
+      }
+    },
+    "256": {
+      "accepted_drafts": 31,
+      "calibrated_batches": 17,
+      "compacted_batches": 0,
+      "completed_requests": 2,
+      "correct_options": 2,
+      "e2e_p50_ms": 28747.40648828447,
+      "exact_output_matches_to_calibrated": 2,
+      "extracted_options": 2,
+      "featureless_full_batches": 17,
+      "mixed_batches": 0,
+      "output_tokens": 64,
+      "rectangular_rows": 256,
+      "target_rows": 256,
+      "tokens_per_second": 2.2205269993176775,
+      "tpot_p50_ms": 172.3419801302014,
+      "ttft_p50_ms": 23404.805104248226,
+      "unprofiled_batches": 0,
+      "verification_rounds": 32,
+      "widths": {
+        "8": 32
+      }
+    }
+  },
+  "featureless_full_width": {
+    "calibrated_batches": 213,
+    "compacted_batches": 0,
+    "completed": 16,
+    "draft_width_histogram": {
+      "7": 213
+    },
+    "fallback_batches": 0,
+    "featureless_full_batches": 213,
+    "mixed_batches": 0,
+    "profile_histogram": {
+      "571f307cae60f0f4-b1-le512": 213
+    },
+    "rectangular_rows": 1704,
+    "target_rows": 1704,
+    "unprofiled_batches": 0
+  },
+  "profiles": [
+    {
+      "batch_size": 1,
+      "context_bucket": "prefix-le-20480",
+      "cost_by_total": [
+        [
+          1,
+          0.02190425682067871
+        ],
+        [
+          3,
+          0.022047744750976563
+        ],
+        [
+          5,
+          0.022222976684570312
+        ],
+        [
+          7,
+          0.021998432159423827
+        ]
+      ],
+      "format": "verifier-cost-profile-v1",
+      "hardware": "NVIDIA GeForce RTX 4090",
+      "measurement_id": "06ba8df0401550ee-b1-le20480"
+    },
+    {
+      "batch_size": 2,
+      "context_bucket": "prefix-le-20480",
+      "cost_by_total": [
+        [
+          2,
+          0.025115583419799806
+        ],
+        [
+          6,
+          0.02534604835510254
+        ],
+        [
+          10,
+          0.025504575729370118
+        ],
+        [
+          14,
+          0.025263839721679688
+        ]
+      ],
+      "format": "verifier-cost-profile-v1",
+      "hardware": "NVIDIA GeForce RTX 4090",
+      "measurement_id": "06ba8df0401550ee-b2-le20480"
+    },
+    {
+      "batch_size": 1,
+      "context_bucket": "prefix-le-40960",
+      "cost_by_total": [
+        [
+          1,
+          0.024815488815307617
+        ],
+        [
+          3,
+          0.0251013126373291
+        ],
+        [
+          5,
+          0.025183231353759765
+        ],
+        [
+          7,
+          0.024917343139648437
+        ]
+      ],
+      "format": "verifier-cost-profile-v1",
+      "hardware": "NVIDIA GeForce RTX 4090",
+      "measurement_id": "b0a943b1791879a0-b1-le40960"
+    },
+    {
+      "batch_size": 2,
+      "context_bucket": "prefix-le-40960",
+      "cost_by_total": [
+        [
+          2,
+          0.03081216049194336
+        ],
+        [
+          6,
+          0.030898176193237304
+        ],
+        [
+          10,
+          0.03118694305419922
+        ],
+        [
+          14,
+          0.031002464294433593
+        ]
+      ],
+      "format": "verifier-cost-profile-v1",
+      "hardware": "NVIDIA GeForce RTX 4090",
+      "measurement_id": "b0a943b1791879a0-b2-le40960"
+    }
+  ]
+}

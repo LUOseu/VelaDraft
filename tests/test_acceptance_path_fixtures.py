@@ -113,3 +113,46 @@ def test_eos_bounds_acceptance_metrics_to_emitted_suffix(monkeypatch, sequential
     assert stats["accepted_tokens"] == eos_offset
     assert stats["draft_tokens"] == eos_offset
     assert stats["acceptance_events"][0]["accepted_tokens"] == eos_offset
+
+
+@pytest.mark.parametrize("sequential", [True, False])
+def test_calibrated_verification_policy_uses_only_the_chosen_prefix(sequential):
+    target, draft = _tiny_target(), _tiny_draft().eval()
+    prompt = torch.tensor([[3, 7, 11, 17, 23, 29]])
+    expected = target.generate(prompt, max_new_tokens=9, do_sample=False, eos_token_id=None, pad_token_id=0)
+    proposed = []
+
+    def policy(margins, remaining):
+        assert margins and all(m >= 0 for m in margins)
+        width = min(2, remaining) if len(proposed) % 2 else 0
+        proposed.append(width)
+        return width
+
+    actual, statistics = draft.spec_generate(
+        target=target, input_ids=prompt, max_new_tokens=9, stop_token_ids=None, temperature=0,
+        return_stats=True, sequential_target_verification=sequential, verification_policy=policy
+    )
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    assert statistics["verify_steps"] == len(proposed)
+    assert [row["draft_tokens"] for row in statistics["acceptance_events"]] == proposed
+    assert sum(proposed) == statistics["draft_tokens"]
+
+
+def test_capture_verification_margins_preserves_full_width_decisions():
+    target, draft = _tiny_target(), _tiny_draft().eval()
+    params = dict(target=target, input_ids=torch.tensor([[3, 7, 11, 17]]), max_new_tokens=9,
+                  stop_token_ids=None, temperature=0, return_stats=True, sequential_target_verification=True)
+    native, a = draft.spec_generate(**params)
+    profiled, b = draft.spec_generate(**params, capture_verification_margins=True)
+    torch.testing.assert_close(native, profiled, rtol=0, atol=0)
+    assert a["accepted_tokens"] == b["accepted_tokens"]
+    assert a["draft_tokens"] == b["draft_tokens"]
+    for step in b["acceptance_events"]:
+        assert len(step["draft_margins"]) == step["draft_tokens"]
+
+
+def test_width_policy_rejects_first_stochastic_temperature():
+    target, draft = _tiny_target(), _tiny_draft().eval()
+    with pytest.raises(ValueError, match="greedy"):
+        draft.spec_generate(target, torch.tensor([[3, 7, 11]]), 4, None,
+                            temperature=1e-5, verification_policy=lambda margins, available: available)

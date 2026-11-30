@@ -82,6 +82,8 @@ def build_speculators_config(
     draft_config = dict(drafter.get("draft_config") or {})
     if not draft_config:
         raise ValueError("export config has no 'drafter.draft_config' block")
+    if (draft_config.get("dflash_config") or {}).get("pavb") is not None:
+        raise ValueError("PAVB checkpoints require the VelaServe SGLang adapter or the in-repo HF verifier.")
     if bool(draft_config.get("attention_bias")):
         raise ValueError("the vLLM DFlash draft path assumes attention_bias=false")
 

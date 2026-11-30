@@ -63,21 +63,16 @@ def sample_z_rows(loss_mask, anchors, keep, block_size: int, first_slot: int,
     """
     import torch
 
-    w = decay_weights(block_size, first_slot, gamma)
-    out: list[float] = []
-    B, S = loss_mask.shape
-    for row in range(B):
-        z = 0.0
-        for col in range(anchors.shape[1]):
-            if not bool(keep[row, col]):
-                continue
-            a = int(anchors[row, col])
-            for slot in range(first_slot, block_size):
-                label = a + slot
-                if 0 <= label < S and float(loss_mask[row, label]) > 0.5:
-                    z += float(w[slot - first_slot])
-        out.append(z)
-    return out
+    batch, width = loss_mask.shape
+    if width == 0 or anchors.numel() == 0 or first_slot >= block_size:
+        return [0.] * batch
+    offsets = torch.arange(first_slot, block_size, device=anchors.device)
+    labels = anchors.unsqueeze(-1) + offsets
+    in_bounds = (labels >= 0) & (labels < width)
+    indices = labels.clamp(min=0, max=width - 1).reshape(batch, -1)
+    supervised = loss_mask.gather(1, indices).reshape_as(labels) > 0.5
+    weights = decay_weights(block_size, first_slot, gamma).to(anchors.device)
+    return ((keep.unsqueeze(-1) & in_bounds & supervised) * weights).sum(dim=(1, 2)).tolist()
 
 
 def split_evenly(order: Sequence[int], k: int) -> list[list[int]]:
@@ -158,6 +153,21 @@ def plan_groups(stats: Sequence[SampleStat], mode: str, sub_batch_size: int,
         groups = [order[i:i + sub_batch_size] for i in range(0, n, sub_batch_size)]
         return groups
     k = max(1, -(-n // sub_batch_size))
+    if mode == "anchor":
+        order.sort(key=lambda i: (stats[i].A, stats[i].C, stats[i].index))
+        return split_evenly(order, k)
+    if mode == "lpt":
+        # Longest processing time first, with a hard physical-group capacity.
+        costs = [sample.C + cost_weight * sample.A for sample in stats]
+        order.sort(key=lambda i: (-costs[i], stats[i].index))
+        groups = [[] for _ in range(k)]
+        loads = [0.0] * k
+        for i in order:
+            eligible = (g for g in range(k) if len(groups[g]) < sub_batch_size)
+            group = min(eligible, key=lambda g: (loads[g], g))
+            groups[group].append(i)
+            loads[group] += costs[i]
+        return groups
     if mode == "grid":
         groups = _grid_partition(stats, k, cost_weight)
     elif mode == "token":

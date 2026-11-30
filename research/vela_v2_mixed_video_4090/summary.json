@@ -1,0 +1,517 @@
+{
+  "gloo_mixed": {
+    "base": {
+      "gradient_arrivals": [
+        {
+          "long_minus_short_arrival_seconds": 8.673356154,
+          "sync_seconds_by_rank": [
+            10.177972795,
+            1.504628797
+          ]
+        },
+        {
+          "long_minus_short_arrival_seconds": 11.467494003,
+          "sync_seconds_by_rank": [
+            12.973680225,
+            1.506201942
+          ]
+        }
+      ],
+      "losses": [
+        4.306032657623291,
+        3.005082368850708
+      ],
+      "rank_updates": null,
+      "ranks": [
+        {
+          "gradient_sync": [
+            {
+              "arrival_ns": 13197295672222605,
+              "calls": 26,
+              "finish_ns": 13197305850195400,
+              "input_bytes": 2516716544
+            },
+            {
+              "arrival_ns": 13197320339477560,
+              "calls": 26,
+              "finish_ns": 13197333313157785,
+              "input_bytes": 2516716544
+            }
+          ],
+          "rank": 0,
+          "records": [
+            0,
+            1,
+            0,
+            0
+          ],
+          "shards_loaded": [
+            "shard_000.pt",
+            "shard_001.pt",
+            "shard_000.pt"
+          ]
+        },
+        {
+          "gradient_sync": [
+            {
+              "arrival_ns": 13197304345578759,
+              "calls": 26,
+              "finish_ns": 13197305850207556,
+              "input_bytes": 2516716544
+            },
+            {
+              "arrival_ns": 13197331806971563,
+              "calls": 26,
+              "finish_ns": 13197333313173505,
+              "input_bytes": 2516716544
+            }
+          ],
+          "rank": 1,
+          "records": [
+            0,
+            1,
+            1,
+            1
+          ],
+          "shards_loaded": [
+            "shard_000.pt",
+            "shard_001.pt"
+          ]
+        }
+      ],
+      "updates": [
+        {
+          "anchor_blocks": 4,
+          "gradient_all_reduce_calls_per_rank": [
+            26,
+            26
+          ],
+          "gradient_input_bytes_per_rank": [
+            2516716544,
+            2516716544
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            33554432,
+            33554432
+          ],
+          "input_seconds": 0.28783068805933,
+          "loss_weight": 18.993709564208984,
+          "peak_allocated_bytes_per_rank": [
+            null,
+            null
+          ],
+          "peak_reserved_bytes_per_rank": [
+            null,
+            null
+          ],
+          "samples": [
+            {
+              "sample_id": "sa-v/sav_000001",
+              "sequence_tokens": 34952
+            },
+            {
+              "sample_id": "Video-MME/625",
+              "sequence_tokens": 70334
+            }
+          ],
+          "step": 1,
+          "supervised_slots": 28,
+          "train_step_seconds": 22.2585074827075,
+          "update_seconds": 22.385329907760024,
+          "visual_rows": 101376
+        },
+        {
+          "anchor_blocks": 4,
+          "gradient_all_reduce_calls_per_rank": [
+            26,
+            26
+          ],
+          "gradient_input_bytes_per_rank": [
+            2516716544,
+            2516716544
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            33554432,
+            33554432
+          ],
+          "input_seconds": 0.3608525339514017,
+          "loss_weight": 18.993709564208984,
+          "peak_allocated_bytes_per_rank": [
+            null,
+            null
+          ],
+          "peak_reserved_bytes_per_rank": [
+            null,
+            null
+          ],
+          "samples": [
+            {
+              "sample_id": "sa-v/sav_000001",
+              "sequence_tokens": 34952
+            },
+            {
+              "sample_id": "Video-MME/625",
+              "sequence_tokens": 70334
+            }
+          ],
+          "step": 2,
+          "supervised_slots": 28,
+          "train_step_seconds": 26.458055147901177,
+          "update_seconds": 26.81890768185258,
+          "visual_rows": 101376
+        }
+      ]
+    },
+    "optimized": {
+      "gradient_arrivals": [
+        {
+          "long_minus_short_arrival_seconds": 13.046805827,
+          "sync_seconds_by_rank": [
+            14.505868696,
+            1.45916096
+          ]
+        },
+        {
+          "long_minus_short_arrival_seconds": 13.645269594,
+          "sync_seconds_by_rank": [
+            15.077392454,
+            1.432156746
+          ]
+        }
+      ],
+      "losses": [
+        4.306032657623291,
+        3.005082368850708
+      ],
+      "rank_updates": [
+        [
+          {
+            "anchor_blocks": 2,
+            "gradient_all_reduce_calls": 26,
+            "gradient_input_bytes": 2516716544,
+            "gradient_max_pack_bytes": 33554432,
+            "input_seconds": 0.0940530076622963,
+            "loss_weight": 18.993709564208984,
+            "peak_allocated_bytes": null,
+            "peak_reserved_bytes": null,
+            "sample_id": "sa-v/sav_000001",
+            "sequence_tokens": 34952,
+            "step": 1,
+            "supervised_slots": 14,
+            "train_step_seconds": 25.022508416324854,
+            "update_seconds": 25.11656142398715,
+            "visual_rows": 33792
+          },
+          {
+            "anchor_blocks": 2,
+            "gradient_all_reduce_calls": 26,
+            "gradient_input_bytes": 2516716544,
+            "gradient_max_pack_bytes": 33554432,
+            "input_seconds": 0.08112313784658909,
+            "loss_weight": 18.993709564208984,
+            "peak_allocated_bytes": null,
+            "peak_reserved_bytes": null,
+            "sample_id": "sa-v/sav_000001",
+            "sequence_tokens": 34952,
+            "step": 2,
+            "supervised_slots": 14,
+            "train_step_seconds": 26.47127651423216,
+            "update_seconds": 26.552399652078748,
+            "visual_rows": 33792
+          }
+        ],
+        [
+          {
+            "anchor_blocks": 2,
+            "gradient_all_reduce_calls": 26,
+            "gradient_input_bytes": 2516716544,
+            "gradient_max_pack_bytes": 33554432,
+            "input_seconds": 0.18281936272978783,
+            "loss_weight": 18.993709564208984,
+            "peak_allocated_bytes": null,
+            "peak_reserved_bytes": null,
+            "sample_id": "Video-MME/625",
+            "sequence_tokens": 70334,
+            "step": 1,
+            "supervised_slots": 14,
+            "train_step_seconds": 25.678997857496142,
+            "update_seconds": 25.86181722022593,
+            "visual_rows": 67584
+          },
+          {
+            "anchor_blocks": 2,
+            "gradient_all_reduce_calls": 26,
+            "gradient_input_bytes": 2516716544,
+            "gradient_max_pack_bytes": 33554432,
+            "input_seconds": 0.19603007659316063,
+            "loss_weight": 18.993709564208984,
+            "peak_allocated_bytes": null,
+            "peak_reserved_bytes": null,
+            "sample_id": "Video-MME/625",
+            "sequence_tokens": 70334,
+            "step": 2,
+            "supervised_slots": 14,
+            "train_step_seconds": 26.850729163736105,
+            "update_seconds": 27.046759240329266,
+            "visual_rows": 67584
+          }
+        ]
+      ],
+      "ranks": [
+        {
+          "gradient_sync": [
+            {
+              "arrival_ns": 13197364692958154,
+              "calls": 26,
+              "finish_ns": 13197379198826850,
+              "input_bytes": 2516716544
+            },
+            {
+              "arrival_ns": 13197390879391807,
+              "calls": 26,
+              "finish_ns": 13197405956784261,
+              "input_bytes": 2516716544
+            }
+          ],
+          "rank": 0,
+          "records": [
+            0,
+            1,
+            0,
+            0
+          ],
+          "shards_loaded": [
+            "shard_000.pt",
+            "shard_001.pt",
+            "shard_000.pt"
+          ]
+        },
+        {
+          "gradient_sync": [
+            {
+              "arrival_ns": 13197377739763981,
+              "calls": 26,
+              "finish_ns": 13197379198924941,
+              "input_bytes": 2516716544
+            },
+            {
+              "arrival_ns": 13197404524661401,
+              "calls": 26,
+              "finish_ns": 13197405956818147,
+              "input_bytes": 2516716544
+            }
+          ],
+          "rank": 1,
+          "records": [
+            1,
+            1
+          ],
+          "shards_loaded": [
+            "shard_001.pt"
+          ]
+        }
+      ],
+      "updates": [
+        {
+          "anchor_blocks": 4,
+          "gradient_all_reduce_calls_per_rank": [
+            26,
+            26
+          ],
+          "gradient_input_bytes_per_rank": [
+            2516716544,
+            2516716544
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            33554432,
+            33554432
+          ],
+          "input_seconds": 0.18281936272978783,
+          "loss_weight": 18.993709564208984,
+          "peak_allocated_bytes_per_rank": [
+            null,
+            null
+          ],
+          "peak_reserved_bytes_per_rank": [
+            null,
+            null
+          ],
+          "samples": [
+            {
+              "sample_id": "sa-v/sav_000001",
+              "sequence_tokens": 34952
+            },
+            {
+              "sample_id": "Video-MME/625",
+              "sequence_tokens": 70334
+            }
+          ],
+          "step": 1,
+          "supervised_slots": 28,
+          "train_step_seconds": 25.678997857496142,
+          "update_seconds": 25.86181722022593,
+          "visual_rows": 101376
+        },
+        {
+          "anchor_blocks": 4,
+          "gradient_all_reduce_calls_per_rank": [
+            26,
+            26
+          ],
+          "gradient_input_bytes_per_rank": [
+            2516716544,
+            2516716544
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            33554432,
+            33554432
+          ],
+          "input_seconds": 0.19603007659316063,
+          "loss_weight": 18.993709564208984,
+          "peak_allocated_bytes_per_rank": [
+            null,
+            null
+          ],
+          "peak_reserved_bytes_per_rank": [
+            null,
+            null
+          ],
+          "samples": [
+            {
+              "sample_id": "sa-v/sav_000001",
+              "sequence_tokens": 34952
+            },
+            {
+              "sample_id": "Video-MME/625",
+              "sequence_tokens": 70334
+            }
+          ],
+          "step": 2,
+          "supervised_slots": 28,
+          "train_step_seconds": 26.850729163736105,
+          "update_seconds": 27.046759240329266,
+          "visual_rows": 101376
+        }
+      ]
+    }
+  },
+  "linux_tests": 10,
+  "nccl_mixed": {
+    "losses": [
+      3.6163456439971924,
+      4.945929050445557,
+      2.6681466102600098,
+      4.651946067810059
+    ],
+    "updates": [
+      {
+        "anchor_blocks": 4,
+        "gradient_all_reduce_calls_per_rank": [
+          26
+        ],
+        "gradient_input_bytes_per_rank": [
+          2516716544
+        ],
+        "gradient_max_pack_bytes_per_rank": [
+          33554432
+        ],
+        "input_seconds": 0.650456054136157,
+        "loss_weight": 18.99370765686035,
+        "peak_allocated_bytes_per_rank": [
+          17276168192
+        ],
+        "peak_reserved_bytes_per_rank": [
+          17557356544
+        ],
+        "sample_id": "sa-v/sav_000001",
+        "sequence_tokens": 34952,
+        "step": 1,
+        "supervised_slots": 28,
+        "train_step_seconds": 1.0094642098993063,
+        "update_seconds": 1.6599202640354633,
+        "visual_rows": 33792
+      },
+      {
+        "anchor_blocks": 4,
+        "gradient_all_reduce_calls_per_rank": [
+          26
+        ],
+        "gradient_input_bytes_per_rank": [
+          2516716544
+        ],
+        "gradient_max_pack_bytes_per_rank": [
+          33554432
+        ],
+        "input_seconds": 2.331144917756319,
+        "loss_weight": 18.99370765686035,
+        "peak_allocated_bytes_per_rank": [
+          29822659584
+        ],
+        "peak_reserved_bytes_per_rank": [
+          35087450112
+        ],
+        "sample_id": "Video-MME/625",
+        "sequence_tokens": 140597,
+        "step": 2,
+        "supervised_slots": 28,
+        "train_step_seconds": 1.547412395477295,
+        "update_seconds": 3.878557313233614,
+        "visual_rows": 135168
+      },
+      {
+        "anchor_blocks": 4,
+        "gradient_all_reduce_calls_per_rank": [
+          26
+        ],
+        "gradient_input_bytes_per_rank": [
+          2516716544
+        ],
+        "gradient_max_pack_bytes_per_rank": [
+          33554432
+        ],
+        "input_seconds": 0.6842268891632557,
+        "loss_weight": 18.99370765686035,
+        "peak_allocated_bytes_per_rank": [
+          17276169216
+        ],
+        "peak_reserved_bytes_per_rank": [
+          35087450112
+        ],
+        "sample_id": "sa-v/sav_000001",
+        "sequence_tokens": 34952,
+        "step": 3,
+        "supervised_slots": 28,
+        "train_step_seconds": 0.3503949996083975,
+        "update_seconds": 1.0346218887716532,
+        "visual_rows": 33792
+      },
+      {
+        "anchor_blocks": 4,
+        "gradient_all_reduce_calls_per_rank": [
+          26
+        ],
+        "gradient_input_bytes_per_rank": [
+          2516716544
+        ],
+        "gradient_max_pack_bytes_per_rank": [
+          33554432
+        ],
+        "input_seconds": 2.3238948192447424,
+        "loss_weight": 18.99370765686035,
+        "peak_allocated_bytes_per_rank": [
+          29822659584
+        ],
+        "peak_reserved_bytes_per_rank": [
+          35087450112
+        ],
+        "sample_id": "Video-MME/625",
+        "sequence_tokens": 140597,
+        "step": 4,
+        "supervised_slots": 28,
+        "train_step_seconds": 1.3725494034588337,
+        "update_seconds": 3.696444222703576,
+        "visual_rows": 135168
+      }
+    ]
+  }
+}

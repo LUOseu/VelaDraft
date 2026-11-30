@@ -15,7 +15,7 @@ from torch.utils.checkpoint import checkpoint
 from .decay_loss import DLLMLossOutput
 
 
-def chunked_block_ce(hidden, head, targets, mask, *, loss_fn, block_size, chunk_size, counter):
+def chunked_block_ce(hidden, head, targets, mask, *, loss_fn, block_size, chunk_size, counter, fp32_logits=False):
     """Return (DLLMLossOutput, prediction IDs) in the original [B, T] layout."""
     bsz, tokens = targets.shape
     flat_hidden = hidden.reshape(-1, hidden.shape[-1])
@@ -30,12 +30,15 @@ def chunked_block_ce(hidden, head, targets, mask, *, loss_fn, block_size, chunk_
         logits = head(rows)
         if isinstance(logits, DTensor):
             logits = logits.full_tensor()
-        return F.cross_entropy(logits, labels, reduction="none"), logits.argmax(dim=-1)
+        return F.cross_entropy(logits.float() if fp32_logits else logits, labels, reduction="none"), logits.argmax(dim=-1)
 
-    for start in range(0, selected.numel(), chunk_size):
-        index = selected[start:start + chunk_size]
+    # Compact dense scoring uses one ordinary autograd projection. Explicit
+    # positive chunks bound peak memory and trade it for recomputation.
+    width = chunk_size or max(1, selected.numel())
+    for start in range(0, selected.numel(), width):
+        index = selected[start:start + width]
         rows, labels = flat_hidden[index], flat_targets[index]
-        if torch.is_grad_enabled() and rows.requires_grad:
+        if chunk_size and torch.is_grad_enabled() and rows.requires_grad:
             nll, pred = checkpoint(score, rows, labels, use_reentrant=False)
         else:
             nll, pred = score(rows, labels)
@@ -66,7 +69,7 @@ class _FrozenHeadCE(torch.autograd.Function):
     """
 
     @staticmethod
-    def forward(ctx, hidden, head, targets, mask, loss_fn, block_size, chunk_size, counter):
+    def forward(ctx, hidden, head, targets, mask, loss_fn, block_size, chunk_size, counter, inplace):
         flat = hidden.reshape(-1, hidden.shape[-1])
         labels = targets.reshape(-1)
         selected = mask.reshape(-1).nonzero(as_tuple=True)[0]
@@ -77,27 +80,39 @@ class _FrozenHeadCE(torch.autograd.Function):
         coefficients = None
         for start in range(0, selected.numel(), chunk_size):
             index = selected[start:start + chunk_size]
-            # The inner graph has one chunk's lifetime and never reaches model
-            # parameters. Their gradients flow through this Function's output.
-            with torch.enable_grad():
-                rows = flat[index].detach().requires_grad_(grad_hidden is not None)
+            rows = flat[index].detach()
+            track = grad_hidden is not None and not inplace
+            with torch.set_grad_enabled(track):
+                rows.requires_grad_(track)
                 counter(student_head_calls=1, student_head_rows=rows.shape[0])
                 logits = head(rows)
-                nll = F.cross_entropy(logits, labels[index], reduction="none")
-                if token_nll is None:
-                    token_nll = nll.new_zeros(targets.numel())
-                    if grad_hidden is not None:
-                        # Get d(total_loss)/d(NLL) from the actual reducer, so
-                        # BF16 mean normalization and FP32 preserved weights
-                        # follow exactly the same cast/order as dense CE.
-                        dummy = torch.zeros_like(targets, dtype=nll.dtype, requires_grad=True)
+                if not inplace:
+                    nll = F.cross_entropy(logits, labels[index], reduction="none")
+            amp_fp32 = torch.is_autocast_enabled(logits.device.type) and logits.dtype in (torch.float16, torch.bfloat16)
+            if token_nll is None:
+                nll_dtype = (torch.float32 if amp_fp32 else logits.dtype) if inplace else nll.dtype
+                token_nll = torch.zeros(targets.numel(), dtype=nll_dtype, device=hidden.device)
+                if grad_hidden is not None:
+                    with torch.enable_grad():
+                        dummy = torch.zeros_like(targets, dtype=nll_dtype, requires_grad=True)
                         reduced = loss_fn._reduce(dummy, mask, None, block_size).total_loss
                         coefficients = torch.autograd.grad(reduced, dummy)[0].reshape(-1)
+            if inplace:
+                from .inplace_ce import score_and_overwrite
+
+                nll, pred = score_and_overwrite(
+                    logits, labels[index], coefficients[index] if coefficients is not None else None,
+                    fp32_nll=amp_fp32,
+                )
+                if grad_hidden is not None:
+                    grad_hidden.view_as(flat)[index] = (logits @ head.weight).to(hidden.dtype)
+            else:
+                pred = logits.detach().argmax(dim=-1)
                 if grad_hidden is not None:
                     local_grad = torch.autograd.grad(nll, rows, grad_outputs=coefficients[index])[0]
                     grad_hidden.view_as(flat)[index] = local_grad
             token_nll[index] = nll.detach()
-            predictions[index] = logits.detach().argmax(dim=-1)
+            predictions[index] = pred
             del rows, logits, nll
         if token_nll is None:
             token_nll = hidden.new_zeros(targets.numel())
@@ -113,17 +128,25 @@ class _FrozenHeadCE(torch.autograd.Function):
     @once_differentiable
     def backward(ctx, grad_loss, _grad_predictions):
         (grad_hidden,) = ctx.saved_tensors
-        return grad_hidden * grad_loss, None, None, None, None, None, None, None
+        return grad_hidden * grad_loss, None, None, None, None, None, None, None, None
 
 
-def precomputed_block_ce(hidden, head, targets, mask, *, loss_fn, block_size, chunk_size, counter):
+def precomputed_block_ce(hidden, head, targets, mask, *, loss_fn, block_size, chunk_size, counter, inplace=False):
     """Frozen unmodified Linear heads only; first-order training gradients."""
     if (type(head) is not torch.nn.Linear or mask.requires_grad
             or any(p.requires_grad or isinstance(p, DTensor) for p in head.parameters())):
         raise ValueError("precomputed CE requires a frozen unsharded Linear head and fixed supervision weights.")
-    if not torch.is_grad_enabled():
+    if inplace and (head._forward_hooks or head._forward_pre_hooks):
+        raise ValueError("In-place CE requires a frozen Linear head without forward hooks.")
+    if not torch.is_grad_enabled() and not inplace:
         return chunked_block_ce(hidden, head, targets, mask, loss_fn=loss_fn, block_size=block_size,
                                 chunk_size=chunk_size, counter=counter)
-    loss, predictions = _FrozenHeadCE.apply(hidden, head, targets, mask, loss_fn, block_size, chunk_size, counter)
+    loss, predictions = _FrozenHeadCE.apply(hidden, head, targets, mask, loss_fn, block_size, chunk_size, counter, inplace)
     correct, count = loss_fn._draft_acc_per_pos(predictions.eq(targets), mask, block_size)
     return DLLMLossOutput(loss, loss.detach().clone(), correct, count), predictions
+
+
+def inplace_block_ce(hidden, head, targets, mask, *, loss_fn, block_size, chunk_size, counter):
+    """Score one supervised chunk and reuse its logits storage for the hidden VJP."""
+    return precomputed_block_ce(hidden, head, targets, mask, loss_fn=loss_fn, block_size=block_size,
+                                chunk_size=chunk_size, counter=counter, inplace=True)

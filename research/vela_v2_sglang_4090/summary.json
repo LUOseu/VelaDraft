@@ -1,0 +1,4754 @@
+{
+  "cases": [
+    {
+      "arms": {
+        "ar": {
+          "completed": 64,
+          "completed_output_tokens": 1536,
+          "e2e_ms": {
+            "mean": 521.8766267644241,
+            "n": 64,
+            "p50": 524.4512353092432,
+            "p95": 550.1061387360096,
+            "p99": 565.694497320801
+          },
+          "failed": 0,
+          "first_differences": [],
+          "incomparable": [],
+          "native_after": {
+            "max_total_num_tokens": 100944,
+            "memory_usage": {
+              "graph": {
+                "decode": 0.0,
+                "draft_decode": 0.0,
+                "draft_extend": 0.0,
+                "draft_prefill": 0.0,
+                "prefill": 0.0,
+                "target_verify": 0.0
+              },
+              "kvcache": 13.865,
+              "startup_available": 16.444,
+              "token_capacity": 100944,
+              "token_capacity_swa": null,
+              "weight": 16.52
+            }
+          },
+          "offered": 64,
+          "output_tokens_per_second": 45.96249630857128,
+          "peak_client_in_flight": 1,
+          "rejected": 0,
+          "same_prompt_distinct_outputs": {
+            "chartqa-train-10": 1,
+            "chartqa-train-130": 1,
+            "chartqa-train-262": 1,
+            "chartqa-train-270": 1,
+            "chartqa-train-272": 1,
+            "chartqa-train-512": 1,
+            "coco-train-133680": 2,
+            "coco-train-141172": 2,
+            "coco-train-202658": 1,
+            "coco-train-203564": 1,
+            "coco-train-232223": 1,
+            "coco-train-459912": 1,
+            "coco-train-505386": 1,
+            "coco-train-507362": 1,
+            "coco-train-52087": 2,
+            "coco-train-560591": 1
+          },
+          "speculative": {
+            "missing_requests": 64,
+            "observed_requests": 0,
+            "status": "unavailable"
+          },
+          "timed_out": 0,
+          "token_exact_vs_ar": 64,
+          "tpot_ms": {
+            "mean": 19.55073883595026,
+            "n": 64,
+            "p50": 19.54922343239836,
+            "p95": 19.741965328221735,
+            "p99": 19.88719425447609
+          },
+          "ttft_ms": {
+            "mean": 72.20963353756815,
+            "n": 64,
+            "p50": 74.62868187576532,
+            "p95": 98.4071728773415,
+            "p99": 112.45722649618983
+          }
+        },
+        "borrowed": {
+          "accepted_drafts_per_round": 1.4942716857610474,
+          "completed": 64,
+          "completed_output_tokens": 1536,
+          "e2e_ms": {
+            "mean": 328.2120576186571,
+            "n": 64,
+            "p50": 322.19839096069336,
+            "p95": 418.8017979264259,
+            "p99": 482.3898542299862
+          },
+          "failed": 0,
+          "first_differences": [
+            {
+              "ar_token": 1526,
+              "arm_token": 700,
+              "id": "concurrency-1-r0-000001",
+              "offset": 10,
+              "session_id": "coco-train-141172"
+            },
+            {
+              "ar_token": 1790,
+              "arm_token": 29388,
+              "id": "concurrency-1-r0-000003",
+              "offset": 10,
+              "session_id": "coco-train-133680"
+            },
+            {
+              "ar_token": 96517,
+              "arm_token": 10199,
+              "id": "concurrency-1-r0-000004",
+              "offset": 18,
+              "session_id": "coco-train-459912"
+            },
+            {
+              "ar_token": 76203,
+              "arm_token": 37535,
+              "id": "concurrency-1-r0-000008",
+              "offset": 7,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 389,
+              "arm_token": 369,
+              "id": "concurrency-1-r0-000012",
+              "offset": 11,
+              "session_id": "chartqa-train-10"
+            },
+            {
+              "ar_token": 1555,
+              "arm_token": 3897,
+              "id": "concurrency-1-r0-000014",
+              "offset": 3,
+              "session_id": "chartqa-train-270"
+            },
+            {
+              "ar_token": 76203,
+              "arm_token": 37535,
+              "id": "concurrency-1-r0-000024",
+              "offset": 7,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 389,
+              "arm_token": 369,
+              "id": "concurrency-1-r0-000028",
+              "offset": 11,
+              "session_id": "chartqa-train-10"
+            },
+            {
+              "ar_token": 1555,
+              "arm_token": 3897,
+              "id": "concurrency-1-r0-000030",
+              "offset": 3,
+              "session_id": "chartqa-train-270"
+            },
+            {
+              "ar_token": 76203,
+              "arm_token": 37535,
+              "id": "concurrency-1-r0-000040",
+              "offset": 7,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 389,
+              "arm_token": 369,
+              "id": "concurrency-1-r0-000044",
+              "offset": 11,
+              "session_id": "chartqa-train-10"
+            },
+            {
+              "ar_token": 1555,
+              "arm_token": 3897,
+              "id": "concurrency-1-r0-000046",
+              "offset": 3,
+              "session_id": "chartqa-train-270"
+            },
+            {
+              "ar_token": 76203,
+              "arm_token": 37535,
+              "id": "concurrency-1-r0-000056",
+              "offset": 7,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 389,
+              "arm_token": 369,
+              "id": "concurrency-1-r0-000060",
+              "offset": 11,
+              "session_id": "chartqa-train-10"
+            },
+            {
+              "ar_token": 1555,
+              "arm_token": 3897,
+              "id": "concurrency-1-r0-000062",
+              "offset": 3,
+              "session_id": "chartqa-train-270"
+            }
+          ],
+          "incomparable": [],
+          "native_after": {
+            "max_total_num_tokens": 84256,
+            "memory_usage": {
+              "graph": {
+                "decode": 0.0,
+                "draft_decode": 0.0,
+                "draft_extend": 0.0,
+                "draft_prefill": 0.0,
+                "prefill": 0.0,
+                "target_verify": 0.0
+              },
+              "kvcache": 11.573,
+              "startup_available": 16.834,
+              "token_capacity": 84256,
+              "token_capacity_swa": null,
+              "weight": 16.52
+            },
+            "velaserve": {
+              "borrowed_pages_alias_target_storage": true,
+              "live_requests": 0,
+              "max_proposal_batch": 8,
+              "peak_proposal_borrowed_visual_tokens": 2185,
+              "peak_proposal_text_tokens": 276,
+              "proposal_calls": 623,
+              "stock_draft_kv_pool_allocated": false,
+              "stock_draft_kv_pool_bytes": 0,
+              "text_kv_bytes": 0,
+              "text_tokens": 0
+            }
+          },
+          "offered": 64,
+          "output_tokens_per_second": 73.05721263368585,
+          "peak_client_in_flight": 1,
+          "proposal_calls": 611,
+          "rejected": 0,
+          "same_prompt_distinct_outputs": {
+            "chartqa-train-10": 1,
+            "chartqa-train-130": 1,
+            "chartqa-train-262": 1,
+            "chartqa-train-270": 1,
+            "chartqa-train-272": 1,
+            "chartqa-train-512": 1,
+            "coco-train-133680": 1,
+            "coco-train-141172": 2,
+            "coco-train-202658": 1,
+            "coco-train-203564": 1,
+            "coco-train-232223": 1,
+            "coco-train-459912": 2,
+            "coco-train-505386": 1,
+            "coco-train-507362": 1,
+            "coco-train-52087": 2,
+            "coco-train-560591": 1
+          },
+          "speculative": {
+            "acceptance_rate": 0.21346738368014964,
+            "accepted": 913,
+            "missing_requests": 0,
+            "observed_requests": 64,
+            "proposed": 4277,
+            "rounds": 611,
+            "status": "complete"
+          },
+          "timed_out": 0,
+          "token_exact_vs_ar": 49,
+          "tpot_ms": {
+            "mean": 11.019727644136013,
+            "n": 64,
+            "p50": 11.204429902136326,
+            "p95": 14.58771156309091,
+            "p99": 17.77762309688587
+          },
+          "ttft_ms": {
+            "mean": 74.75832180352882,
+            "n": 64,
+            "p50": 79.95589450001717,
+            "p95": 98.59511237591504,
+            "p99": 113.58360478654504
+          }
+        },
+        "projected": {
+          "accepted_drafts_per_round": 1.869244935543278,
+          "completed": 64,
+          "completed_output_tokens": 1536,
+          "e2e_ms": {
+            "mean": 282.5914669956546,
+            "n": 64,
+            "p50": 262.24510185420513,
+            "p95": 357.796439062804,
+            "p99": 379.4335363432765
+          },
+          "failed": 0,
+          "first_differences": [
+            {
+              "ar_token": 1790,
+              "arm_token": 29388,
+              "id": "concurrency-1-r0-000003",
+              "offset": 10,
+              "session_id": "coco-train-133680"
+            },
+            {
+              "ar_token": 96517,
+              "arm_token": 10199,
+              "id": "concurrency-1-r0-000004",
+              "offset": 18,
+              "session_id": "coco-train-459912"
+            },
+            {
+              "ar_token": 34228,
+              "arm_token": 30188,
+              "id": "concurrency-1-r0-000010",
+              "offset": 11,
+              "session_id": "coco-train-560591"
+            },
+            {
+              "ar_token": 389,
+              "arm_token": 369,
+              "id": "concurrency-1-r0-000012",
+              "offset": 11,
+              "session_id": "chartqa-train-10"
+            },
+            {
+              "ar_token": 1555,
+              "arm_token": 3897,
+              "id": "concurrency-1-r0-000014",
+              "offset": 3,
+              "session_id": "chartqa-train-270"
+            },
+            {
+              "ar_token": 34228,
+              "arm_token": 30188,
+              "id": "concurrency-1-r0-000026",
+              "offset": 11,
+              "session_id": "coco-train-560591"
+            },
+            {
+              "ar_token": 389,
+              "arm_token": 369,
+              "id": "concurrency-1-r0-000028",
+              "offset": 11,
+              "session_id": "chartqa-train-10"
+            },
+            {
+              "ar_token": 1555,
+              "arm_token": 3897,
+              "id": "concurrency-1-r0-000030",
+              "offset": 3,
+              "session_id": "chartqa-train-270"
+            },
+            {
+              "ar_token": 34228,
+              "arm_token": 30188,
+              "id": "concurrency-1-r0-000042",
+              "offset": 11,
+              "session_id": "coco-train-560591"
+            },
+            {
+              "ar_token": 389,
+              "arm_token": 369,
+              "id": "concurrency-1-r0-000044",
+              "offset": 11,
+              "session_id": "chartqa-train-10"
+            },
+            {
+              "ar_token": 1555,
+              "arm_token": 3897,
+              "id": "concurrency-1-r0-000046",
+              "offset": 3,
+              "session_id": "chartqa-train-270"
+            },
+            {
+              "ar_token": 34228,
+              "arm_token": 30188,
+              "id": "concurrency-1-r0-000058",
+              "offset": 11,
+              "session_id": "coco-train-560591"
+            },
+            {
+              "ar_token": 389,
+              "arm_token": 369,
+              "id": "concurrency-1-r0-000060",
+              "offset": 11,
+              "session_id": "chartqa-train-10"
+            },
+            {
+              "ar_token": 1555,
+              "arm_token": 3897,
+              "id": "concurrency-1-r0-000062",
+              "offset": 3,
+              "session_id": "chartqa-train-270"
+            }
+          ],
+          "incomparable": [],
+          "native_after": {
+            "max_total_num_tokens": 83936,
+            "memory_usage": {
+              "graph": {
+                "decode": 0.0,
+                "draft_decode": 0.0,
+                "draft_extend": 0.0,
+                "draft_prefill": 0.0,
+                "prefill": 0.0,
+                "target_verify": 0.0
+              },
+              "kvcache": 11.529,
+              "startup_available": 15.897,
+              "token_capacity": 83936,
+              "token_capacity_swa": null,
+              "weight": 16.52
+            }
+          },
+          "offered": 64,
+          "output_tokens_per_second": 84.82168286956305,
+          "peak_client_in_flight": 1,
+          "rejected": 0,
+          "same_prompt_distinct_outputs": {
+            "chartqa-train-10": 1,
+            "chartqa-train-130": 1,
+            "chartqa-train-262": 1,
+            "chartqa-train-270": 1,
+            "chartqa-train-272": 1,
+            "chartqa-train-512": 1,
+            "coco-train-133680": 1,
+            "coco-train-141172": 2,
+            "coco-train-202658": 1,
+            "coco-train-203564": 1,
+            "coco-train-232223": 1,
+            "coco-train-459912": 2,
+            "coco-train-505386": 1,
+            "coco-train-507362": 1,
+            "coco-train-52087": 2,
+            "coco-train-560591": 1
+          },
+          "speculative": {
+            "acceptance_rate": 0.26703499079189685,
+            "accepted": 1015,
+            "missing_requests": 0,
+            "observed_requests": 64,
+            "proposed": 3801,
+            "rounds": 543,
+            "status": "complete"
+          },
+          "timed_out": 0,
+          "token_exact_vs_ar": 50,
+          "tpot_ms": {
+            "mean": 9.142398271132665,
+            "n": 64,
+            "p50": 8.554704973231193,
+            "p95": 12.253737781682739,
+            "p99": 13.065944593399763
+          },
+          "ttft_ms": {
+            "mean": 72.31630675960332,
+            "n": 64,
+            "p50": 78.67912016808987,
+            "p95": 88.3640708401799,
+            "p99": 101.4911381714046
+          }
+        }
+      },
+      "repeat": 0,
+      "workload": "concurrency-1"
+    },
+    {
+      "arms": {
+        "ar": {
+          "completed": 64,
+          "completed_output_tokens": 1536,
+          "e2e_ms": {
+            "mean": 801.1859750549775,
+            "n": 64,
+            "p50": 786.178414709866,
+            "p95": 853.2439263537526,
+            "p99": 853.3998932503164
+          },
+          "failed": 0,
+          "first_differences": [],
+          "incomparable": [],
+          "native_after": {
+            "max_total_num_tokens": 100944,
+            "memory_usage": {
+              "graph": {
+                "decode": 0.0,
+                "draft_decode": 0.0,
+                "draft_extend": 0.0,
+                "draft_prefill": 0.0,
+                "prefill": 0.0,
+                "target_verify": 0.0
+              },
+              "kvcache": 13.865,
+              "startup_available": 16.444,
+              "token_capacity": 100944,
+              "token_capacity_swa": null,
+              "weight": 16.52
+            }
+          },
+          "offered": 64,
+          "output_tokens_per_second": 239.4392876497336,
+          "peak_client_in_flight": 8,
+          "rejected": 0,
+          "same_prompt_distinct_outputs": {
+            "chartqa-train-10": 2,
+            "chartqa-train-130": 2,
+            "chartqa-train-262": 1,
+            "chartqa-train-270": 1,
+            "chartqa-train-272": 1,
+            "chartqa-train-512": 1,
+            "coco-train-133680": 2,
+            "coco-train-141172": 2,
+            "coco-train-202658": 1,
+            "coco-train-203564": 3,
+            "coco-train-232223": 3,
+            "coco-train-459912": 2,
+            "coco-train-505386": 2,
+            "coco-train-507362": 1,
+            "coco-train-52087": 3,
+            "coco-train-560591": 1
+          },
+          "speculative": {
+            "missing_requests": 64,
+            "observed_requests": 0,
+            "status": "unavailable"
+          },
+          "timed_out": 0,
+          "token_exact_vs_ar": 64,
+          "tpot_ms": {
+            "mean": 23.914229232342105,
+            "n": 64,
+            "p50": 23.62935994144367,
+            "p95": 31.045527043549903,
+            "p99": 32.70849824194675
+          },
+          "ttft_ms": {
+            "mean": 251.15870271110907,
+            "n": 64,
+            "p50": 289.170709438622,
+            "p95": 365.39597902446957,
+            "p99": 378.4134780243039
+          }
+        },
+        "borrowed": {
+          "accepted_drafts_per_round": 1.5263157894736843,
+          "completed": 64,
+          "completed_output_tokens": 1536,
+          "e2e_ms": {
+            "mean": 708.5264716879465,
+            "n": 64,
+            "p50": 686.9605146348476,
+            "p95": 1030.6321625597775,
+            "p99": 1066.604209523648
+          },
+          "failed": 0,
+          "first_differences": [
+            {
+              "ar_token": 3421,
+              "arm_token": 26334,
+              "id": "concurrency-8-r0-000013",
+              "offset": 16,
+              "session_id": "coco-train-202658"
+            },
+            {
+              "ar_token": 389,
+              "arm_token": 11,
+              "id": "concurrency-8-r0-000014",
+              "offset": 23,
+              "session_id": "chartqa-train-270"
+            },
+            {
+              "ar_token": 23925,
+              "arm_token": 10078,
+              "id": "concurrency-8-r0-000018",
+              "offset": 7,
+              "session_id": "coco-train-505386"
+            },
+            {
+              "ar_token": 304,
+              "arm_token": 12233,
+              "id": "concurrency-8-r0-000019",
+              "offset": 2,
+              "session_id": "coco-train-133680"
+            },
+            {
+              "ar_token": 11499,
+              "arm_token": 42235,
+              "id": "concurrency-8-r0-000020",
+              "offset": 21,
+              "session_id": "coco-train-459912"
+            },
+            {
+              "ar_token": 76203,
+              "arm_token": 37535,
+              "id": "concurrency-8-r0-000024",
+              "offset": 7,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 16445,
+              "arm_token": 448,
+              "id": "concurrency-8-r0-000025",
+              "offset": 15,
+              "session_id": "coco-train-203564"
+            },
+            {
+              "ar_token": 9487,
+              "arm_token": 3897,
+              "id": "concurrency-8-r0-000027",
+              "offset": 3,
+              "session_id": "chartqa-train-130"
+            },
+            {
+              "ar_token": 389,
+              "arm_token": 369,
+              "id": "concurrency-8-r0-000028",
+              "offset": 11,
+              "session_id": "chartqa-train-10"
+            },
+            {
+              "ar_token": 3421,
+              "arm_token": 26334,
+              "id": "concurrency-8-r0-000029",
+              "offset": 16,
+              "session_id": "coco-train-202658"
+            },
+            {
+              "ar_token": 389,
+              "arm_token": 11,
+              "id": "concurrency-8-r0-000030",
+              "offset": 23,
+              "session_id": "chartqa-train-270"
+            },
+            {
+              "ar_token": 6006,
+              "arm_token": 8251,
+              "id": "concurrency-8-r0-000033",
+              "offset": 12,
+              "session_id": "coco-train-141172"
+            },
+            {
+              "ar_token": 23925,
+              "arm_token": 10078,
+              "id": "concurrency-8-r0-000034",
+              "offset": 7,
+              "session_id": "coco-train-505386"
+            },
+            {
+              "ar_token": 11499,
+              "arm_token": 42235,
+              "id": "concurrency-8-r0-000036",
+              "offset": 21,
+              "session_id": "coco-train-459912"
+            },
+            {
+              "ar_token": 96301,
+              "arm_token": 6176,
+              "id": "concurrency-8-r0-000038",
+              "offset": 5,
+              "session_id": "coco-train-52087"
+            },
+            {
+              "ar_token": 76203,
+              "arm_token": 37535,
+              "id": "concurrency-8-r0-000040",
+              "offset": 7,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 29064,
+              "arm_token": 21810,
+              "id": "concurrency-8-r0-000041",
+              "offset": 21,
+              "session_id": "coco-train-203564"
+            },
+            {
+              "ar_token": 389,
+              "arm_token": 369,
+              "id": "concurrency-8-r0-000044",
+              "offset": 11,
+              "session_id": "chartqa-train-10"
+            },
+            {
+              "ar_token": 18595,
+              "arm_token": 4158,
+              "id": "concurrency-8-r0-000045",
+              "offset": 4,
+              "session_id": "coco-train-202658"
+            },
+            {
+              "ar_token": 6006,
+              "arm_token": 8251,
+              "id": "concurrency-8-r0-000049",
+              "offset": 12,
+              "session_id": "coco-train-141172"
+            },
+            {
+              "ar_token": 10078,
+              "arm_token": 23925,
+              "id": "concurrency-8-r0-000050",
+              "offset": 7,
+              "session_id": "coco-train-505386"
+            },
+            {
+              "ar_token": 429,
+              "arm_token": 504,
+              "id": "concurrency-8-r0-000054",
+              "offset": 15,
+              "session_id": "coco-train-52087"
+            },
+            {
+              "ar_token": 47394,
+              "arm_token": 24860,
+              "id": "concurrency-8-r0-000056",
+              "offset": 1,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 18595,
+              "arm_token": 4158,
+              "id": "concurrency-8-r0-000061",
+              "offset": 4,
+              "session_id": "coco-train-202658"
+            },
+            {
+              "ar_token": 389,
+              "arm_token": 11,
+              "id": "concurrency-8-r0-000062",
+              "offset": 23,
+              "session_id": "chartqa-train-270"
+            }
+          ],
+          "incomparable": [],
+          "native_after": {
+            "max_total_num_tokens": 84256,
+            "memory_usage": {
+              "graph": {
+                "decode": 0.0,
+                "draft_decode": 0.0,
+                "draft_extend": 0.0,
+                "draft_prefill": 0.0,
+                "prefill": 0.0,
+                "target_verify": 0.0
+              },
+              "kvcache": 11.573,
+              "startup_available": 16.834,
+              "token_capacity": 84256,
+              "token_capacity_swa": null,
+              "weight": 16.52
+            },
+            "velaserve": {
+              "borrowed_pages_alias_target_storage": true,
+              "live_requests": 0,
+              "max_proposal_batch": 8,
+              "peak_proposal_borrowed_visual_tokens": 2185,
+              "peak_proposal_text_tokens": 288,
+              "proposal_calls": 709,
+              "stock_draft_kv_pool_allocated": false,
+              "stock_draft_kv_pool_bytes": 0,
+              "text_kv_bytes": 0,
+              "text_tokens": 0
+            }
+          },
+          "offered": 64,
+          "output_tokens_per_second": 258.48979993344625,
+          "peak_client_in_flight": 8,
+          "proposal_calls": 86,
+          "rejected": 0,
+          "same_prompt_distinct_outputs": {
+            "chartqa-train-10": 1,
+            "chartqa-train-130": 1,
+            "chartqa-train-262": 1,
+            "chartqa-train-270": 2,
+            "chartqa-train-272": 1,
+            "chartqa-train-512": 1,
+            "coco-train-133680": 2,
+            "coco-train-141172": 1,
+            "coco-train-202658": 2,
+            "coco-train-203564": 1,
+            "coco-train-232223": 2,
+            "coco-train-459912": 1,
+            "coco-train-505386": 2,
+            "coco-train-507362": 1,
+            "coco-train-52087": 1,
+            "coco-train-560591": 1
+          },
+          "speculative": {
+            "acceptance_rate": 0.21804511278195488,
+            "accepted": 928,
+            "missing_requests": 0,
+            "observed_requests": 64,
+            "proposed": 4256,
+            "rounds": 608,
+            "status": "complete"
+          },
+          "timed_out": 0,
+          "token_exact_vs_ar": 39,
+          "tpot_ms": {
+            "mean": 24.402079681116764,
+            "n": 64,
+            "p50": 24.69216781141965,
+            "p95": 38.56968152458251,
+            "p99": 40.674544753425785
+          },
+          "ttft_ms": {
+            "mean": 147.2786390222609,
+            "n": 64,
+            "p50": 123.30022919923067,
+            "p95": 331.69327192008495,
+            "p99": 331.71256275847554
+          }
+        },
+        "projected": {
+          "accepted_drafts_per_round": 1.8621323529411764,
+          "completed": 64,
+          "completed_output_tokens": 1536,
+          "e2e_ms": {
+            "mean": 626.2050333898515,
+            "n": 64,
+            "p50": 595.036469399929,
+            "p95": 943.5151340439915,
+            "p99": 1015.6831468455491
+          },
+          "failed": 0,
+          "first_differences": [
+            {
+              "ar_token": 11379,
+              "arm_token": 12711,
+              "id": "concurrency-8-r0-000000",
+              "offset": 19,
+              "session_id": "coco-train-507362"
+            },
+            {
+              "ar_token": 3897,
+              "arm_token": 9487,
+              "id": "concurrency-8-r0-000011",
+              "offset": 3,
+              "session_id": "chartqa-train-130"
+            },
+            {
+              "ar_token": 3421,
+              "arm_token": 26334,
+              "id": "concurrency-8-r0-000013",
+              "offset": 16,
+              "session_id": "coco-train-202658"
+            },
+            {
+              "ar_token": 389,
+              "arm_token": 11,
+              "id": "concurrency-8-r0-000014",
+              "offset": 23,
+              "session_id": "chartqa-train-270"
+            },
+            {
+              "ar_token": 23925,
+              "arm_token": 10078,
+              "id": "concurrency-8-r0-000018",
+              "offset": 7,
+              "session_id": "coco-train-505386"
+            },
+            {
+              "ar_token": 304,
+              "arm_token": 12233,
+              "id": "concurrency-8-r0-000019",
+              "offset": 2,
+              "session_id": "coco-train-133680"
+            },
+            {
+              "ar_token": 11499,
+              "arm_token": 42235,
+              "id": "concurrency-8-r0-000020",
+              "offset": 21,
+              "session_id": "coco-train-459912"
+            },
+            {
+              "ar_token": 6176,
+              "arm_token": 96301,
+              "id": "concurrency-8-r0-000022",
+              "offset": 5,
+              "session_id": "coco-train-52087"
+            },
+            {
+              "ar_token": 76203,
+              "arm_token": 37535,
+              "id": "concurrency-8-r0-000024",
+              "offset": 7,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 16445,
+              "arm_token": 448,
+              "id": "concurrency-8-r0-000025",
+              "offset": 15,
+              "session_id": "coco-train-203564"
+            },
+            {
+              "ar_token": 34228,
+              "arm_token": 30188,
+              "id": "concurrency-8-r0-000026",
+              "offset": 11,
+              "session_id": "coco-train-560591"
+            },
+            {
+              "ar_token": 9487,
+              "arm_token": 3897,
+              "id": "concurrency-8-r0-000027",
+              "offset": 3,
+              "session_id": "chartqa-train-130"
+            },
+            {
+              "ar_token": 389,
+              "arm_token": 369,
+              "id": "concurrency-8-r0-000028",
+              "offset": 11,
+              "session_id": "chartqa-train-10"
+            },
+            {
+              "ar_token": 11379,
+              "arm_token": 12711,
+              "id": "concurrency-8-r0-000032",
+              "offset": 19,
+              "session_id": "coco-train-507362"
+            },
+            {
+              "ar_token": 6006,
+              "arm_token": 8251,
+              "id": "concurrency-8-r0-000033",
+              "offset": 12,
+              "session_id": "coco-train-141172"
+            },
+            {
+              "ar_token": 23925,
+              "arm_token": 10078,
+              "id": "concurrency-8-r0-000034",
+              "offset": 7,
+              "session_id": "coco-train-505386"
+            },
+            {
+              "ar_token": 96301,
+              "arm_token": 6176,
+              "id": "concurrency-8-r0-000038",
+              "offset": 5,
+              "session_id": "coco-train-52087"
+            },
+            {
+              "ar_token": 76203,
+              "arm_token": 37535,
+              "id": "concurrency-8-r0-000040",
+              "offset": 7,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 29064,
+              "arm_token": 21810,
+              "id": "concurrency-8-r0-000041",
+              "offset": 21,
+              "session_id": "coco-train-203564"
+            },
+            {
+              "ar_token": 389,
+              "arm_token": 369,
+              "id": "concurrency-8-r0-000044",
+              "offset": 11,
+              "session_id": "chartqa-train-10"
+            },
+            {
+              "ar_token": 3421,
+              "arm_token": 26334,
+              "id": "concurrency-8-r0-000045",
+              "offset": 16,
+              "session_id": "coco-train-202658"
+            },
+            {
+              "ar_token": 3897,
+              "arm_token": 1555,
+              "id": "concurrency-8-r0-000046",
+              "offset": 3,
+              "session_id": "chartqa-train-270"
+            },
+            {
+              "ar_token": 6006,
+              "arm_token": 8251,
+              "id": "concurrency-8-r0-000049",
+              "offset": 12,
+              "session_id": "coco-train-141172"
+            },
+            {
+              "ar_token": 42235,
+              "arm_token": 11499,
+              "id": "concurrency-8-r0-000052",
+              "offset": 21,
+              "session_id": "coco-train-459912"
+            },
+            {
+              "ar_token": 304,
+              "arm_token": 374,
+              "id": "concurrency-8-r0-000054",
+              "offset": 2,
+              "session_id": "coco-train-52087"
+            },
+            {
+              "ar_token": 47394,
+              "arm_token": 24860,
+              "id": "concurrency-8-r0-000056",
+              "offset": 1,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 18595,
+              "arm_token": 4158,
+              "id": "concurrency-8-r0-000061",
+              "offset": 4,
+              "session_id": "coco-train-202658"
+            }
+          ],
+          "incomparable": [],
+          "native_after": {
+            "max_total_num_tokens": 83936,
+            "memory_usage": {
+              "graph": {
+                "decode": 0.0,
+                "draft_decode": 0.0,
+                "draft_extend": 0.0,
+                "draft_prefill": 0.0,
+                "prefill": 0.0,
+                "target_verify": 0.0
+              },
+              "kvcache": 11.529,
+              "startup_available": 15.897,
+              "token_capacity": 83936,
+              "token_capacity_swa": null,
+              "weight": 16.52
+            }
+          },
+          "offered": 64,
+          "output_tokens_per_second": 299.6634296015633,
+          "peak_client_in_flight": 8,
+          "rejected": 0,
+          "same_prompt_distinct_outputs": {
+            "chartqa-train-10": 1,
+            "chartqa-train-130": 2,
+            "chartqa-train-262": 1,
+            "chartqa-train-270": 3,
+            "chartqa-train-272": 1,
+            "chartqa-train-512": 1,
+            "coco-train-133680": 2,
+            "coco-train-141172": 1,
+            "coco-train-202658": 3,
+            "coco-train-203564": 1,
+            "coco-train-232223": 1,
+            "coco-train-459912": 2,
+            "coco-train-505386": 1,
+            "coco-train-507362": 2,
+            "coco-train-52087": 3,
+            "coco-train-560591": 2
+          },
+          "speculative": {
+            "acceptance_rate": 0.2660189075630252,
+            "accepted": 1013,
+            "missing_requests": 0,
+            "observed_requests": 64,
+            "proposed": 3808,
+            "rounds": 544,
+            "status": "complete"
+          },
+          "timed_out": 0,
+          "token_exact_vs_ar": 37,
+          "tpot_ms": {
+            "mean": 20.63926146365702,
+            "n": 64,
+            "p50": 18.882877112406753,
+            "p95": 36.04484901399068,
+            "p99": 41.064370498871014
+          },
+          "ttft_ms": {
+            "mean": 151.50201972573996,
+            "n": 64,
+            "p50": 145.2630590647459,
+            "p95": 329.6612645499408,
+            "p99": 329.6766910329461
+          }
+        }
+      },
+      "repeat": 0,
+      "workload": "concurrency-8"
+    },
+    {
+      "arms": {
+        "ar": {
+          "completed": 64,
+          "completed_output_tokens": 1536,
+          "e2e_ms": {
+            "mean": 1031.0028618841898,
+            "n": 64,
+            "p50": 1020.2684849500656,
+            "p95": 1069.5595413446426,
+            "p99": 1069.6728072315454
+          },
+          "failed": 0,
+          "first_differences": [],
+          "incomparable": [],
+          "native_after": {
+            "max_total_num_tokens": 100944,
+            "memory_usage": {
+              "graph": {
+                "decode": 0.0,
+                "draft_decode": 0.0,
+                "draft_extend": 0.0,
+                "draft_prefill": 0.0,
+                "prefill": 0.0,
+                "target_verify": 0.0
+              },
+              "kvcache": 13.865,
+              "startup_available": 16.444,
+              "token_capacity": 100944,
+              "token_capacity_swa": null,
+              "weight": 16.52
+            }
+          },
+          "offered": 64,
+          "output_tokens_per_second": 371.99719739226555,
+          "peak_client_in_flight": 16,
+          "rejected": 0,
+          "same_prompt_distinct_outputs": {
+            "chartqa-train-10": 2,
+            "chartqa-train-130": 1,
+            "chartqa-train-262": 1,
+            "chartqa-train-270": 2,
+            "chartqa-train-272": 1,
+            "chartqa-train-512": 1,
+            "coco-train-133680": 2,
+            "coco-train-141172": 1,
+            "coco-train-202658": 2,
+            "coco-train-203564": 1,
+            "coco-train-232223": 3,
+            "coco-train-459912": 1,
+            "coco-train-505386": 2,
+            "coco-train-507362": 2,
+            "coco-train-52087": 3,
+            "coco-train-560591": 1
+          },
+          "speculative": {
+            "missing_requests": 64,
+            "observed_requests": 0,
+            "status": "unavailable"
+          },
+          "timed_out": 0,
+          "token_exact_vs_ar": 64,
+          "tpot_ms": {
+            "mean": 26.1937970834602,
+            "n": 64,
+            "p50": 21.508624979659267,
+            "p95": 36.98165267300994,
+            "p99": 39.39716636162736
+          },
+          "ttft_ms": {
+            "mean": 428.5455289646052,
+            "n": 64,
+            "p50": 527.5042010471225,
+            "p95": 574.8075517825782,
+            "p99": 574.8141714185476
+          }
+        },
+        "borrowed": {
+          "accepted_drafts_per_round": 1.5338842975206612,
+          "completed": 64,
+          "completed_output_tokens": 1536,
+          "e2e_ms": {
+            "mean": 1377.0314834837336,
+            "n": 64,
+            "p50": 1110.0544817745686,
+            "p95": 2892.97579806298,
+            "p99": 2893.9576769806445
+          },
+          "failed": 0,
+          "first_differences": [
+            {
+              "ar_token": 11,
+              "arm_token": 3729,
+              "id": "concurrency-16-r0-000000",
+              "offset": 11,
+              "session_id": "coco-train-507362"
+            },
+            {
+              "ar_token": 1790,
+              "arm_token": 29388,
+              "id": "concurrency-16-r0-000003",
+              "offset": 10,
+              "session_id": "coco-train-133680"
+            },
+            {
+              "ar_token": 42235,
+              "arm_token": 11499,
+              "id": "concurrency-16-r0-000004",
+              "offset": 21,
+              "session_id": "coco-train-459912"
+            },
+            {
+              "ar_token": 96301,
+              "arm_token": 6176,
+              "id": "concurrency-16-r0-000006",
+              "offset": 5,
+              "session_id": "coco-train-52087"
+            },
+            {
+              "ar_token": 47394,
+              "arm_token": 24860,
+              "id": "concurrency-16-r0-000008",
+              "offset": 1,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 389,
+              "arm_token": 369,
+              "id": "concurrency-16-r0-000012",
+              "offset": 11,
+              "session_id": "chartqa-train-10"
+            },
+            {
+              "ar_token": 18595,
+              "arm_token": 4158,
+              "id": "concurrency-16-r0-000013",
+              "offset": 4,
+              "session_id": "coco-train-202658"
+            },
+            {
+              "ar_token": 3897,
+              "arm_token": 1555,
+              "id": "concurrency-16-r0-000014",
+              "offset": 3,
+              "session_id": "chartqa-train-270"
+            },
+            {
+              "ar_token": 23925,
+              "arm_token": 10078,
+              "id": "concurrency-16-r0-000018",
+              "offset": 7,
+              "session_id": "coco-train-505386"
+            },
+            {
+              "ar_token": 1790,
+              "arm_token": 29388,
+              "id": "concurrency-16-r0-000019",
+              "offset": 10,
+              "session_id": "coco-train-133680"
+            },
+            {
+              "ar_token": 3015,
+              "arm_token": 279,
+              "id": "concurrency-16-r0-000022",
+              "offset": 13,
+              "session_id": "coco-train-52087"
+            },
+            {
+              "ar_token": 47394,
+              "arm_token": 24860,
+              "id": "concurrency-16-r0-000024",
+              "offset": 1,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 18595,
+              "arm_token": 4158,
+              "id": "concurrency-16-r0-000029",
+              "offset": 4,
+              "session_id": "coco-train-202658"
+            },
+            {
+              "ar_token": 1555,
+              "arm_token": 3897,
+              "id": "concurrency-16-r0-000030",
+              "offset": 3,
+              "session_id": "chartqa-train-270"
+            },
+            {
+              "ar_token": 23925,
+              "arm_token": 10078,
+              "id": "concurrency-16-r0-000034",
+              "offset": 7,
+              "session_id": "coco-train-505386"
+            },
+            {
+              "ar_token": 1790,
+              "arm_token": 29388,
+              "id": "concurrency-16-r0-000035",
+              "offset": 10,
+              "session_id": "coco-train-133680"
+            },
+            {
+              "ar_token": 429,
+              "arm_token": 504,
+              "id": "concurrency-16-r0-000038",
+              "offset": 14,
+              "session_id": "coco-train-52087"
+            },
+            {
+              "ar_token": 448,
+              "arm_token": 16445,
+              "id": "concurrency-16-r0-000041",
+              "offset": 15,
+              "session_id": "coco-train-203564"
+            },
+            {
+              "ar_token": 18595,
+              "arm_token": 4158,
+              "id": "concurrency-16-r0-000045",
+              "offset": 4,
+              "session_id": "coco-train-202658"
+            },
+            {
+              "ar_token": 389,
+              "arm_token": 11,
+              "id": "concurrency-16-r0-000046",
+              "offset": 23,
+              "session_id": "chartqa-train-270"
+            },
+            {
+              "ar_token": 42235,
+              "arm_token": 11499,
+              "id": "concurrency-16-r0-000052",
+              "offset": 21,
+              "session_id": "coco-train-459912"
+            },
+            {
+              "ar_token": 6176,
+              "arm_token": 96301,
+              "id": "concurrency-16-r0-000054",
+              "offset": 5,
+              "session_id": "coco-train-52087"
+            },
+            {
+              "ar_token": 37535,
+              "arm_token": 76203,
+              "id": "concurrency-16-r0-000056",
+              "offset": 7,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 3460,
+              "arm_token": 3691,
+              "id": "concurrency-16-r0-000057",
+              "offset": 17,
+              "session_id": "coco-train-203564"
+            },
+            {
+              "ar_token": 34228,
+              "arm_token": 30188,
+              "id": "concurrency-16-r0-000058",
+              "offset": 11,
+              "session_id": "coco-train-560591"
+            },
+            {
+              "ar_token": 3897,
+              "arm_token": 9487,
+              "id": "concurrency-16-r0-000059",
+              "offset": 3,
+              "session_id": "chartqa-train-130"
+            },
+            {
+              "ar_token": 369,
+              "arm_token": 389,
+              "id": "concurrency-16-r0-000060",
+              "offset": 11,
+              "session_id": "chartqa-train-10"
+            },
+            {
+              "ar_token": 11699,
+              "arm_token": 30083,
+              "id": "concurrency-16-r0-000061",
+              "offset": 18,
+              "session_id": "coco-train-202658"
+            }
+          ],
+          "incomparable": [],
+          "native_after": {
+            "max_total_num_tokens": 84256,
+            "memory_usage": {
+              "graph": {
+                "decode": 0.0,
+                "draft_decode": 0.0,
+                "draft_extend": 0.0,
+                "draft_prefill": 0.0,
+                "prefill": 0.0,
+                "target_verify": 0.0
+              },
+              "kvcache": 11.573,
+              "startup_available": 16.834,
+              "token_capacity": 84256,
+              "token_capacity_swa": null,
+              "weight": 16.52
+            },
+            "velaserve": {
+              "borrowed_pages_alias_target_storage": true,
+              "live_requests": 0,
+              "max_proposal_batch": 16,
+              "peak_proposal_borrowed_visual_tokens": 3996,
+              "peak_proposal_text_tokens": 570,
+              "proposal_calls": 764,
+              "stock_draft_kv_pool_allocated": false,
+              "stock_draft_kv_pool_bytes": 0,
+              "text_kv_bytes": 0,
+              "text_tokens": 0
+            }
+          },
+          "offered": 64,
+          "output_tokens_per_second": 268.77198223178254,
+          "peak_client_in_flight": 16,
+          "proposal_calls": 55,
+          "rejected": 0,
+          "same_prompt_distinct_outputs": {
+            "chartqa-train-10": 2,
+            "chartqa-train-130": 2,
+            "chartqa-train-262": 1,
+            "chartqa-train-270": 3,
+            "chartqa-train-272": 1,
+            "chartqa-train-512": 1,
+            "coco-train-133680": 2,
+            "coco-train-141172": 1,
+            "coco-train-202658": 3,
+            "coco-train-203564": 3,
+            "coco-train-232223": 2,
+            "coco-train-459912": 2,
+            "coco-train-505386": 1,
+            "coco-train-507362": 1,
+            "coco-train-52087": 3,
+            "coco-train-560591": 2
+          },
+          "speculative": {
+            "acceptance_rate": 0.21912632821723732,
+            "accepted": 928,
+            "missing_requests": 0,
+            "observed_requests": 64,
+            "proposed": 4235,
+            "rounds": 605,
+            "status": "complete"
+          },
+          "timed_out": 0,
+          "token_exact_vs_ar": 36,
+          "tpot_ms": {
+            "mean": 44.461129874790736,
+            "n": 64,
+            "p50": 36.358898505568504,
+            "p95": 99.71166524388221,
+            "p99": 114.1762669522153
+          },
+          "ttft_ms": {
+            "mean": 354.4254963635467,
+            "n": 64,
+            "p50": 362.9394890740514,
+            "p95": 767.7294751629233,
+            "p99": 767.7383342944086
+          }
+        },
+        "projected": {
+          "accepted_drafts_per_round": 1.8845437616387337,
+          "completed": 64,
+          "completed_output_tokens": 1536,
+          "e2e_ms": {
+            "mean": 1212.645299936412,
+            "n": 64,
+            "p50": 930.5280465632677,
+            "p95": 2425.65214112401,
+            "p99": 2618.18598004058
+          },
+          "failed": 0,
+          "first_differences": [
+            {
+              "ar_token": 11,
+              "arm_token": 3729,
+              "id": "concurrency-16-r0-000000",
+              "offset": 11,
+              "session_id": "coco-train-507362"
+            },
+            {
+              "ar_token": 1790,
+              "arm_token": 29388,
+              "id": "concurrency-16-r0-000003",
+              "offset": 10,
+              "session_id": "coco-train-133680"
+            },
+            {
+              "ar_token": 42235,
+              "arm_token": 11499,
+              "id": "concurrency-16-r0-000004",
+              "offset": 21,
+              "session_id": "coco-train-459912"
+            },
+            {
+              "ar_token": 304,
+              "arm_token": 374,
+              "id": "concurrency-16-r0-000006",
+              "offset": 2,
+              "session_id": "coco-train-52087"
+            },
+            {
+              "ar_token": 47394,
+              "arm_token": 24860,
+              "id": "concurrency-16-r0-000008",
+              "offset": 1,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 389,
+              "arm_token": 369,
+              "id": "concurrency-16-r0-000012",
+              "offset": 11,
+              "session_id": "chartqa-train-10"
+            },
+            {
+              "ar_token": 18595,
+              "arm_token": 4158,
+              "id": "concurrency-16-r0-000013",
+              "offset": 4,
+              "session_id": "coco-train-202658"
+            },
+            {
+              "ar_token": 389,
+              "arm_token": 11,
+              "id": "concurrency-16-r0-000014",
+              "offset": 23,
+              "session_id": "chartqa-train-270"
+            },
+            {
+              "ar_token": 304,
+              "arm_token": 12233,
+              "id": "concurrency-16-r0-000019",
+              "offset": 2,
+              "session_id": "coco-train-133680"
+            },
+            {
+              "ar_token": 429,
+              "arm_token": 504,
+              "id": "concurrency-16-r0-000022",
+              "offset": 14,
+              "session_id": "coco-train-52087"
+            },
+            {
+              "ar_token": 39772,
+              "arm_token": 1526,
+              "id": "concurrency-16-r0-000024",
+              "offset": 8,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 3897,
+              "arm_token": 9487,
+              "id": "concurrency-16-r0-000027",
+              "offset": 3,
+              "session_id": "chartqa-train-130"
+            },
+            {
+              "ar_token": 369,
+              "arm_token": 389,
+              "id": "concurrency-16-r0-000028",
+              "offset": 11,
+              "session_id": "chartqa-train-10"
+            },
+            {
+              "ar_token": 3421,
+              "arm_token": 26334,
+              "id": "concurrency-16-r0-000029",
+              "offset": 16,
+              "session_id": "coco-train-202658"
+            },
+            {
+              "ar_token": 23925,
+              "arm_token": 10078,
+              "id": "concurrency-16-r0-000034",
+              "offset": 7,
+              "session_id": "coco-train-505386"
+            },
+            {
+              "ar_token": 1790,
+              "arm_token": 29388,
+              "id": "concurrency-16-r0-000035",
+              "offset": 10,
+              "session_id": "coco-train-133680"
+            },
+            {
+              "ar_token": 42235,
+              "arm_token": 11499,
+              "id": "concurrency-16-r0-000036",
+              "offset": 21,
+              "session_id": "coco-train-459912"
+            },
+            {
+              "ar_token": 304,
+              "arm_token": 374,
+              "id": "concurrency-16-r0-000038",
+              "offset": 2,
+              "session_id": "coco-train-52087"
+            },
+            {
+              "ar_token": 24860,
+              "arm_token": 47394,
+              "id": "concurrency-16-r0-000040",
+              "offset": 1,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 3897,
+              "arm_token": 9487,
+              "id": "concurrency-16-r0-000043",
+              "offset": 3,
+              "session_id": "chartqa-train-130"
+            },
+            {
+              "ar_token": 369,
+              "arm_token": 389,
+              "id": "concurrency-16-r0-000044",
+              "offset": 11,
+              "session_id": "chartqa-train-10"
+            },
+            {
+              "ar_token": 42235,
+              "arm_token": 11499,
+              "id": "concurrency-16-r0-000052",
+              "offset": 21,
+              "session_id": "coco-train-459912"
+            },
+            {
+              "ar_token": 6176,
+              "arm_token": 96301,
+              "id": "concurrency-16-r0-000054",
+              "offset": 5,
+              "session_id": "coco-train-52087"
+            },
+            {
+              "ar_token": 24860,
+              "arm_token": 47394,
+              "id": "concurrency-16-r0-000056",
+              "offset": 1,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 34228,
+              "arm_token": 30188,
+              "id": "concurrency-16-r0-000058",
+              "offset": 11,
+              "session_id": "coco-train-560591"
+            },
+            {
+              "ar_token": 3897,
+              "arm_token": 9487,
+              "id": "concurrency-16-r0-000059",
+              "offset": 3,
+              "session_id": "chartqa-train-130"
+            },
+            {
+              "ar_token": 369,
+              "arm_token": 389,
+              "id": "concurrency-16-r0-000060",
+              "offset": 11,
+              "session_id": "chartqa-train-10"
+            },
+            {
+              "ar_token": 3421,
+              "arm_token": 26334,
+              "id": "concurrency-16-r0-000061",
+              "offset": 16,
+              "session_id": "coco-train-202658"
+            }
+          ],
+          "incomparable": [],
+          "native_after": {
+            "max_total_num_tokens": 83936,
+            "memory_usage": {
+              "graph": {
+                "decode": 0.0,
+                "draft_decode": 0.0,
+                "draft_extend": 0.0,
+                "draft_prefill": 0.0,
+                "prefill": 0.0,
+                "target_verify": 0.0
+              },
+              "kvcache": 11.529,
+              "startup_available": 15.897,
+              "token_capacity": 83936,
+              "token_capacity_swa": null,
+              "weight": 16.52
+            }
+          },
+          "offered": 64,
+          "output_tokens_per_second": 309.02949490324005,
+          "peak_client_in_flight": 16,
+          "rejected": 0,
+          "same_prompt_distinct_outputs": {
+            "chartqa-train-10": 2,
+            "chartqa-train-130": 2,
+            "chartqa-train-262": 1,
+            "chartqa-train-270": 3,
+            "chartqa-train-272": 1,
+            "chartqa-train-512": 1,
+            "coco-train-133680": 2,
+            "coco-train-141172": 1,
+            "coco-train-202658": 3,
+            "coco-train-203564": 1,
+            "coco-train-232223": 2,
+            "coco-train-459912": 2,
+            "coco-train-505386": 2,
+            "coco-train-507362": 1,
+            "coco-train-52087": 3,
+            "coco-train-560591": 2
+          },
+          "speculative": {
+            "acceptance_rate": 0.26922053737696194,
+            "accepted": 1012,
+            "missing_requests": 0,
+            "observed_requests": 64,
+            "proposed": 3759,
+            "rounds": 537,
+            "status": "complete"
+          },
+          "timed_out": 0,
+          "token_exact_vs_ar": 36,
+          "tpot_ms": {
+            "mean": 42.32541484247043,
+            "n": 64,
+            "p50": 34.1458222626344,
+            "p95": 84.57174152135849,
+            "p99": 103.03648117524773
+          },
+          "ttft_ms": {
+            "mean": 239.16075855959207,
+            "n": 64,
+            "p50": 195.7038203254342,
+            "p95": 561.5598077885807,
+            "p99": 561.5731849707663
+          }
+        }
+      },
+      "repeat": 0,
+      "workload": "concurrency-16"
+    },
+    {
+      "arms": {
+        "ar": {
+          "completed": 64,
+          "completed_output_tokens": 1536,
+          "e2e_ms": {
+            "mean": 1543.557297467487,
+            "n": 64,
+            "p50": 1543.5484005138278,
+            "p95": 1549.0680297836661,
+            "p99": 1549.168339818716
+          },
+          "failed": 0,
+          "first_differences": [],
+          "incomparable": [],
+          "native_after": {
+            "max_total_num_tokens": 100944,
+            "memory_usage": {
+              "graph": {
+                "decode": 0.0,
+                "draft_decode": 0.0,
+                "draft_extend": 0.0,
+                "draft_prefill": 0.0,
+                "prefill": 0.0,
+                "target_verify": 0.0
+              },
+              "kvcache": 13.865,
+              "startup_available": 16.444,
+              "token_capacity": 100944,
+              "token_capacity_swa": null,
+              "weight": 16.52
+            }
+          },
+          "offered": 64,
+          "output_tokens_per_second": 496.4752570149591,
+          "peak_client_in_flight": 32,
+          "rejected": 0,
+          "same_prompt_distinct_outputs": {
+            "chartqa-train-10": 3,
+            "chartqa-train-130": 1,
+            "chartqa-train-262": 1,
+            "chartqa-train-270": 1,
+            "chartqa-train-272": 1,
+            "chartqa-train-512": 1,
+            "coco-train-133680": 2,
+            "coco-train-141172": 1,
+            "coco-train-202658": 3,
+            "coco-train-203564": 1,
+            "coco-train-232223": 3,
+            "coco-train-459912": 2,
+            "coco-train-505386": 1,
+            "coco-train-507362": 1,
+            "coco-train-52087": 2,
+            "coco-train-560591": 1
+          },
+          "speculative": {
+            "missing_requests": 64,
+            "observed_requests": 0,
+            "status": "unavailable"
+          },
+          "timed_out": 0,
+          "token_exact_vs_ar": 64,
+          "tpot_ms": {
+            "mean": 35.85258553452466,
+            "n": 64,
+            "p50": 34.02641974389553,
+            "p95": 52.65672823171253,
+            "p99": 54.48752198449294
+          },
+          "ttft_ms": {
+            "mean": 718.9478301734198,
+            "n": 64,
+            "p50": 762.8018837422132,
+            "p95": 999.9160721898079,
+            "p99": 1000.2599276788533
+          }
+        },
+        "borrowed": {
+          "accepted_drafts_per_round": 1.5406301824212272,
+          "completed": 64,
+          "completed_output_tokens": 1536,
+          "e2e_ms": {
+            "mean": 1625.1495837059338,
+            "n": 64,
+            "p50": 1634.5565393567085,
+            "p95": 2398.8403907977045,
+            "p99": 2898.1783650629222
+          },
+          "failed": 0,
+          "first_differences": [
+            {
+              "ar_token": 10078,
+              "arm_token": 23925,
+              "id": "concurrency-32-r0-000002",
+              "offset": 7,
+              "session_id": "coco-train-505386"
+            },
+            {
+              "ar_token": 304,
+              "arm_token": 12233,
+              "id": "concurrency-32-r0-000003",
+              "offset": 2,
+              "session_id": "coco-train-133680"
+            },
+            {
+              "ar_token": 279,
+              "arm_token": 3015,
+              "id": "concurrency-32-r0-000006",
+              "offset": 14,
+              "session_id": "coco-train-52087"
+            },
+            {
+              "ar_token": 37535,
+              "arm_token": 76203,
+              "id": "concurrency-32-r0-000008",
+              "offset": 7,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 448,
+              "arm_token": 16445,
+              "id": "concurrency-32-r0-000009",
+              "offset": 15,
+              "session_id": "coco-train-203564"
+            },
+            {
+              "ar_token": 389,
+              "arm_token": 369,
+              "id": "concurrency-32-r0-000012",
+              "offset": 11,
+              "session_id": "chartqa-train-10"
+            },
+            {
+              "ar_token": 389,
+              "arm_token": 11,
+              "id": "concurrency-32-r0-000014",
+              "offset": 23,
+              "session_id": "chartqa-train-270"
+            },
+            {
+              "ar_token": 10078,
+              "arm_token": 23925,
+              "id": "concurrency-32-r0-000018",
+              "offset": 7,
+              "session_id": "coco-train-505386"
+            },
+            {
+              "ar_token": 11499,
+              "arm_token": 42235,
+              "id": "concurrency-32-r0-000020",
+              "offset": 21,
+              "session_id": "coco-train-459912"
+            },
+            {
+              "ar_token": 279,
+              "arm_token": 3015,
+              "id": "concurrency-32-r0-000022",
+              "offset": 14,
+              "session_id": "coco-train-52087"
+            },
+            {
+              "ar_token": 47394,
+              "arm_token": 24860,
+              "id": "concurrency-32-r0-000024",
+              "offset": 1,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 3460,
+              "arm_token": 3691,
+              "id": "concurrency-32-r0-000025",
+              "offset": 17,
+              "session_id": "coco-train-203564"
+            },
+            {
+              "ar_token": 369,
+              "arm_token": 389,
+              "id": "concurrency-32-r0-000028",
+              "offset": 11,
+              "session_id": "chartqa-train-10"
+            },
+            {
+              "ar_token": 4158,
+              "arm_token": 18595,
+              "id": "concurrency-32-r0-000029",
+              "offset": 4,
+              "session_id": "coco-train-202658"
+            },
+            {
+              "ar_token": 3729,
+              "arm_token": 11,
+              "id": "concurrency-32-r0-000032",
+              "offset": 11,
+              "session_id": "coco-train-507362"
+            },
+            {
+              "ar_token": 29388,
+              "arm_token": 1790,
+              "id": "concurrency-32-r0-000035",
+              "offset": 10,
+              "session_id": "coco-train-133680"
+            },
+            {
+              "ar_token": 458,
+              "arm_token": 264,
+              "id": "concurrency-32-r0-000036",
+              "offset": 9,
+              "session_id": "coco-train-459912"
+            },
+            {
+              "ar_token": 96301,
+              "arm_token": 6176,
+              "id": "concurrency-32-r0-000038",
+              "offset": 5,
+              "session_id": "coco-train-52087"
+            },
+            {
+              "ar_token": 39772,
+              "arm_token": 1526,
+              "id": "concurrency-32-r0-000040",
+              "offset": 8,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 3460,
+              "arm_token": 3691,
+              "id": "concurrency-32-r0-000041",
+              "offset": 17,
+              "session_id": "coco-train-203564"
+            },
+            {
+              "ar_token": 374,
+              "arm_token": 320,
+              "id": "concurrency-32-r0-000044",
+              "offset": 16,
+              "session_id": "chartqa-train-10"
+            },
+            {
+              "ar_token": 77642,
+              "arm_token": 11,
+              "id": "concurrency-32-r0-000045",
+              "offset": 5,
+              "session_id": "coco-train-202658"
+            },
+            {
+              "ar_token": 11379,
+              "arm_token": 12711,
+              "id": "concurrency-32-r0-000048",
+              "offset": 19,
+              "session_id": "coco-train-507362"
+            },
+            {
+              "ar_token": 1051,
+              "arm_token": 11,
+              "id": "concurrency-32-r0-000049",
+              "offset": 8,
+              "session_id": "coco-train-141172"
+            },
+            {
+              "ar_token": 12233,
+              "arm_token": 304,
+              "id": "concurrency-32-r0-000051",
+              "offset": 2,
+              "session_id": "coco-train-133680"
+            },
+            {
+              "ar_token": 304,
+              "arm_token": 374,
+              "id": "concurrency-32-r0-000054",
+              "offset": 2,
+              "session_id": "coco-train-52087"
+            },
+            {
+              "ar_token": 47394,
+              "arm_token": 24860,
+              "id": "concurrency-32-r0-000056",
+              "offset": 1,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 3460,
+              "arm_token": 3691,
+              "id": "concurrency-32-r0-000057",
+              "offset": 17,
+              "session_id": "coco-train-203564"
+            }
+          ],
+          "incomparable": [],
+          "native_after": {
+            "max_total_num_tokens": 84256,
+            "memory_usage": {
+              "graph": {
+                "decode": 0.0,
+                "draft_decode": 0.0,
+                "draft_extend": 0.0,
+                "draft_prefill": 0.0,
+                "prefill": 0.0,
+                "target_verify": 0.0
+              },
+              "kvcache": 11.573,
+              "startup_available": 16.834,
+              "token_capacity": 84256,
+              "token_capacity_swa": null,
+              "weight": 16.52
+            },
+            "velaserve": {
+              "borrowed_pages_alias_target_storage": true,
+              "live_requests": 0,
+              "max_proposal_batch": 32,
+              "peak_proposal_borrowed_visual_tokens": 7769,
+              "peak_proposal_text_tokens": 1147,
+              "proposal_calls": 789,
+              "stock_draft_kv_pool_allocated": false,
+              "stock_draft_kv_pool_bytes": 0,
+              "text_kv_bytes": 0,
+              "text_tokens": 0
+            }
+          },
+          "offered": 64,
+          "output_tokens_per_second": 448.0622717409712,
+          "peak_client_in_flight": 32,
+          "proposal_calls": 25,
+          "rejected": 0,
+          "same_prompt_distinct_outputs": {
+            "chartqa-train-10": 2,
+            "chartqa-train-130": 1,
+            "chartqa-train-262": 1,
+            "chartqa-train-270": 2,
+            "chartqa-train-272": 1,
+            "chartqa-train-512": 1,
+            "coco-train-133680": 3,
+            "coco-train-141172": 2,
+            "coco-train-202658": 3,
+            "coco-train-203564": 2,
+            "coco-train-232223": 3,
+            "coco-train-459912": 3,
+            "coco-train-505386": 2,
+            "coco-train-507362": 3,
+            "coco-train-52087": 2,
+            "coco-train-560591": 1
+          },
+          "speculative": {
+            "acceptance_rate": 0.2200900260601753,
+            "accepted": 929,
+            "missing_requests": 0,
+            "observed_requests": 64,
+            "proposed": 4221,
+            "rounds": 603,
+            "status": "complete"
+          },
+          "timed_out": 0,
+          "token_exact_vs_ar": 36,
+          "tpot_ms": {
+            "mean": 48.68872644906135,
+            "n": 64,
+            "p50": 46.775363345185056,
+            "p95": 83.80657668508906,
+            "p99": 101.38069835450982
+          },
+          "ttft_ms": {
+            "mean": 505.3088753775228,
+            "n": 64,
+            "p50": 379.92066517472267,
+            "p95": 980.5358853191137,
+            "p99": 980.5681627430022
+          }
+        },
+        "projected": {
+          "accepted_drafts_per_round": 1.9636711281070747,
+          "completed": 64,
+          "completed_output_tokens": 1536,
+          "e2e_ms": {
+            "mean": 1402.9187058913521,
+            "n": 64,
+            "p50": 1346.8311242759228,
+            "p95": 2236.4615340717132,
+            "p99": 2246.6469863802195
+          },
+          "failed": 0,
+          "first_differences": [
+            {
+              "ar_token": 10078,
+              "arm_token": 23925,
+              "id": "concurrency-32-r0-000002",
+              "offset": 7,
+              "session_id": "coco-train-505386"
+            },
+            {
+              "ar_token": 304,
+              "arm_token": 12233,
+              "id": "concurrency-32-r0-000003",
+              "offset": 2,
+              "session_id": "coco-train-133680"
+            },
+            {
+              "ar_token": 42235,
+              "arm_token": 11499,
+              "id": "concurrency-32-r0-000004",
+              "offset": 21,
+              "session_id": "coco-train-459912"
+            },
+            {
+              "ar_token": 6176,
+              "arm_token": 96301,
+              "id": "concurrency-32-r0-000006",
+              "offset": 5,
+              "session_id": "coco-train-52087"
+            },
+            {
+              "ar_token": 24860,
+              "arm_token": 47394,
+              "id": "concurrency-32-r0-000008",
+              "offset": 1,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 389,
+              "arm_token": 369,
+              "id": "concurrency-32-r0-000012",
+              "offset": 11,
+              "session_id": "chartqa-train-10"
+            },
+            {
+              "ar_token": 10078,
+              "arm_token": 23925,
+              "id": "concurrency-32-r0-000018",
+              "offset": 7,
+              "session_id": "coco-train-505386"
+            },
+            {
+              "ar_token": 279,
+              "arm_token": 3015,
+              "id": "concurrency-32-r0-000022",
+              "offset": 14,
+              "session_id": "coco-train-52087"
+            },
+            {
+              "ar_token": 4158,
+              "arm_token": 18595,
+              "id": "concurrency-32-r0-000029",
+              "offset": 4,
+              "session_id": "coco-train-202658"
+            },
+            {
+              "ar_token": 8251,
+              "arm_token": 6006,
+              "id": "concurrency-32-r0-000033",
+              "offset": 12,
+              "session_id": "coco-train-141172"
+            },
+            {
+              "ar_token": 10078,
+              "arm_token": 23925,
+              "id": "concurrency-32-r0-000034",
+              "offset": 7,
+              "session_id": "coco-train-505386"
+            },
+            {
+              "ar_token": 304,
+              "arm_token": 12233,
+              "id": "concurrency-32-r0-000035",
+              "offset": 2,
+              "session_id": "coco-train-133680"
+            },
+            {
+              "ar_token": 11499,
+              "arm_token": 42235,
+              "id": "concurrency-32-r0-000036",
+              "offset": 21,
+              "session_id": "coco-train-459912"
+            },
+            {
+              "ar_token": 96301,
+              "arm_token": 6176,
+              "id": "concurrency-32-r0-000038",
+              "offset": 5,
+              "session_id": "coco-train-52087"
+            },
+            {
+              "ar_token": 39772,
+              "arm_token": 1526,
+              "id": "concurrency-32-r0-000040",
+              "offset": 8,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 3460,
+              "arm_token": 3691,
+              "id": "concurrency-32-r0-000041",
+              "offset": 17,
+              "session_id": "coco-train-203564"
+            },
+            {
+              "ar_token": 374,
+              "arm_token": 320,
+              "id": "concurrency-32-r0-000044",
+              "offset": 16,
+              "session_id": "chartqa-train-10"
+            },
+            {
+              "ar_token": 4158,
+              "arm_token": 18595,
+              "id": "concurrency-32-r0-000045",
+              "offset": 4,
+              "session_id": "coco-train-202658"
+            },
+            {
+              "ar_token": 11379,
+              "arm_token": 12711,
+              "id": "concurrency-32-r0-000048",
+              "offset": 19,
+              "session_id": "coco-train-507362"
+            },
+            {
+              "ar_token": 8251,
+              "arm_token": 6006,
+              "id": "concurrency-32-r0-000049",
+              "offset": 12,
+              "session_id": "coco-train-141172"
+            },
+            {
+              "ar_token": 10078,
+              "arm_token": 23925,
+              "id": "concurrency-32-r0-000050",
+              "offset": 7,
+              "session_id": "coco-train-505386"
+            },
+            {
+              "ar_token": 6176,
+              "arm_token": 96301,
+              "id": "concurrency-32-r0-000054",
+              "offset": 5,
+              "session_id": "coco-train-52087"
+            },
+            {
+              "ar_token": 47394,
+              "arm_token": 24860,
+              "id": "concurrency-32-r0-000056",
+              "offset": 1,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 3460,
+              "arm_token": 3691,
+              "id": "concurrency-32-r0-000057",
+              "offset": 17,
+              "session_id": "coco-train-203564"
+            },
+            {
+              "ar_token": 320,
+              "arm_token": 374,
+              "id": "concurrency-32-r0-000060",
+              "offset": 16,
+              "session_id": "chartqa-train-10"
+            },
+            {
+              "ar_token": 4158,
+              "arm_token": 18595,
+              "id": "concurrency-32-r0-000061",
+              "offset": 4,
+              "session_id": "coco-train-202658"
+            }
+          ],
+          "incomparable": [],
+          "native_after": {
+            "max_total_num_tokens": 83936,
+            "memory_usage": {
+              "graph": {
+                "decode": 0.0,
+                "draft_decode": 0.0,
+                "draft_extend": 0.0,
+                "draft_prefill": 0.0,
+                "prefill": 0.0,
+                "target_verify": 0.0
+              },
+              "kvcache": 11.529,
+              "startup_available": 15.897,
+              "token_capacity": 83936,
+              "token_capacity_swa": null,
+              "weight": 16.52
+            }
+          },
+          "offered": 64,
+          "output_tokens_per_second": 522.5325607019585,
+          "peak_client_in_flight": 32,
+          "rejected": 0,
+          "same_prompt_distinct_outputs": {
+            "chartqa-train-10": 2,
+            "chartqa-train-130": 1,
+            "chartqa-train-262": 1,
+            "chartqa-train-270": 1,
+            "chartqa-train-272": 1,
+            "chartqa-train-512": 1,
+            "coco-train-133680": 2,
+            "coco-train-141172": 2,
+            "coco-train-202658": 1,
+            "coco-train-203564": 2,
+            "coco-train-232223": 2,
+            "coco-train-459912": 2,
+            "coco-train-505386": 1,
+            "coco-train-507362": 2,
+            "coco-train-52087": 3,
+            "coco-train-560591": 1
+          },
+          "speculative": {
+            "acceptance_rate": 0.2805244468724392,
+            "accepted": 1027,
+            "missing_requests": 0,
+            "observed_requests": 64,
+            "proposed": 3661,
+            "rounds": 523,
+            "status": "complete"
+          },
+          "timed_out": 0,
+          "token_exact_vs_ar": 38,
+          "tpot_ms": {
+            "mean": 39.51600635216733,
+            "n": 64,
+            "p50": 39.371471568618134,
+            "p95": 76.06284346674448,
+            "p99": 83.17984165785751
+          },
+          "ttft_ms": {
+            "mean": 494.0505597915035,
+            "n": 64,
+            "p50": 392.8146120160818,
+            "p95": 960.3831349872046,
+            "p99": 979.8408483713865
+          }
+        }
+      },
+      "repeat": 0,
+      "workload": "concurrency-32"
+    },
+    {
+      "arms": {
+        "ar": {
+          "completed": 64,
+          "completed_output_tokens": 1536,
+          "e2e_ms": {
+            "mean": 2495.88466406567,
+            "n": 64,
+            "p50": 2495.8098772913218,
+            "p95": 2502.005830127746,
+            "p99": 2502.104934193194
+          },
+          "failed": 0,
+          "first_differences": [],
+          "incomparable": [],
+          "native_after": {
+            "max_total_num_tokens": 100944,
+            "memory_usage": {
+              "graph": {
+                "decode": 0.0,
+                "draft_decode": 0.0,
+                "draft_extend": 0.0,
+                "draft_prefill": 0.0,
+                "prefill": 0.0,
+                "target_verify": 0.0
+              },
+              "kvcache": 13.865,
+              "startup_available": 16.444,
+              "token_capacity": 100944,
+              "token_capacity_swa": null,
+              "weight": 16.52
+            }
+          },
+          "offered": 64,
+          "output_tokens_per_second": 613.7031100782044,
+          "peak_client_in_flight": 64,
+          "rejected": 0,
+          "same_prompt_distinct_outputs": {
+            "chartqa-train-10": 1,
+            "chartqa-train-130": 1,
+            "chartqa-train-262": 1,
+            "chartqa-train-270": 2,
+            "chartqa-train-272": 1,
+            "chartqa-train-512": 1,
+            "coco-train-133680": 2,
+            "coco-train-141172": 2,
+            "coco-train-202658": 2,
+            "coco-train-203564": 1,
+            "coco-train-232223": 1,
+            "coco-train-459912": 2,
+            "coco-train-505386": 1,
+            "coco-train-507362": 2,
+            "coco-train-52087": 3,
+            "coco-train-560591": 1
+          },
+          "speculative": {
+            "missing_requests": 64,
+            "observed_requests": 0,
+            "status": "unavailable"
+          },
+          "timed_out": 0,
+          "token_exact_vs_ar": 64,
+          "tpot_ms": {
+            "mean": 55.09362877321268,
+            "n": 64,
+            "p50": 57.73998254343219,
+            "p95": 86.42135666602331,
+            "p99": 86.97030246338765
+          },
+          "ttft_ms": {
+            "mean": 1228.7312022817787,
+            "n": 64,
+            "p50": 1165.9808736294508,
+            "p95": 1871.7345772311091,
+            "p99": 1871.8095031939447
+          }
+        },
+        "borrowed": {
+          "accepted_drafts_per_round": 1.5298013245033113,
+          "completed": 64,
+          "completed_output_tokens": 1536,
+          "e2e_ms": {
+            "mean": 2914.146810391685,
+            "n": 64,
+            "p50": 2918.0712699890137,
+            "p95": 3122.794023156166,
+            "p99": 3127.5501956790686
+          },
+          "failed": 0,
+          "first_differences": [
+            {
+              "ar_token": 12711,
+              "arm_token": 11379,
+              "id": "concurrency-64-r0-000000",
+              "offset": 19,
+              "session_id": "coco-train-507362"
+            },
+            {
+              "ar_token": 9777,
+              "arm_token": 323,
+              "id": "concurrency-64-r0-000001",
+              "offset": 2,
+              "session_id": "coco-train-141172"
+            },
+            {
+              "ar_token": 304,
+              "arm_token": 12233,
+              "id": "concurrency-64-r0-000003",
+              "offset": 2,
+              "session_id": "coco-train-133680"
+            },
+            {
+              "ar_token": 11499,
+              "arm_token": 42235,
+              "id": "concurrency-64-r0-000004",
+              "offset": 21,
+              "session_id": "coco-train-459912"
+            },
+            {
+              "ar_token": 304,
+              "arm_token": 374,
+              "id": "concurrency-64-r0-000006",
+              "offset": 2,
+              "session_id": "coco-train-52087"
+            },
+            {
+              "ar_token": 448,
+              "arm_token": 16445,
+              "id": "concurrency-64-r0-000009",
+              "offset": 15,
+              "session_id": "coco-train-203564"
+            },
+            {
+              "ar_token": 21927,
+              "arm_token": 11,
+              "id": "concurrency-64-r0-000013",
+              "offset": 10,
+              "session_id": "coco-train-202658"
+            },
+            {
+              "ar_token": 11,
+              "arm_token": 3729,
+              "id": "concurrency-64-r0-000016",
+              "offset": 11,
+              "session_id": "coco-train-507362"
+            },
+            {
+              "ar_token": 11,
+              "arm_token": 1051,
+              "id": "concurrency-64-r0-000017",
+              "offset": 8,
+              "session_id": "coco-train-141172"
+            },
+            {
+              "ar_token": 10078,
+              "arm_token": 23925,
+              "id": "concurrency-64-r0-000018",
+              "offset": 7,
+              "session_id": "coco-train-505386"
+            },
+            {
+              "ar_token": 304,
+              "arm_token": 12233,
+              "id": "concurrency-64-r0-000019",
+              "offset": 2,
+              "session_id": "coco-train-133680"
+            },
+            {
+              "ar_token": 279,
+              "arm_token": 3015,
+              "id": "concurrency-64-r0-000022",
+              "offset": 13,
+              "session_id": "coco-train-52087"
+            },
+            {
+              "ar_token": 21927,
+              "arm_token": 11,
+              "id": "concurrency-64-r0-000029",
+              "offset": 10,
+              "session_id": "coco-train-202658"
+            },
+            {
+              "ar_token": 11,
+              "arm_token": 3729,
+              "id": "concurrency-64-r0-000032",
+              "offset": 11,
+              "session_id": "coco-train-507362"
+            },
+            {
+              "ar_token": 11,
+              "arm_token": 1051,
+              "id": "concurrency-64-r0-000033",
+              "offset": 8,
+              "session_id": "coco-train-141172"
+            },
+            {
+              "ar_token": 10078,
+              "arm_token": 23925,
+              "id": "concurrency-64-r0-000034",
+              "offset": 7,
+              "session_id": "coco-train-505386"
+            },
+            {
+              "ar_token": 11499,
+              "arm_token": 42235,
+              "id": "concurrency-64-r0-000036",
+              "offset": 21,
+              "session_id": "coco-train-459912"
+            },
+            {
+              "ar_token": 279,
+              "arm_token": 3015,
+              "id": "concurrency-64-r0-000038",
+              "offset": 13,
+              "session_id": "coco-train-52087"
+            },
+            {
+              "ar_token": 21927,
+              "arm_token": 11,
+              "id": "concurrency-64-r0-000045",
+              "offset": 10,
+              "session_id": "coco-train-202658"
+            },
+            {
+              "ar_token": 11,
+              "arm_token": 389,
+              "id": "concurrency-64-r0-000046",
+              "offset": 23,
+              "session_id": "chartqa-train-270"
+            },
+            {
+              "ar_token": 11,
+              "arm_token": 3729,
+              "id": "concurrency-64-r0-000048",
+              "offset": 11,
+              "session_id": "coco-train-507362"
+            },
+            {
+              "ar_token": 11,
+              "arm_token": 1051,
+              "id": "concurrency-64-r0-000049",
+              "offset": 8,
+              "session_id": "coco-train-141172"
+            },
+            {
+              "ar_token": 10078,
+              "arm_token": 23925,
+              "id": "concurrency-64-r0-000050",
+              "offset": 7,
+              "session_id": "coco-train-505386"
+            },
+            {
+              "ar_token": 374,
+              "arm_token": 304,
+              "id": "concurrency-64-r0-000054",
+              "offset": 2,
+              "session_id": "coco-train-52087"
+            },
+            {
+              "ar_token": 11,
+              "arm_token": 389,
+              "id": "concurrency-64-r0-000062",
+              "offset": 23,
+              "session_id": "chartqa-train-270"
+            }
+          ],
+          "incomparable": [],
+          "native_after": {
+            "max_total_num_tokens": 84256,
+            "memory_usage": {
+              "graph": {
+                "decode": 0.0,
+                "draft_decode": 0.0,
+                "draft_extend": 0.0,
+                "draft_prefill": 0.0,
+                "prefill": 0.0,
+                "target_verify": 0.0
+              },
+              "kvcache": 11.573,
+              "startup_available": 16.834,
+              "token_capacity": 84256,
+              "token_capacity_swa": null,
+              "weight": 16.52
+            },
+            "velaserve": {
+              "borrowed_pages_alias_target_storage": true,
+              "live_requests": 0,
+              "max_proposal_batch": 64,
+              "peak_proposal_borrowed_visual_tokens": 15096,
+              "peak_proposal_text_tokens": 2155,
+              "proposal_calls": 804,
+              "stock_draft_kv_pool_allocated": false,
+              "stock_draft_kv_pool_bytes": 0,
+              "text_kv_bytes": 0,
+              "text_tokens": 0
+            }
+          },
+          "offered": 64,
+          "output_tokens_per_second": 491.03540197550853,
+          "peak_client_in_flight": 64,
+          "proposal_calls": 15,
+          "rejected": 0,
+          "same_prompt_distinct_outputs": {
+            "chartqa-train-10": 1,
+            "chartqa-train-130": 1,
+            "chartqa-train-262": 1,
+            "chartqa-train-270": 1,
+            "chartqa-train-272": 1,
+            "chartqa-train-512": 1,
+            "coco-train-133680": 1,
+            "coco-train-141172": 2,
+            "coco-train-202658": 2,
+            "coco-train-203564": 2,
+            "coco-train-232223": 1,
+            "coco-train-459912": 1,
+            "coco-train-505386": 2,
+            "coco-train-507362": 1,
+            "coco-train-52087": 2,
+            "coco-train-560591": 1
+          },
+          "speculative": {
+            "acceptance_rate": 0.2185430463576159,
+            "accepted": 924,
+            "missing_requests": 0,
+            "observed_requests": 64,
+            "proposed": 4228,
+            "rounds": 604,
+            "status": "complete"
+          },
+          "timed_out": 0,
+          "token_exact_vs_ar": 39,
+          "tpot_ms": {
+            "mean": 72.1849518304225,
+            "n": 64,
+            "p50": 70.4091764257654,
+            "p95": 107.5009905611691,
+            "p99": 113.07970612917256
+          },
+          "ttft_ms": {
+            "mean": 1253.8929182919674,
+            "n": 64,
+            "p50": 1322.1859093755484,
+            "p95": 1916.430377587676,
+            "p99": 1916.4912393316627
+          }
+        },
+        "projected": {
+          "accepted_drafts_per_round": 1.9147727272727273,
+          "completed": 64,
+          "completed_output_tokens": 1536,
+          "e2e_ms": {
+            "mean": 2527.90479385294,
+            "n": 64,
+            "p50": 2532.359128817916,
+            "p95": 2672.7242102846503,
+            "p99": 2677.009006049484
+          },
+          "failed": 0,
+          "first_differences": [
+            {
+              "ar_token": 10078,
+              "arm_token": 23925,
+              "id": "concurrency-64-r0-000002",
+              "offset": 7,
+              "session_id": "coco-train-505386"
+            },
+            {
+              "ar_token": 304,
+              "arm_token": 12233,
+              "id": "concurrency-64-r0-000003",
+              "offset": 2,
+              "session_id": "coco-train-133680"
+            },
+            {
+              "ar_token": 11499,
+              "arm_token": 42235,
+              "id": "concurrency-64-r0-000004",
+              "offset": 21,
+              "session_id": "coco-train-459912"
+            },
+            {
+              "ar_token": 6176,
+              "arm_token": 96301,
+              "id": "concurrency-64-r0-000006",
+              "offset": 5,
+              "session_id": "coco-train-52087"
+            },
+            {
+              "ar_token": 448,
+              "arm_token": 16445,
+              "id": "concurrency-64-r0-000009",
+              "offset": 15,
+              "session_id": "coco-train-203564"
+            },
+            {
+              "ar_token": 369,
+              "arm_token": 389,
+              "id": "concurrency-64-r0-000012",
+              "offset": 11,
+              "session_id": "chartqa-train-10"
+            },
+            {
+              "ar_token": 4158,
+              "arm_token": 18595,
+              "id": "concurrency-64-r0-000013",
+              "offset": 4,
+              "session_id": "coco-train-202658"
+            },
+            {
+              "ar_token": 11,
+              "arm_token": 3729,
+              "id": "concurrency-64-r0-000016",
+              "offset": 11,
+              "session_id": "coco-train-507362"
+            },
+            {
+              "ar_token": 11,
+              "arm_token": 1051,
+              "id": "concurrency-64-r0-000017",
+              "offset": 8,
+              "session_id": "coco-train-141172"
+            },
+            {
+              "ar_token": 10078,
+              "arm_token": 23925,
+              "id": "concurrency-64-r0-000018",
+              "offset": 7,
+              "session_id": "coco-train-505386"
+            },
+            {
+              "ar_token": 304,
+              "arm_token": 12233,
+              "id": "concurrency-64-r0-000019",
+              "offset": 2,
+              "session_id": "coco-train-133680"
+            },
+            {
+              "ar_token": 42235,
+              "arm_token": 11499,
+              "id": "concurrency-64-r0-000020",
+              "offset": 21,
+              "session_id": "coco-train-459912"
+            },
+            {
+              "ar_token": 279,
+              "arm_token": 3015,
+              "id": "concurrency-64-r0-000022",
+              "offset": 13,
+              "session_id": "coco-train-52087"
+            },
+            {
+              "ar_token": 24860,
+              "arm_token": 47394,
+              "id": "concurrency-64-r0-000024",
+              "offset": 1,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 369,
+              "arm_token": 389,
+              "id": "concurrency-64-r0-000028",
+              "offset": 11,
+              "session_id": "chartqa-train-10"
+            },
+            {
+              "ar_token": 4158,
+              "arm_token": 18595,
+              "id": "concurrency-64-r0-000029",
+              "offset": 4,
+              "session_id": "coco-train-202658"
+            },
+            {
+              "ar_token": 11,
+              "arm_token": 3729,
+              "id": "concurrency-64-r0-000032",
+              "offset": 11,
+              "session_id": "coco-train-507362"
+            },
+            {
+              "ar_token": 11,
+              "arm_token": 1051,
+              "id": "concurrency-64-r0-000033",
+              "offset": 8,
+              "session_id": "coco-train-141172"
+            },
+            {
+              "ar_token": 10078,
+              "arm_token": 23925,
+              "id": "concurrency-64-r0-000034",
+              "offset": 7,
+              "session_id": "coco-train-505386"
+            },
+            {
+              "ar_token": 12233,
+              "arm_token": 304,
+              "id": "concurrency-64-r0-000035",
+              "offset": 2,
+              "session_id": "coco-train-133680"
+            },
+            {
+              "ar_token": 24860,
+              "arm_token": 47394,
+              "id": "concurrency-64-r0-000040",
+              "offset": 1,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 448,
+              "arm_token": 16445,
+              "id": "concurrency-64-r0-000041",
+              "offset": 15,
+              "session_id": "coco-train-203564"
+            },
+            {
+              "ar_token": 369,
+              "arm_token": 389,
+              "id": "concurrency-64-r0-000044",
+              "offset": 11,
+              "session_id": "chartqa-train-10"
+            },
+            {
+              "ar_token": 4158,
+              "arm_token": 18595,
+              "id": "concurrency-64-r0-000045",
+              "offset": 4,
+              "session_id": "coco-train-202658"
+            },
+            {
+              "ar_token": 11,
+              "arm_token": 389,
+              "id": "concurrency-64-r0-000046",
+              "offset": 23,
+              "session_id": "chartqa-train-270"
+            },
+            {
+              "ar_token": 11,
+              "arm_token": 3729,
+              "id": "concurrency-64-r0-000048",
+              "offset": 11,
+              "session_id": "coco-train-507362"
+            },
+            {
+              "ar_token": 11,
+              "arm_token": 1051,
+              "id": "concurrency-64-r0-000049",
+              "offset": 8,
+              "session_id": "coco-train-141172"
+            },
+            {
+              "ar_token": 10078,
+              "arm_token": 23925,
+              "id": "concurrency-64-r0-000050",
+              "offset": 7,
+              "session_id": "coco-train-505386"
+            },
+            {
+              "ar_token": 12233,
+              "arm_token": 304,
+              "id": "concurrency-64-r0-000051",
+              "offset": 2,
+              "session_id": "coco-train-133680"
+            },
+            {
+              "ar_token": 42235,
+              "arm_token": 11499,
+              "id": "concurrency-64-r0-000052",
+              "offset": 21,
+              "session_id": "coco-train-459912"
+            },
+            {
+              "ar_token": 374,
+              "arm_token": 304,
+              "id": "concurrency-64-r0-000054",
+              "offset": 2,
+              "session_id": "coco-train-52087"
+            },
+            {
+              "ar_token": 24860,
+              "arm_token": 47394,
+              "id": "concurrency-64-r0-000056",
+              "offset": 1,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 448,
+              "arm_token": 16445,
+              "id": "concurrency-64-r0-000057",
+              "offset": 15,
+              "session_id": "coco-train-203564"
+            },
+            {
+              "ar_token": 369,
+              "arm_token": 389,
+              "id": "concurrency-64-r0-000060",
+              "offset": 11,
+              "session_id": "chartqa-train-10"
+            },
+            {
+              "ar_token": 4158,
+              "arm_token": 18595,
+              "id": "concurrency-64-r0-000061",
+              "offset": 4,
+              "session_id": "coco-train-202658"
+            },
+            {
+              "ar_token": 11,
+              "arm_token": 389,
+              "id": "concurrency-64-r0-000062",
+              "offset": 23,
+              "session_id": "chartqa-train-270"
+            }
+          ],
+          "incomparable": [],
+          "native_after": {
+            "max_total_num_tokens": 83936,
+            "memory_usage": {
+              "graph": {
+                "decode": 0.0,
+                "draft_decode": 0.0,
+                "draft_extend": 0.0,
+                "draft_prefill": 0.0,
+                "prefill": 0.0,
+                "target_verify": 0.0
+              },
+              "kvcache": 11.529,
+              "startup_available": 15.897,
+              "token_capacity": 83936,
+              "token_capacity_swa": null,
+              "weight": 16.52
+            }
+          },
+          "offered": 64,
+          "output_tokens_per_second": 573.6395237686377,
+          "peak_client_in_flight": 64,
+          "rejected": 0,
+          "same_prompt_distinct_outputs": {
+            "chartqa-train-10": 1,
+            "chartqa-train-130": 1,
+            "chartqa-train-262": 1,
+            "chartqa-train-270": 1,
+            "chartqa-train-272": 1,
+            "chartqa-train-512": 1,
+            "coco-train-133680": 2,
+            "coco-train-141172": 1,
+            "coco-train-202658": 1,
+            "coco-train-203564": 2,
+            "coco-train-232223": 2,
+            "coco-train-459912": 2,
+            "coco-train-505386": 1,
+            "coco-train-507362": 2,
+            "coco-train-52087": 2,
+            "coco-train-560591": 1
+          },
+          "speculative": {
+            "acceptance_rate": 0.273538961038961,
+            "accepted": 1011,
+            "missing_requests": 0,
+            "observed_requests": 64,
+            "proposed": 3696,
+            "rounds": 528,
+            "status": "complete"
+          },
+          "timed_out": 0,
+          "token_exact_vs_ar": 28,
+          "tpot_ms": {
+            "mean": 57.62697998484921,
+            "n": 64,
+            "p50": 56.37635156998168,
+            "p95": 93.7012132662146,
+            "p99": 96.87293685648751
+          },
+          "ttft_ms": {
+            "mean": 1202.4842542014085,
+            "n": 64,
+            "p50": 1207.4785232543945,
+            "p95": 1878.6756268702447,
+            "p99": 1878.6893521435559
+          }
+        }
+      },
+      "repeat": 0,
+      "workload": "concurrency-64"
+    },
+    {
+      "arms": {
+        "ar": {
+          "completed": 64,
+          "completed_output_tokens": 1536,
+          "e2e_ms": {
+            "mean": 1040.127943502739,
+            "n": 64,
+            "p50": 1051.904265768826,
+            "p95": 1436.2999305129051,
+            "p99": 1510.667121205479
+          },
+          "failed": 0,
+          "first_differences": [],
+          "incomparable": [],
+          "native_after": {
+            "max_total_num_tokens": 100944,
+            "memory_usage": {
+              "graph": {
+                "decode": 0.0,
+                "draft_decode": 0.0,
+                "draft_extend": 0.0,
+                "draft_prefill": 0.0,
+                "prefill": 0.0,
+                "target_verify": 0.0
+              },
+              "kvcache": 13.865,
+              "startup_available": 16.444,
+              "token_capacity": 100944,
+              "token_capacity_swa": null,
+              "weight": 16.52
+            }
+          },
+          "offered": 64,
+          "output_tokens_per_second": 202.45135349548616,
+          "peak_client_in_flight": 20,
+          "rejected": 0,
+          "same_prompt_distinct_outputs": {
+            "chartqa-train-10": 1,
+            "chartqa-train-130": 2,
+            "chartqa-train-262": 1,
+            "chartqa-train-270": 3,
+            "chartqa-train-272": 1,
+            "chartqa-train-512": 1,
+            "coco-train-133680": 3,
+            "coco-train-141172": 1,
+            "coco-train-202658": 2,
+            "coco-train-203564": 1,
+            "coco-train-232223": 3,
+            "coco-train-459912": 2,
+            "coco-train-505386": 2,
+            "coco-train-507362": 1,
+            "coco-train-52087": 2,
+            "coco-train-560591": 1
+          },
+          "speculative": {
+            "missing_requests": 64,
+            "observed_requests": 0,
+            "status": "unavailable"
+          },
+          "timed_out": 0,
+          "token_exact_vs_ar": 64,
+          "tpot_ms": {
+            "mean": 40.52570364033075,
+            "n": 64,
+            "p50": 40.17723505587682,
+            "p95": 58.52834688823508,
+            "p99": 60.382021955497876
+          },
+          "ttft_ms": {
+            "mean": 108.03675977513194,
+            "n": 64,
+            "p50": 100.52208602428436,
+            "p95": 174.16603052988646,
+            "p99": 211.9040654040873
+          }
+        },
+        "borrowed": {
+          "accepted_drafts_per_round": 1.5456053067993367,
+          "completed": 64,
+          "completed_output_tokens": 1536,
+          "e2e_ms": {
+            "mean": 675.8198126335628,
+            "n": 64,
+            "p50": 637.4624036252499,
+            "p95": 1146.7553045600653,
+            "p99": 1452.0548861473799
+          },
+          "failed": 0,
+          "first_differences": [
+            {
+              "ar_token": 12233,
+              "arm_token": 304,
+              "id": "poisson-8.0-r0-000003",
+              "offset": 2,
+              "session_id": "coco-train-133680"
+            },
+            {
+              "ar_token": 279,
+              "arm_token": 3015,
+              "id": "poisson-8.0-r0-000006",
+              "offset": 13,
+              "session_id": "coco-train-52087"
+            },
+            {
+              "ar_token": 47394,
+              "arm_token": 24860,
+              "id": "poisson-8.0-r0-000008",
+              "offset": 1,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 389,
+              "arm_token": 369,
+              "id": "poisson-8.0-r0-000012",
+              "offset": 11,
+              "session_id": "chartqa-train-10"
+            },
+            {
+              "ar_token": 26334,
+              "arm_token": 3421,
+              "id": "poisson-8.0-r0-000013",
+              "offset": 16,
+              "session_id": "coco-train-202658"
+            },
+            {
+              "ar_token": 11,
+              "arm_token": 389,
+              "id": "poisson-8.0-r0-000014",
+              "offset": 23,
+              "session_id": "chartqa-train-270"
+            },
+            {
+              "ar_token": 304,
+              "arm_token": 12233,
+              "id": "poisson-8.0-r0-000019",
+              "offset": 2,
+              "session_id": "coco-train-133680"
+            },
+            {
+              "ar_token": 24860,
+              "arm_token": 47394,
+              "id": "poisson-8.0-r0-000024",
+              "offset": 1,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 1555,
+              "arm_token": 3897,
+              "id": "poisson-8.0-r0-000030",
+              "offset": 3,
+              "session_id": "chartqa-train-270"
+            },
+            {
+              "ar_token": 37535,
+              "arm_token": 76203,
+              "id": "poisson-8.0-r0-000040",
+              "offset": 7,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 21810,
+              "arm_token": 29064,
+              "id": "poisson-8.0-r0-000041",
+              "offset": 21,
+              "session_id": "coco-train-203564"
+            },
+            {
+              "ar_token": 30083,
+              "arm_token": 11699,
+              "id": "poisson-8.0-r0-000045",
+              "offset": 18,
+              "session_id": "coco-train-202658"
+            },
+            {
+              "ar_token": 1790,
+              "arm_token": 29388,
+              "id": "poisson-8.0-r0-000051",
+              "offset": 10,
+              "session_id": "coco-train-133680"
+            },
+            {
+              "ar_token": 6176,
+              "arm_token": 96301,
+              "id": "poisson-8.0-r0-000054",
+              "offset": 5,
+              "session_id": "coco-train-52087"
+            },
+            {
+              "ar_token": 11,
+              "arm_token": 2348,
+              "id": "poisson-8.0-r0-000056",
+              "offset": 8,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 34228,
+              "arm_token": 30188,
+              "id": "poisson-8.0-r0-000058",
+              "offset": 11,
+              "session_id": "coco-train-560591"
+            },
+            {
+              "ar_token": 389,
+              "arm_token": 369,
+              "id": "poisson-8.0-r0-000060",
+              "offset": 11,
+              "session_id": "chartqa-train-10"
+            },
+            {
+              "ar_token": 1555,
+              "arm_token": 3897,
+              "id": "poisson-8.0-r0-000062",
+              "offset": 3,
+              "session_id": "chartqa-train-270"
+            }
+          ],
+          "incomparable": [],
+          "native_after": {
+            "max_total_num_tokens": 84256,
+            "memory_usage": {
+              "graph": {
+                "decode": 0.0,
+                "draft_decode": 0.0,
+                "draft_extend": 0.0,
+                "draft_prefill": 0.0,
+                "prefill": 0.0,
+                "target_verify": 0.0
+              },
+              "kvcache": 11.573,
+              "startup_available": 16.834,
+              "token_capacity": 84256,
+              "token_capacity_swa": null,
+              "weight": 16.52
+            },
+            "velaserve": {
+              "borrowed_pages_alias_target_storage": true,
+              "live_requests": 0,
+              "max_proposal_batch": 64,
+              "peak_proposal_borrowed_visual_tokens": 15096,
+              "peak_proposal_text_tokens": 2155,
+              "proposal_calls": 928,
+              "stock_draft_kv_pool_allocated": false,
+              "stock_draft_kv_pool_bytes": 0,
+              "text_kv_bytes": 0,
+              "text_tokens": 0
+            }
+          },
+          "offered": 64,
+          "output_tokens_per_second": 207.7596440165984,
+          "peak_client_in_flight": 15,
+          "proposal_calls": 124,
+          "rejected": 0,
+          "same_prompt_distinct_outputs": {
+            "chartqa-train-10": 2,
+            "chartqa-train-130": 2,
+            "chartqa-train-262": 1,
+            "chartqa-train-270": 2,
+            "chartqa-train-272": 1,
+            "chartqa-train-512": 1,
+            "coco-train-133680": 3,
+            "coco-train-141172": 1,
+            "coco-train-202658": 3,
+            "coco-train-203564": 2,
+            "coco-train-232223": 4,
+            "coco-train-459912": 2,
+            "coco-train-505386": 2,
+            "coco-train-507362": 1,
+            "coco-train-52087": 2,
+            "coco-train-560591": 2
+          },
+          "speculative": {
+            "acceptance_rate": 0.22080075811419095,
+            "accepted": 932,
+            "missing_requests": 0,
+            "observed_requests": 64,
+            "proposed": 4221,
+            "rounds": 603,
+            "status": "complete"
+          },
+          "timed_out": 0,
+          "token_exact_vs_ar": 46,
+          "tpot_ms": {
+            "mean": 24.204706985746387,
+            "n": 64,
+            "p50": 21.221776168955408,
+            "p95": 44.80435423876927,
+            "p99": 56.64197821817968
+          },
+          "ttft_ms": {
+            "mean": 119.11155196139589,
+            "n": 64,
+            "p50": 107.63231664896011,
+            "p95": 190.23778922855848,
+            "p99": 214.47707656770945
+          }
+        },
+        "projected": {
+          "accepted_drafts_per_round": 1.9334600760456273,
+          "completed": 64,
+          "completed_output_tokens": 1536,
+          "e2e_ms": {
+            "mean": 558.5721467214171,
+            "n": 64,
+            "p50": 535.8119513839483,
+            "p95": 925.4832283593714,
+            "p99": 977.6975847780704
+          },
+          "failed": 0,
+          "first_differences": [
+            {
+              "ar_token": 12233,
+              "arm_token": 304,
+              "id": "poisson-8.0-r0-000003",
+              "offset": 2,
+              "session_id": "coco-train-133680"
+            },
+            {
+              "ar_token": 42235,
+              "arm_token": 11499,
+              "id": "poisson-8.0-r0-000004",
+              "offset": 21,
+              "session_id": "coco-train-459912"
+            },
+            {
+              "ar_token": 39772,
+              "arm_token": 1526,
+              "id": "poisson-8.0-r0-000008",
+              "offset": 8,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 448,
+              "arm_token": 16445,
+              "id": "poisson-8.0-r0-000009",
+              "offset": 15,
+              "session_id": "coco-train-203564"
+            },
+            {
+              "ar_token": 9487,
+              "arm_token": 3897,
+              "id": "poisson-8.0-r0-000011",
+              "offset": 3,
+              "session_id": "chartqa-train-130"
+            },
+            {
+              "ar_token": 304,
+              "arm_token": 12233,
+              "id": "poisson-8.0-r0-000019",
+              "offset": 2,
+              "session_id": "coco-train-133680"
+            },
+            {
+              "ar_token": 24860,
+              "arm_token": 47394,
+              "id": "poisson-8.0-r0-000024",
+              "offset": 1,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 1555,
+              "arm_token": 3897,
+              "id": "poisson-8.0-r0-000030",
+              "offset": 3,
+              "session_id": "chartqa-train-270"
+            },
+            {
+              "ar_token": 24860,
+              "arm_token": 47394,
+              "id": "poisson-8.0-r0-000040",
+              "offset": 1,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 21810,
+              "arm_token": 29064,
+              "id": "poisson-8.0-r0-000041",
+              "offset": 21,
+              "session_id": "coco-train-203564"
+            },
+            {
+              "ar_token": 389,
+              "arm_token": 369,
+              "id": "poisson-8.0-r0-000044",
+              "offset": 11,
+              "session_id": "chartqa-train-10"
+            },
+            {
+              "ar_token": 389,
+              "arm_token": 11,
+              "id": "poisson-8.0-r0-000046",
+              "offset": 23,
+              "session_id": "chartqa-train-270"
+            },
+            {
+              "ar_token": 9777,
+              "arm_token": 323,
+              "id": "poisson-8.0-r0-000049",
+              "offset": 2,
+              "session_id": "coco-train-141172"
+            },
+            {
+              "ar_token": 37535,
+              "arm_token": 76203,
+              "id": "poisson-8.0-r0-000056",
+              "offset": 7,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 389,
+              "arm_token": 369,
+              "id": "poisson-8.0-r0-000060",
+              "offset": 11,
+              "session_id": "chartqa-train-10"
+            },
+            {
+              "ar_token": 1555,
+              "arm_token": 3897,
+              "id": "poisson-8.0-r0-000062",
+              "offset": 3,
+              "session_id": "chartqa-train-270"
+            }
+          ],
+          "incomparable": [],
+          "native_after": {
+            "max_total_num_tokens": 83936,
+            "memory_usage": {
+              "graph": {
+                "decode": 0.0,
+                "draft_decode": 0.0,
+                "draft_extend": 0.0,
+                "draft_prefill": 0.0,
+                "prefill": 0.0,
+                "target_verify": 0.0
+              },
+              "kvcache": 11.529,
+              "startup_available": 15.897,
+              "token_capacity": 83936,
+              "token_capacity_swa": null,
+              "weight": 16.52
+            }
+          },
+          "offered": 64,
+          "output_tokens_per_second": 209.64123889336466,
+          "peak_client_in_flight": 15,
+          "rejected": 0,
+          "same_prompt_distinct_outputs": {
+            "chartqa-train-10": 2,
+            "chartqa-train-130": 1,
+            "chartqa-train-262": 1,
+            "chartqa-train-270": 2,
+            "chartqa-train-272": 1,
+            "chartqa-train-512": 1,
+            "coco-train-133680": 3,
+            "coco-train-141172": 2,
+            "coco-train-202658": 2,
+            "coco-train-203564": 3,
+            "coco-train-232223": 2,
+            "coco-train-459912": 2,
+            "coco-train-505386": 2,
+            "coco-train-507362": 1,
+            "coco-train-52087": 2,
+            "coco-train-560591": 1
+          },
+          "speculative": {
+            "acceptance_rate": 0.2762085822922325,
+            "accepted": 1017,
+            "missing_requests": 0,
+            "observed_requests": 64,
+            "proposed": 3682,
+            "rounds": 526,
+            "status": "complete"
+          },
+          "timed_out": 0,
+          "token_exact_vs_ar": 48,
+          "tpot_ms": {
+            "mean": 19.6528640935076,
+            "n": 64,
+            "p50": 18.613555428126585,
+            "p95": 33.18949839829103,
+            "p99": 37.040858661512964
+          },
+          "ttft_ms": {
+            "mean": 106.5562725707423,
+            "n": 64,
+            "p50": 100.01397412270308,
+            "p95": 174.5664033107459,
+            "p99": 192.78756763786072
+          }
+        }
+      },
+      "repeat": 0,
+      "workload": "poisson-8.0"
+    },
+    {
+      "arms": {
+        "ar": {
+          "completed": 64,
+          "completed_output_tokens": 1536,
+          "e2e_ms": {
+            "mean": 2068.7844218336977,
+            "n": 64,
+            "p50": 2068.1161070242524,
+            "p95": 2520.0337763875723,
+            "p99": 2520.233300216496
+          },
+          "failed": 0,
+          "first_differences": [],
+          "incomparable": [],
+          "native_after": {
+            "max_total_num_tokens": 100944,
+            "memory_usage": {
+              "graph": {
+                "decode": 0.0,
+                "draft_decode": 0.0,
+                "draft_extend": 0.0,
+                "draft_prefill": 0.0,
+                "prefill": 0.0,
+                "target_verify": 0.0
+              },
+              "kvcache": 13.865,
+              "startup_available": 16.444,
+              "token_capacity": 100944,
+              "token_capacity_swa": null,
+              "weight": 16.52
+            }
+          },
+          "offered": 64,
+          "output_tokens_per_second": 585.3741862698071,
+          "peak_client_in_flight": 64,
+          "rejected": 0,
+          "same_prompt_distinct_outputs": {
+            "chartqa-train-10": 2,
+            "chartqa-train-130": 2,
+            "chartqa-train-262": 1,
+            "chartqa-train-270": 3,
+            "chartqa-train-272": 1,
+            "chartqa-train-512": 1,
+            "coco-train-133680": 1,
+            "coco-train-141172": 2,
+            "coco-train-202658": 3,
+            "coco-train-203564": 3,
+            "coco-train-232223": 2,
+            "coco-train-459912": 1,
+            "coco-train-505386": 1,
+            "coco-train-507362": 1,
+            "coco-train-52087": 2,
+            "coco-train-560591": 1
+          },
+          "speculative": {
+            "missing_requests": 64,
+            "observed_requests": 0,
+            "status": "unavailable"
+          },
+          "timed_out": 0,
+          "token_exact_vs_ar": 64,
+          "tpot_ms": {
+            "mean": 59.31574776237223,
+            "n": 64,
+            "p50": 63.23502864688635,
+            "p95": 93.90459621892028,
+            "p99": 96.65626119903247
+          },
+          "ttft_ms": {
+            "mean": 704.5222232991364,
+            "n": 64,
+            "p50": 775.7221963256598,
+            "p95": 1013.4452351368964,
+            "p99": 1013.4827843680978
+          }
+        },
+        "borrowed": {
+          "accepted_drafts_per_round": 1.587837837837838,
+          "completed": 64,
+          "completed_output_tokens": 1536,
+          "e2e_ms": {
+            "mean": 2176.7758766945917,
+            "n": 64,
+            "p50": 2123.146881349385,
+            "p95": 2740.7985429279506,
+            "p99": 2816.9174287095666
+          },
+          "failed": 0,
+          "first_differences": [
+            {
+              "ar_token": 10078,
+              "arm_token": 23925,
+              "id": "burst-32-r0-000002",
+              "offset": 7,
+              "session_id": "coco-train-505386"
+            },
+            {
+              "ar_token": 96301,
+              "arm_token": 6176,
+              "id": "burst-32-r0-000006",
+              "offset": 5,
+              "session_id": "coco-train-52087"
+            },
+            {
+              "ar_token": 2348,
+              "arm_token": 11,
+              "id": "burst-32-r0-000008",
+              "offset": 8,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 3460,
+              "arm_token": 3691,
+              "id": "burst-32-r0-000009",
+              "offset": 17,
+              "session_id": "coco-train-203564"
+            },
+            {
+              "ar_token": 369,
+              "arm_token": 389,
+              "id": "burst-32-r0-000012",
+              "offset": 11,
+              "session_id": "chartqa-train-10"
+            },
+            {
+              "ar_token": 10078,
+              "arm_token": 23925,
+              "id": "burst-32-r0-000018",
+              "offset": 7,
+              "session_id": "coco-train-505386"
+            },
+            {
+              "ar_token": 96301,
+              "arm_token": 6176,
+              "id": "burst-32-r0-000022",
+              "offset": 5,
+              "session_id": "coco-train-52087"
+            },
+            {
+              "ar_token": 24860,
+              "arm_token": 47394,
+              "id": "burst-32-r0-000024",
+              "offset": 1,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 16445,
+              "arm_token": 448,
+              "id": "burst-32-r0-000025",
+              "offset": 15,
+              "session_id": "coco-train-203564"
+            },
+            {
+              "ar_token": 389,
+              "arm_token": 369,
+              "id": "burst-32-r0-000028",
+              "offset": 11,
+              "session_id": "chartqa-train-10"
+            },
+            {
+              "ar_token": 3421,
+              "arm_token": 26334,
+              "id": "burst-32-r0-000029",
+              "offset": 16,
+              "session_id": "coco-train-202658"
+            },
+            {
+              "ar_token": 304,
+              "arm_token": 374,
+              "id": "burst-32-r0-000038",
+              "offset": 2,
+              "session_id": "coco-train-52087"
+            },
+            {
+              "ar_token": 24860,
+              "arm_token": 47394,
+              "id": "burst-32-r0-000040",
+              "offset": 1,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 448,
+              "arm_token": 16445,
+              "id": "burst-32-r0-000041",
+              "offset": 15,
+              "session_id": "coco-train-203564"
+            },
+            {
+              "ar_token": 4158,
+              "arm_token": 18595,
+              "id": "burst-32-r0-000045",
+              "offset": 4,
+              "session_id": "coco-train-202658"
+            },
+            {
+              "ar_token": 1555,
+              "arm_token": 3897,
+              "id": "burst-32-r0-000046",
+              "offset": 3,
+              "session_id": "chartqa-train-270"
+            },
+            {
+              "ar_token": 3729,
+              "arm_token": 11,
+              "id": "burst-32-r0-000048",
+              "offset": 11,
+              "session_id": "coco-train-507362"
+            },
+            {
+              "ar_token": 323,
+              "arm_token": 9777,
+              "id": "burst-32-r0-000049",
+              "offset": 2,
+              "session_id": "coco-train-141172"
+            },
+            {
+              "ar_token": 304,
+              "arm_token": 374,
+              "id": "burst-32-r0-000054",
+              "offset": 2,
+              "session_id": "coco-train-52087"
+            },
+            {
+              "ar_token": 24860,
+              "arm_token": 47394,
+              "id": "burst-32-r0-000056",
+              "offset": 1,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 9487,
+              "arm_token": 3897,
+              "id": "burst-32-r0-000059",
+              "offset": 3,
+              "session_id": "chartqa-train-130"
+            },
+            {
+              "ar_token": 4158,
+              "arm_token": 18595,
+              "id": "burst-32-r0-000061",
+              "offset": 4,
+              "session_id": "coco-train-202658"
+            },
+            {
+              "ar_token": 11,
+              "arm_token": 389,
+              "id": "burst-32-r0-000062",
+              "offset": 23,
+              "session_id": "chartqa-train-270"
+            }
+          ],
+          "incomparable": [],
+          "native_after": {
+            "max_total_num_tokens": 84256,
+            "memory_usage": {
+              "graph": {
+                "decode": 0.0,
+                "draft_decode": 0.0,
+                "draft_extend": 0.0,
+                "draft_prefill": 0.0,
+                "prefill": 0.0,
+                "target_verify": 0.0
+              },
+              "kvcache": 11.573,
+              "startup_available": 16.834,
+              "token_capacity": 84256,
+              "token_capacity_swa": null,
+              "weight": 16.52
+            },
+            "velaserve": {
+              "borrowed_pages_alias_target_storage": true,
+              "live_requests": 0,
+              "max_proposal_batch": 64,
+              "peak_proposal_borrowed_visual_tokens": 15096,
+              "peak_proposal_text_tokens": 2155,
+              "proposal_calls": 944,
+              "stock_draft_kv_pool_allocated": false,
+              "stock_draft_kv_pool_bytes": 0,
+              "text_kv_bytes": 0,
+              "text_tokens": 0
+            }
+          },
+          "offered": 64,
+          "output_tokens_per_second": 530.0288452077323,
+          "peak_client_in_flight": 64,
+          "proposal_calls": 16,
+          "rejected": 0,
+          "same_prompt_distinct_outputs": {
+            "chartqa-train-10": 2,
+            "chartqa-train-130": 1,
+            "chartqa-train-262": 1,
+            "chartqa-train-270": 1,
+            "chartqa-train-272": 1,
+            "chartqa-train-512": 1,
+            "coco-train-133680": 1,
+            "coco-train-141172": 1,
+            "coco-train-202658": 1,
+            "coco-train-203564": 2,
+            "coco-train-232223": 2,
+            "coco-train-459912": 1,
+            "coco-train-505386": 2,
+            "coco-train-507362": 2,
+            "coco-train-52087": 2,
+            "coco-train-560591": 1
+          },
+          "speculative": {
+            "acceptance_rate": 0.22683397683397682,
+            "accepted": 940,
+            "missing_requests": 0,
+            "observed_requests": 64,
+            "proposed": 4144,
+            "rounds": 592,
+            "status": "complete"
+          },
+          "timed_out": 0,
+          "token_exact_vs_ar": 41,
+          "tpot_ms": {
+            "mean": 63.34444218942814,
+            "n": 64,
+            "p50": 67.55323809288119,
+            "p95": 99.98890580204518,
+            "p99": 109.70080800759403
+          },
+          "ttft_ms": {
+            "mean": 719.8537063377444,
+            "n": 64,
+            "p50": 749.6084673330188,
+            "p95": 993.8687025569379,
+            "p99": 993.9728286117315
+          }
+        },
+        "projected": {
+          "accepted_drafts_per_round": 1.928030303030303,
+          "completed": 64,
+          "completed_output_tokens": 1536,
+          "e2e_ms": {
+            "mean": 2078.6939942045137,
+            "n": 64,
+            "p50": 2050.709198229015,
+            "p95": 2679.641868826002,
+            "p99": 2679.7240437567234
+          },
+          "failed": 0,
+          "first_differences": [
+            {
+              "ar_token": 24860,
+              "arm_token": 47394,
+              "id": "burst-32-r0-000008",
+              "offset": 1,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 1790,
+              "arm_token": 29388,
+              "id": "burst-32-r0-000019",
+              "offset": 10,
+              "session_id": "coco-train-133680"
+            },
+            {
+              "ar_token": 96301,
+              "arm_token": 6176,
+              "id": "burst-32-r0-000022",
+              "offset": 5,
+              "session_id": "coco-train-52087"
+            },
+            {
+              "ar_token": 11,
+              "arm_token": 2348,
+              "id": "burst-32-r0-000024",
+              "offset": 8,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 16445,
+              "arm_token": 448,
+              "id": "burst-32-r0-000025",
+              "offset": 15,
+              "session_id": "coco-train-203564"
+            },
+            {
+              "ar_token": 3421,
+              "arm_token": 26334,
+              "id": "burst-32-r0-000029",
+              "offset": 16,
+              "session_id": "coco-train-202658"
+            },
+            {
+              "ar_token": 9777,
+              "arm_token": 323,
+              "id": "burst-32-r0-000033",
+              "offset": 2,
+              "session_id": "coco-train-141172"
+            },
+            {
+              "ar_token": 24860,
+              "arm_token": 47394,
+              "id": "burst-32-r0-000040",
+              "offset": 1,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 29064,
+              "arm_token": 21810,
+              "id": "burst-32-r0-000041",
+              "offset": 21,
+              "session_id": "coco-train-203564"
+            },
+            {
+              "ar_token": 320,
+              "arm_token": 374,
+              "id": "burst-32-r0-000044",
+              "offset": 16,
+              "session_id": "chartqa-train-10"
+            },
+            {
+              "ar_token": 4158,
+              "arm_token": 18595,
+              "id": "burst-32-r0-000045",
+              "offset": 4,
+              "session_id": "coco-train-202658"
+            },
+            {
+              "ar_token": 323,
+              "arm_token": 9777,
+              "id": "burst-32-r0-000049",
+              "offset": 2,
+              "session_id": "coco-train-141172"
+            },
+            {
+              "ar_token": 37535,
+              "arm_token": 76203,
+              "id": "burst-32-r0-000056",
+              "offset": 7,
+              "session_id": "coco-train-232223"
+            },
+            {
+              "ar_token": 16445,
+              "arm_token": 448,
+              "id": "burst-32-r0-000057",
+              "offset": 15,
+              "session_id": "coco-train-203564"
+            },
+            {
+              "ar_token": 320,
+              "arm_token": 374,
+              "id": "burst-32-r0-000060",
+              "offset": 16,
+              "session_id": "chartqa-train-10"
+            },
+            {
+              "ar_token": 4158,
+              "arm_token": 18595,
+              "id": "burst-32-r0-000061",
+              "offset": 4,
+              "session_id": "coco-train-202658"
+            },
+            {
+              "ar_token": 11,
+              "arm_token": 389,
+              "id": "burst-32-r0-000062",
+              "offset": 23,
+              "session_id": "chartqa-train-270"
+            }
+          ],
+          "incomparable": [],
+          "native_after": {
+            "max_total_num_tokens": 83936,
+            "memory_usage": {
+              "graph": {
+                "decode": 0.0,
+                "draft_decode": 0.0,
+                "draft_extend": 0.0,
+                "draft_prefill": 0.0,
+                "prefill": 0.0,
+                "target_verify": 0.0
+              },
+              "kvcache": 11.529,
+              "startup_available": 15.897,
+              "token_capacity": 83936,
+              "token_capacity_swa": null,
+              "weight": 16.52
+            }
+          },
+          "offered": 64,
+          "output_tokens_per_second": 560.1385784265842,
+          "peak_client_in_flight": 64,
+          "rejected": 0,
+          "same_prompt_distinct_outputs": {
+            "chartqa-train-10": 3,
+            "chartqa-train-130": 2,
+            "chartqa-train-262": 1,
+            "chartqa-train-270": 2,
+            "chartqa-train-272": 1,
+            "chartqa-train-512": 1,
+            "coco-train-133680": 2,
+            "coco-train-141172": 2,
+            "coco-train-202658": 1,
+            "coco-train-203564": 1,
+            "coco-train-232223": 3,
+            "coco-train-459912": 1,
+            "coco-train-505386": 1,
+            "coco-train-507362": 1,
+            "coco-train-52087": 2,
+            "coco-train-560591": 1
+          },
+          "speculative": {
+            "acceptance_rate": 0.2754329004329004,
+            "accepted": 1018,
+            "missing_requests": 0,
+            "observed_requests": 64,
+            "proposed": 3696,
+            "rounds": 528,
+            "status": "complete"
+          },
+          "timed_out": 0,
+          "token_exact_vs_ar": 47,
+          "tpot_ms": {
+            "mean": 59.27134612220866,
+            "n": 64,
+            "p50": 62.14808449958977,
+            "p95": 93.13969483761036,
+            "p99": 102.94244507894567
+          },
+          "ttft_ms": {
+            "mean": 715.4530333937146,
+            "n": 64,
+            "p50": 801.0884029790759,
+            "p95": 1023.3630787581205,
+            "p99": 1023.3979486860335
+          }
+        }
+      },
+      "repeat": 0,
+      "workload": "burst-32"
+    }
+  ],
+  "controls": {
+    "cuda": "13.0",
+    "device": {
+      "name": "NVIDIA GeForce RTX 4090",
+      "total_memory_bytes": 50866487296,
+      "uuid": "37c4b650-d4b0-fdee-dd0c-a9c8879aa72d"
+    },
+    "engine_options_sha256": "cdb304aa95f93918ec8612fbbd10b0b93ae935e6945b46b263dbdabacfd06ab8",
+    "harness_sha256": "659072caad9bf73bd8dfda4892b611bd72d51bb935a20f8f572765f50121bf8f",
+    "repeats": 1,
+    "requests_per_case": 64,
+    "sampling": {
+      "ignore_eos": false,
+      "max_new_tokens": 24,
+      "min_p": 0.0,
+      "sampling_seed": 42,
+      "stop_token_ids": [
+        151645,
+        151643
+      ],
+      "temperature": 0.0,
+      "top_k": 1,
+      "top_p": 1.0
+    },
+    "session_images": {
+      "chartqa-train-10": "4549bb3b0c3d61df3b51f052c688c29e2b64584b82d4573481be42db5756733b",
+      "chartqa-train-130": "69f55daece670ec994d3b3f66002138d484eb10ec5ee205f98e6d1dd8add1e38",
+      "chartqa-train-262": "01bb347d5494551570bfa80503eb6f8e673a3d635183d59b7fd3af99f9aadf77",
+      "chartqa-train-270": "34059a5626c1af59d20a5af566634311ae0d0a712ac1bd449c7a526ab1497350",
+      "chartqa-train-272": "5c4b7502c9b64f333c79c3e77302b5360a402549727340220f851e3f22feb494",
+      "chartqa-train-512": "18148f6df2af94a7e37d752ddd0d68687e4694b267b1959e131a09f441312536",
+      "coco-train-133680": "9ad3678f61b6a026e5b246e9001c26856884f2b52aac863f79ba8c1bf129e09f",
+      "coco-train-141172": "fe4dbaca7bfdee62ec196f9fd0d26d16e198d1d634547f94a67cf7b54ed58a6a",
+      "coco-train-202658": "6280b59ccd5c4225829c4c8cbdf64f62441ee3e87dd4db74fdc2f33187239bcd",
+      "coco-train-203564": "87c008e05db408302ac127b99b7b4284fdcdc9259e9167ce7e0363675cf64c18",
+      "coco-train-232223": "c22648b417701a8e446424e6438d2b3ede03207e016c172e68fec726d4995097",
+      "coco-train-459912": "e8618b25a7ae4a73d9479c76a4d748504bb2644e400e148eee221a3e4e956d70",
+      "coco-train-505386": "232d82e35d2e6646a11a72a7634e732b2e6e864b91ad3fbf37793f6e31e60c3c",
+      "coco-train-507362": "a9f8266151142f78ec00daf177f9e70caabac3fae8cf8d4159afd00f335b887a",
+      "coco-train-52087": "34f1abd165330020dd30c568e4072e7b90afda466fb43e386b8fd8ee4bc1e47f",
+      "coco-train-560591": "f65050dec1d880106a75d0236f2f8a566b2026f8f72462382babf20453dcec6a"
+    },
+    "session_prompts_sha256": {
+      "chartqa-train-10": "bb08fca5bb4dbea44c5c8d46ed2d2d577e4e153a23c7e9425c6739fc4206328f",
+      "chartqa-train-130": "acb8a1143ddd8cc312eb86b6f3b8c200169af5a1beeea197aaaa732715bfab51",
+      "chartqa-train-262": "ae750c91057ac6e6606633f1b49766c982779aa151455dd35910117ab0877cdc",
+      "chartqa-train-270": "016083abb46dbe81f0f4cb62dcd00bd33ca7ee84c0371a674050eda10956c881",
+      "chartqa-train-272": "6b24c540b9e44a6dbdb037d184e227bb72c1995de26d375ed6ce7df619855145",
+      "chartqa-train-512": "0da3c64da153b368e4922604f7e9910bd0de80e70ed4097f58e1b74e2425732b",
+      "coco-train-133680": "5b76ae53d283ffcc40ea79966c2b4b78f2b041f7538eb5a478911c0cb7604e45",
+      "coco-train-141172": "5b76ae53d283ffcc40ea79966c2b4b78f2b041f7538eb5a478911c0cb7604e45",
+      "coco-train-202658": "5b76ae53d283ffcc40ea79966c2b4b78f2b041f7538eb5a478911c0cb7604e45",
+      "coco-train-203564": "5b76ae53d283ffcc40ea79966c2b4b78f2b041f7538eb5a478911c0cb7604e45",
+      "coco-train-232223": "5b76ae53d283ffcc40ea79966c2b4b78f2b041f7538eb5a478911c0cb7604e45",
+      "coco-train-459912": "5b76ae53d283ffcc40ea79966c2b4b78f2b041f7538eb5a478911c0cb7604e45",
+      "coco-train-505386": "5b76ae53d283ffcc40ea79966c2b4b78f2b041f7538eb5a478911c0cb7604e45",
+      "coco-train-507362": "5b76ae53d283ffcc40ea79966c2b4b78f2b041f7538eb5a478911c0cb7604e45",
+      "coco-train-52087": "5b76ae53d283ffcc40ea79966c2b4b78f2b041f7538eb5a478911c0cb7604e45",
+      "coco-train-560591": "5b76ae53d283ffcc40ea79966c2b4b78f2b041f7538eb5a478911c0cb7604e45"
+    },
+    "sglang": "0.5.23",
+    "sglang_source_sha256": {
+      "srt/entrypoints/engine.py": "d441ebdd8d2c2c6f44d8a3ad1390bfd9563766dc2c70f620f763597a838093f4",
+      "srt/managers/scheduler_components/internal_state.py": "3879413625ca0991e3a64ca6a969a67afd1209aeb5c5760c4ab4ba7f46e98184",
+      "srt/managers/scheduler_components/output_streamer.py": "317a9a2713a0e48f6a328a3f4af62f995767ba894f7e8bb9cc35e41aa49d4862",
+      "srt/managers/tokenizer_manager.py": "bc18c6a24cb43329d4180d7a90b58533684e0f7787deb93b71397ff5ef7c38ba",
+      "srt/multimodal/processors/qwen_vl.py": "ad0ebecee1e60d0a5ba9ae5a82d468ee37215c9428bb68b5ffaeaa4085d9296b",
+      "srt/server_args.py": "fa41e6e4298eab15fd598179e4d85fb31ed815e57146f0be8f4d2761cdba08e8",
+      "srt/speculative/dflash_worker_v2.py": "87a7f5808ea12bec0fb4abb8ffc0d2082963a79b5de9ab435063e0dfa8ce8431"
+    },
+    "shared_load_harness_sha256": "4b99e234010397e72d9b343261b5483a7e63a52de3744e9a4df9c0ac8823a680",
+    "source_sha256": "da5bdc137350f1b13c4f26fbceeab1dbc82d26fe03d612e944cdecf4ad27ba4d",
+    "target_config_sha256": "5cd452860dc1e9c29dd71cc3cef7f39b338b7a40793f7a260655c2d3568f3661",
+    "target_generation_config_sha256": "8469742d1fce0de951c8909b26a2c0c0d8490837ce476efb114da9e0cefc4d44",
+    "target_processor_files_sha256": {
+      "preprocessor_config.json": "27225450ac9c6529872ee1924fcb0962ff5634834f817040f444118116f4e516",
+      "tokenizer.json": "a5d85b6dcc535e6b93115a9ef287e6132fdbf30270da6218194ba742261173c7",
+      "tokenizer_config.json": "c2da771801886ad9ae98181793ffd3dfb7f1af30f6f7c6a4e15d7dbba52e2399"
+    },
+    "timeout_seconds": 120.0,
+    "torch": "2.14.1+cu130",
+    "warmup_requests": 8,
+    "workload_seed": 42,
+    "workloads": [
+      {
+        "concurrency": 1,
+        "id": "concurrency-1",
+        "mode": "closed"
+      },
+      {
+        "concurrency": 8,
+        "id": "concurrency-8",
+        "mode": "closed"
+      },
+      {
+        "concurrency": 16,
+        "id": "concurrency-16",
+        "mode": "closed"
+      },
+      {
+        "concurrency": 32,
+        "id": "concurrency-32",
+        "mode": "closed"
+      },
+      {
+        "concurrency": 64,
+        "id": "concurrency-64",
+        "mode": "closed"
+      },
+      {
+        "id": "poisson-8.0",
+        "mode": "poisson",
+        "offsets_s": [
+          0.1275075359093501,
+          0.13067364078969246,
+          0.17087664879906317,
+          0.20244992200782735,
+          0.3691490061088377,
+          0.5102956322086618,
+          0.7887066446525843,
+          0.800075695228405,
+          0.8685814651529664,
+          0.8723627373038862,
+          0.9032023242988643,
+          0.9911917652821335,
+          0.9945535657421719,
+          1.022265024387632,
+          1.1534515245404533,
+          1.2518676813207534,
+          1.2829959836916065,
+          1.3942220719793268,
+          1.601439333757214,
+          1.6022543298264973,
+          1.8071250625878161,
+          1.9568488052095017,
+          2.008835691021824,
+          2.029958974532733,
+          2.423899305587521,
+          2.4751954218226566,
+          2.4873620032401513,
+          2.5000768388646053,
+          2.7351460565687478,
+          2.8508522399382494,
+          3.0565684823639065,
+          3.22011103616969,
+          3.316156339173461,
+          3.7681832373847137,
+          3.827642572740837,
+          3.9280241659266477,
+          4.149081788999835,
+          4.2695438146406905,
+          4.516841306558617,
+          4.624493299227223,
+          4.7769094957582015,
+          4.782772938290313,
+          4.815102809583708,
+          4.8578063917311685,
+          4.868200832038542,
+          4.901325316587542,
+          4.914634545901476,
+          4.955346243397513,
+          5.081563102839324,
+          5.138296356579338,
+          5.196086700360894,
+          5.225474014917611,
+          5.26429643006011,
+          5.609190529228301,
+          5.739718608566536,
+          5.857141462066069,
+          5.880604260235959,
+          6.043867317325007,
+          6.066168842425999,
+          6.125813575762793,
+          6.695639371818051,
+          6.823345694375581,
+          6.925104703146514,
+          7.069349551813437
+        ],
+        "rate": 8.0
+      },
+      {
+        "id": "burst-32",
+        "interval_s": 1.0,
+        "mode": "burst",
+        "offsets_s": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "size": 32
+      }
+    ]
+  },
+  "draft_checkpoint_sha256": "b29c367ba6b09c0ba0786bbd5cd670d05d04cbb298e00c62667d420a846d10fa",
+  "effective_engine_configuration": {
+    "ar": {
+      "allow_auto_truncate": false,
+      "attention_backend": "triton",
+      "chunked_prefill_size": 4096,
+      "context_length": 2048,
+      "cuda_graph_config": {
+        "decode": {
+          "backend": "disabled",
+          "bs": [
+            1,
+            2,
+            4,
+            8,
+            12,
+            16,
+            24,
+            32
+          ],
+          "full_prefill_max_req": null,
+          "full_prefill_prefix_chunk_tokens": null,
+          "max_bs": 32,
+          "max_context_size": null,
+          "max_seq_len": null,
+          "tc_compiler": "eager"
+        },
+        "prefill": {
+          "backend": "disabled",
+          "bs": [
+            4,
+            8,
+            12,
+            16,
+            20,
+            24,
+            28,
+            32,
+            48,
+            64,
+            80,
+            96,
+            112,
+            128,
+            144,
+            160,
+            176,
+            192,
+            208,
+            224,
+            240,
+            256,
+            288,
+            320,
+            352,
+            384,
+            416,
+            448,
+            480,
+            512,
+            576,
+            640,
+            704,
+            768,
+            832,
+            896,
+            960,
+            1024,
+            1280,
+            1536,
+            1792,
+            2048,
+            2304,
+            2560,
+            2816,
+            3072,
+            3328,
+            3584,
+            3840,
+            4096
+          ],
+          "full_prefill_max_req": null,
+          "full_prefill_prefix_chunk_tokens": null,
+          "max_bs": 4096,
+          "max_context_size": null,
+          "max_seq_len": null,
+          "tc_compiler": "eager"
+        }
+      },
+      "decode_attention_backend": null,
+      "disable_decode_cuda_graph": true,
+      "disable_overlap_schedule": true,
+      "disable_prefill_cuda_graph": true,
+      "disable_radix_cache": true,
+      "dp_size": 1,
+      "dtype": "bfloat16",
+      "enable_metrics": true,
+      "enable_mm_global_cache": false,
+      "enable_prefix_mm_cache": false,
+      "incremental_streaming_output": true,
+      "kv_cache_dtype": "auto",
+      "limit_mm_data_per_request": {
+        "audio": 0,
+        "image": 1,
+        "video": 0
+      },
+      "log_level": "info",
+      "log_requests": false,
+      "max_prefill_tokens": 16384,
+      "max_running_requests": 64,
+      "mem_fraction_static": 0.65,
+      "mm_preprocess_cache_size_mb": 0,
+      "mm_process_config": {
+        "image": {
+          "max_pixels": 1048576,
+          "min_pixels": 65536
+        }
+      },
+      "model_path": "/root/autodl-tmp/veladraft-v2/assets/Qwen3-VL-8B-Instruct",
+      "page_size": 16,
+      "pp_size": 1,
+      "preferred_sampling_params": null,
+      "prefill_attention_backend": null,
+      "random_seed": 42,
+      "sampling_backend": "pytorch",
+      "sampling_defaults": "openai",
+      "speculative_draft_attention_backend": null,
+      "speculative_num_draft_tokens": null,
+      "stream_interval": 1,
+      "tp_size": 1
+    },
+    "borrowed": {
+      "allow_auto_truncate": false,
+      "attention_backend": "triton",
+      "chunked_prefill_size": 4096,
+      "context_length": 2048,
+      "cuda_graph_config": {
+        "decode": {
+          "backend": "disabled",
+          "bs": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            10,
+            12,
+            14,
+            16,
+            18,
+            20,
+            22,
+            24,
+            26,
+            28,
+            30,
+            32
+          ],
+          "full_prefill_max_req": null,
+          "full_prefill_prefix_chunk_tokens": null,
+          "max_bs": 32,
+          "max_context_size": null,
+          "max_seq_len": null,
+          "tc_compiler": "eager"
+        },
+        "prefill": {
+          "backend": "disabled",
+          "bs": [
+            4,
+            8,
+            12,
+            16,
+            20,
+            24,
+            28,
+            32,
+            48,
+            64,
+            80,
+            96,
+            112,
+            128,
+            144,
+            160,
+            176,
+            192,
+            208,
+            224,
+            240,
+            256,
+            288,
+            320,
+            352,
+            384,
+            416,
+            448,
+            480,
+            512,
+            576,
+            640,
+            704,
+            768,
+            832,
+            896,
+            960,
+            1024,
+            1280,
+            1536,
+            1792,
+            2048,
+            2304,
+            2560,
+            2816,
+            3072,
+            3328,
+            3584,
+            3840,
+            4096
+          ],
+          "full_prefill_max_req": null,
+          "full_prefill_prefix_chunk_tokens": null,
+          "max_bs": 4096,
+          "max_context_size": null,
+          "max_seq_len": null,
+          "tc_compiler": "eager"
+        }
+      },
+      "decode_attention_backend": null,
+      "disable_decode_cuda_graph": true,
+      "disable_overlap_schedule": true,
+      "disable_prefill_cuda_graph": true,
+      "disable_radix_cache": true,
+      "dp_size": 1,
+      "dtype": "bfloat16",
+      "enable_metrics": true,
+      "enable_mm_global_cache": false,
+      "enable_prefix_mm_cache": false,
+      "incremental_streaming_output": true,
+      "kv_cache_dtype": "auto",
+      "limit_mm_data_per_request": {
+        "audio": 0,
+        "image": 1,
+        "video": 0
+      },
+      "log_level": "info",
+      "log_requests": false,
+      "max_prefill_tokens": 16384,
+      "max_running_requests": 64,
+      "mem_fraction_static": 0.65,
+      "mm_preprocess_cache_size_mb": 0,
+      "mm_process_config": {
+        "image": {
+          "max_pixels": 1048576,
+          "min_pixels": 65536
+        }
+      },
+      "model_path": "/root/autodl-tmp/veladraft-v2/assets/Qwen3-VL-8B-Instruct",
+      "page_size": 16,
+      "pp_size": 1,
+      "preferred_sampling_params": null,
+      "prefill_attention_backend": null,
+      "random_seed": 42,
+      "sampling_backend": "pytorch",
+      "sampling_defaults": "openai",
+      "speculative_algorithm": "DFLASH",
+      "speculative_dflash_block_size": 8,
+      "speculative_draft_attention_backend": "triton",
+      "speculative_draft_model_path": "/root/autodl-tmp/veladraft-v2/native-v2/sglang-draft",
+      "speculative_num_draft_tokens": 8,
+      "stream_interval": 1,
+      "tp_size": 1
+    },
+    "projected": {
+      "allow_auto_truncate": false,
+      "attention_backend": "triton",
+      "chunked_prefill_size": 4096,
+      "context_length": 2048,
+      "cuda_graph_config": {
+        "decode": {
+          "backend": "disabled",
+          "bs": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            10,
+            12,
+            14,
+            16,
+            18,
+            20,
+            22,
+            24,
+            26,
+            28,
+            30,
+            32
+          ],
+          "full_prefill_max_req": null,
+          "full_prefill_prefix_chunk_tokens": null,
+          "max_bs": 32,
+          "max_context_size": null,
+          "max_seq_len": null,
+          "tc_compiler": "eager"
+        },
+        "prefill": {
+          "backend": "disabled",
+          "bs": [
+            4,
+            8,
+            12,
+            16,
+            20,
+            24,
+            28,
+            32,
+            48,
+            64,
+            80,
+            96,
+            112,
+            128,
+            144,
+            160,
+            176,
+            192,
+            208,
+            224,
+            240,
+            256,
+            288,
+            320,
+            352,
+            384,
+            416,
+            448,
+            480,
+            512,
+            576,
+            640,
+            704,
+            768,
+            832,
+            896,
+            960,
+            1024,
+            1280,
+            1536,
+            1792,
+            2048,
+            2304,
+            2560,
+            2816,
+            3072,
+            3328,
+            3584,
+            3840,
+            4096
+          ],
+          "full_prefill_max_req": null,
+          "full_prefill_prefix_chunk_tokens": null,
+          "max_bs": 4096,
+          "max_context_size": null,
+          "max_seq_len": null,
+          "tc_compiler": "eager"
+        }
+      },
+      "decode_attention_backend": null,
+      "disable_decode_cuda_graph": true,
+      "disable_overlap_schedule": true,
+      "disable_prefill_cuda_graph": true,
+      "disable_radix_cache": true,
+      "dp_size": 1,
+      "dtype": "bfloat16",
+      "enable_metrics": true,
+      "enable_mm_global_cache": false,
+      "enable_prefix_mm_cache": false,
+      "incremental_streaming_output": true,
+      "kv_cache_dtype": "auto",
+      "limit_mm_data_per_request": {
+        "audio": 0,
+        "image": 1,
+        "video": 0
+      },
+      "log_level": "info",
+      "log_requests": false,
+      "max_prefill_tokens": 16384,
+      "max_running_requests": 64,
+      "mem_fraction_static": 0.65,
+      "mm_preprocess_cache_size_mb": 0,
+      "mm_process_config": {
+        "image": {
+          "max_pixels": 1048576,
+          "min_pixels": 65536
+        }
+      },
+      "model_path": "/root/autodl-tmp/veladraft-v2/assets/Qwen3-VL-8B-Instruct",
+      "page_size": 16,
+      "pp_size": 1,
+      "preferred_sampling_params": null,
+      "prefill_attention_backend": null,
+      "random_seed": 42,
+      "sampling_backend": "pytorch",
+      "sampling_defaults": "openai",
+      "speculative_algorithm": "DFLASH",
+      "speculative_dflash_block_size": 8,
+      "speculative_draft_attention_backend": "triton",
+      "speculative_draft_model_path": "/root/autodl-tmp/veladraft-v2/native-v2/sglang-draft",
+      "speculative_num_draft_tokens": 8,
+      "stream_interval": 1,
+      "tp_size": 1
+    }
+  },
+  "mode": "eager",
+  "plugin_source_sha256": "d87fcfc7e3b5dc9d0964ad9250a8a3763245a671070603213b248a893c73fc51"
+}

@@ -1,0 +1,250 @@
+{
+  "arms": {
+    "ar": {
+      "ar_differences": [],
+      "ar_exact_requests": 4,
+      "e2e_median_ms": 19287.050160579383,
+      "generated_tokens": 256,
+      "max_mixed_output_overlap_s": 1.9878681153059006,
+      "mixed_decode_pool_samples": [
+        58608,
+        58608,
+        58640,
+        58640,
+        58640,
+        58640,
+        58640,
+        58640,
+        58640,
+        58640,
+        58672,
+        58672,
+        58672,
+        58672,
+        58672,
+        58672,
+        58672,
+        58672,
+        58704,
+        58704,
+        58704,
+        58704,
+        58704,
+        58704,
+        58704,
+        58704,
+        58736,
+        58736,
+        58736,
+        58736,
+        58736
+      ],
+      "seconds": 52.024781776592135,
+      "startup_kv_token_capacity": 100944,
+      "tokens_per_s": 4.9207318369797335,
+      "tpot_median_ms": 29.672503293979737,
+      "tpot_p99_ms": 97.56722220677939,
+      "ttft_median_ms": 17417.68245305866,
+      "video_mme_correct": 3
+    },
+    "ar-repeat": {
+      "ar_differences": [],
+      "ar_exact_requests": 4,
+      "e2e_median_ms": 19201.520992442966,
+      "generated_tokens": 256,
+      "max_mixed_output_overlap_s": 1.951191570609808,
+      "mixed_decode_pool_samples": [
+        58608,
+        58608,
+        58640,
+        58640,
+        58640,
+        58640,
+        58640,
+        58640,
+        58640,
+        58640,
+        58672,
+        58672,
+        58672,
+        58672,
+        58672,
+        58672,
+        58672,
+        58672,
+        58704,
+        58704,
+        58704,
+        58704,
+        58704,
+        58704,
+        58704,
+        58704,
+        58736,
+        58736,
+        58736,
+        58736,
+        58736
+      ],
+      "seconds": 52.00094836950302,
+      "startup_kv_token_capacity": 100944,
+      "tokens_per_s": 4.922987138252583,
+      "tpot_median_ms": 29.386423557760224,
+      "tpot_p99_ms": 97.39034443650216,
+      "ttft_median_ms": 17350.17630830407,
+      "video_mme_correct": 3
+    },
+    "full": {
+      "ar_differences": [
+        {
+          "first_different_token": 15,
+          "session_id": "625-1",
+          "video_tokens": 37632
+        },
+        {
+          "first_different_token": 64,
+          "session_id": "355-3",
+          "video_tokens": 18816
+        }
+      ],
+      "ar_exact_requests": 2,
+      "e2e_median_ms": 21853.095043450594,
+      "generated_tokens": 256,
+      "max_mixed_output_overlap_s": 4.179517839103937,
+      "max_proposal_batch": 2,
+      "mixed_decode_pool_samples": [
+        58640,
+        58656,
+        58672,
+        58672,
+        58672,
+        58688,
+        58688,
+        58704,
+        58704,
+        58704,
+        58720,
+        58736,
+        58736,
+        58736,
+        58736,
+        58736,
+        58752,
+        58768
+      ],
+      "peak_borrowed_visual_rows": 1764,
+      "seconds": 56.87108504399657,
+      "spec": {
+        "acceptance_rate": 0.11388611388611389,
+        "accepted": 114,
+        "missing_requests": 0,
+        "observed_requests": 4,
+        "proposed": 1001,
+        "rounds": 143,
+        "status": "complete"
+      },
+      "startup_kv_token_capacity": 84256,
+      "target_rows_including_padding": 1144,
+      "tokens_per_s": 4.5014087528302555,
+      "tpot_median_ms": 67.35515998055537,
+      "tpot_p99_ms": 132.90042039302605,
+      "ttft_median_ms": 17609.719964675605,
+      "video_mme_correct": 3
+    },
+    "graph": {
+      "ar_differences": [
+        {
+          "first_different_token": 15,
+          "session_id": "625-1",
+          "video_tokens": 37632
+        },
+        {
+          "first_different_token": 64,
+          "session_id": "355-3",
+          "video_tokens": 18816
+        }
+      ],
+      "ar_exact_requests": 2,
+      "e2e_median_ms": 21677.196418866515,
+      "full_differences": [],
+      "full_exact_requests": 4,
+      "generated_tokens": 256,
+      "max_mixed_output_overlap_s": 4.241765007376671,
+      "max_proposal_batch": 2,
+      "mixed_decode_pool_samples": [
+        58640,
+        58656,
+        58672,
+        58672,
+        58672,
+        58688,
+        58688,
+        58704,
+        58704,
+        58704,
+        58720,
+        58736,
+        58736,
+        58736,
+        58736,
+        58736,
+        58752,
+        58768
+      ],
+      "peak_borrowed_visual_rows": 1764,
+      "seconds": 56.58333788998425,
+      "spec": {
+        "acceptance_rate": 0.11388611388611389,
+        "accepted": 114,
+        "missing_requests": 0,
+        "observed_requests": 4,
+        "proposed": 1001,
+        "rounds": 143,
+        "status": "complete"
+      },
+      "startup_kv_token_capacity": 84256,
+      "target_rows_including_padding": 1112,
+      "tokens_per_s": 4.524300077484723,
+      "tpot_median_ms": 67.88089188436668,
+      "tpot_p99_ms": 134.05687279023581,
+      "ttft_median_ms": 17400.700230151415,
+      "verification_budget": {
+        "calibrated_batches": 107,
+        "compact_target_graph": {
+          "captures": 0,
+          "eager_fallbacks": 0,
+          "layout_changes": 0,
+          "padded_replays": 0,
+          "padded_rows": 0,
+          "replays": 0,
+          "shape_replays": {}
+        },
+        "compacted_batches": 4,
+        "draft_width_histogram": {
+          "3": 8,
+          "7": 135
+        },
+        "fallback_batches": 0,
+        "featureless_full_batches": 71,
+        "graph_budget_modes": {
+          "eager": 4,
+          "full": 103
+        },
+        "mixed_batches": 0,
+        "profile_histogram": {
+          "530baa0d8f81cc84-b1-le20480": 35,
+          "67c73c34caca3cc6-b1-le40960": 36,
+          "67c73c34caca3cc6-b2-le40960": 36
+        },
+        "rectangular_rows": 1144,
+        "target_rows": 1112,
+        "unprofiled_batches": 0
+      },
+      "video_mme_correct": 3
+    }
+  },
+  "visual_tokens_by_clip": {
+    "355": 18816,
+    "625": 37632
+  }
+}

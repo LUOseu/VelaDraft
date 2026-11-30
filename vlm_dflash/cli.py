@@ -688,6 +688,12 @@ def cmd_train(args) -> int:
 # eval / export
 # --------------------------------------------------------------------------- #
 
+def cmd_train_opd(args) -> int:
+    from .dflash.train_opd import run
+
+    return run(args)
+
+
 def cmd_native_eval(args) -> int:
     from .eval.native import run
     return run(args)
@@ -712,6 +718,8 @@ def cmd_eval(args) -> int:
         eval_cfg["verification"] = args.verification
     if args.strict_margin is not None:
         eval_cfg["strict_parallel_margin"] = float(args.strict_margin)
+    if getattr(args, "record_acceptance_events", False):
+        eval_cfg["record_acceptance_events"] = True
 
     from .contract import ensure_contract
     from .eval.run import evaluate
@@ -880,6 +888,104 @@ def build_parser() -> argparse.ArgumentParser:
     )
     train.set_defaults(func=cmd_train)
 
+    opd = sub.add_parser(
+        "train-opd", help="Continue a DFlash, DFlare, DFlash2 or DSpark drafter with shared-trunk branch distillation"
+    )
+    opd.add_argument("--config", required=True)
+    opd_source = opd.add_mutually_exclusive_group(required=True)
+    opd_source.add_argument(
+        "--dataset-run", type=Path, help="Prepared VelaDraft run with regen/target_data.jsonl"
+    )
+    opd_source.add_argument("--video-panel", type=Path, help="JSONL of native Qwen3-VL video captures and decoded frames")
+    opd.add_argument("--checkpoint", required=True, type=Path, help="Starting drafter weights")
+    opd.add_argument("--run-dir", required=True, type=Path, help="Separate continuation directory")
+    opd.add_argument("--steps", required=True, type=int)
+    opd.add_argument(
+        "--stop-after", type=int, help="Stop at this optimizer update within the planned --steps horizon"
+    )
+    opd.add_argument(
+        "--time-budget-seconds", type=float,
+        help="Stop after reaching this cumulative synchronized update time. --steps still sets the schedule.",
+    )
+    opd.add_argument(
+        "--time-milestones-seconds", type=float, nargs="+", default=(),
+        help="Export numbered weights after updates that cross these cumulative synchronized time targets",
+    )
+    opd.add_argument("--resume", action="store_true")
+    opd.add_argument("--save-weights-only", action="store_true",
+                     help="Save evaluation and warm-start weights with their training journal")
+    opd.add_argument(
+        "--save-every", default=0, type=int, help="Periodic resume-state interval in optimizer updates"
+    )
+    opd.add_argument("--objective", choices=("on_policy_tv", "off_policy_tv", "edr", "reference_ce"), default="on_policy_tv")
+    opd.add_argument("--reference-kl-weight", type=float, default=0.,
+                     help="Add full-vocabulary teacher KL to reference CE at the same supervised slots")
+    opd.add_argument(
+        "--teacher-mode", choices=("tree", "indexed", "serial"), default="tree",
+        help="Packed tree on Qwen3-VL, indexed GDN on Qwen3.5, or cached serial scoring",
+    )
+    opd.add_argument("--teacher-hidden-capture", choices=("all", "selected"), default="all",
+                     help="Keep only draft feature layers and the final teacher state on Qwen3-VL")
+    opd.add_argument("--video-rope-chunk-rows", type=int, default=0,
+                     help="Chunk native video vision RoPE at this many rows, or use the native kernel at zero")
+    opd.add_argument("--teacher-mlp-chunk-rows", type=int, default=0,
+                     help="Chunk the frozen Qwen3-VL teacher's prefill MLP by token rows")
+    opd.add_argument("--teacher-prefill-cache-mib", type=int, default=0,
+                     help="Host tensor budget in MiB for cached native video teacher prefills (zero disables)")
+    opd.add_argument("--teacher-prefill-cache-lookahead", type=int, default=0,
+                     help="Use the next N eligible references to avoid cache writes without near reuse (zero uses LRU)")
+    opd.add_argument("--anchors", type=int, default=4, help="Maximum differentiable anchors per row")
+    opd.add_argument("--branches", type=int, default=2, help="Fresh sampled branches per anchor")
+    opd.add_argument("--horizon", type=int, help="Proposal width, defaults to the checkpoint's full draft width")
+    opd.add_argument("--chunk-rows", type=int, default=64, help="Rows per vocabulary projection")
+    opd.add_argument("--temperature", type=float, default=1.0)
+    opd.add_argument(
+        "--edr-visual-priority",
+        type=float,
+        default=0.0,
+        help="Increase PPS sampling probability using the causal visual probe without changing the EDR weights",
+    )
+    opd.add_argument("--borrowed-visual-layers", type=int, nargs="+",
+                     help="Qwen3-VL target KV layer indices in draft-layer order for borrowed-KV TV adaptation")
+    opd.add_argument("--borrowed-visual-budget", type=int, help="maximum prefix image rows per borrowed-KV draft round")
+    opd.add_argument("--projected-visual-budget", type=int, help="Project only the first N visual rows visible at each anchor")
+    opd.add_argument("--projected-topk-vela-attn", action="store_true",
+                     help="Run the packed projected Top-K arm with atomic Routed VelaAttn")
+    opd.add_argument("--visual-selection", choices=("prefix", "full", "topk_attn", "page_summary"), default="prefix",
+                     help="Select a visual prefix, all rows, final-prompt attention ranks or causal per-anchor page routes")
+    opd.add_argument("--visual-route-layers", type=int, nargs="+", default=(24, 28, 33),
+                     help="Zero-based verifier layers for attention ranks and shared cache native K/V")
+    opd.add_argument("--visual-summary-layer", type=int,
+                     help="Verifier layer for page envelopes. Defaults to the last visual route layer")
+    opd.add_argument("--visual-summary-page-size", type=int, choices=(32, 64),
+                     help="Visual rows per logical page, default 32")
+    opd.add_argument("--visual-summary-stride", type=int,
+                     help="Use ceil(visible visual rows / stride), capped by the visual budget")
+    opd.add_argument("--checkpoint-milestone-steps", type=int, nargs="+", default=(),
+                     help="Also export weights at these completed optimizer steps")
+    opd.add_argument("--reference-prefill-cache", type=Path,
+                     help="Shared Stage 1 store of draft taps, visual K/V and routing records")
+    opd.add_argument("--reference-cache-final-hidden", action="store_true",
+                     help="Retain the final teacher state for CE/KL in a shared reference cache")
+    opd.add_argument("--reference-cache-compact-topk", action="store_true",
+                     help="Use a shared reference cache with visual rows compacted to the fixed Top-K budget")
+    opd.add_argument("--prepare-reference-prefill-cache", action="store_true",
+                     help="Extract the frozen Stage 1 reference cache and exit before optimizer setup")
+    opd.add_argument("--borrowed-anchor-execution", choices=("serial", "packed"), default="serial",
+                     help="Share text projection across all anchors in borrowed-KV TV training")
+    opd.add_argument("--borrowed-frozen-visual-backward", action="store_true",
+                     help="Differentiate visual attention only through Q while preserving local text/noise gradients")
+    opd.add_argument("--pavb-mode", choices=("per_head", "cross_head"),
+                     help="Add a trainable post-attention visual value bridge to the initial checkpoint")
+    opd.add_argument("--pavb-init", choices=("draft", "target"),
+                     help="Initialize alignment from the draft or from the paired target layers")
+    opd.add_argument("--pavb-trainable", choices=("all", "query", "bridge"), default="all",
+                     help="Train the full drafter, shared Q only, or just the new bridge parameters")
+    opd.add_argument("--pavb-distill", action="store_true",
+                     help="Fit bridge-only visual outputs to projected KV at the same supervised anchors")
+    opd.add_argument("--set", action="append", default=[])
+    opd.set_defaults(func=cmd_train_opd)
+
     native_eval = sub.add_parser("native-eval", help="native vLLM paired E2E timing; prepared exports/explicit adapters")
     from .eval.native import add_arguments
     add_arguments(native_eval)
@@ -905,6 +1011,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="top-1/top-2 logit gap below which strict_parallel re-verifies a round sequentially",
     )
     evaluate.add_argument("--tag", default=None, help="write eval_result_<tag>.json instead of overwriting")
+    evaluate.add_argument("--record-acceptance-events", action="store_true",
+                          help="include verifier rounds and their output positions in the per-request JSONL")
     evaluate.set_defaults(func=cmd_eval)
 
     export = sub.add_parser("export", help="write the self-describing portable checkpoint")

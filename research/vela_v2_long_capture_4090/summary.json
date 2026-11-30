@@ -1,0 +1,303 @@
+{
+  "duration_seconds": 2084.4,
+  "long_captures": {
+    "capture128-expandable-rope-chunked": {
+      "exit": 0,
+      "hidden_capture": "selected",
+      "hidden_sha256": "97e9320fb140ecb13c8ddb94336613bb54930318666880c8b3f78c2bec0f35a6",
+      "hidden_shape": [
+        140597,
+        12288
+      ],
+      "input_frames": 1024,
+      "peak_allocated_gib": 42.98555660247803,
+      "peak_reserved_gib": 44.908203125,
+      "position3_sha256": "90bb20b73701e23bb8d28d670cd9c7f6e723729b94f2b524b918f564ba6d0eaa",
+      "seconds": 63.02673758007586,
+      "sequence_tokens": 140597,
+      "status": "complete",
+      "video_grid_thw": [
+        [
+          512,
+          24,
+          44
+        ]
+      ],
+      "video_tokens": 135168,
+      "vision_rope_chunk_rows": 32768
+    },
+    "capture128-expandable-rope-native": {
+      "exit": 1,
+      "last_error": "torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 2.32 GiB. GPU 0 has a total capacity of 47.37 GiB of which 1.40 GiB is free. Including non-PyTorch memory, this process has 45.96 GiB memory in use. Of the allocated memory 45.40 GiB is allocated by PyTorch, and 108.64 MiB is reserved by PyTorch but unallocated. If reserved but unallocated memory is large try setting PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True to avoid fragmentation.  See documentation for Memory Management  (https://pytorch.org/docs/stable/notes/cuda.html#environment-variables)",
+      "status": "cuda_oom"
+    },
+    "capture128-selected": {
+      "exit": 1,
+      "last_error": "torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 2.32 GiB. GPU 0 has a total capacity of 47.37 GiB of which 918.94 MiB is free. Including non-PyTorch memory, this process has 46.47 GiB memory in use. Of the allocated memory 42.32 GiB is allocated by PyTorch, and 3.69 GiB is reserved by PyTorch but unallocated. If reserved but unallocated memory is large try setting PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True to avoid fragmentation.  See documentation for Memory Management  (https://pytorch.org/docs/stable/notes/cuda.html#environment-variables)",
+      "status": "cuda_oom"
+    },
+    "capture128-selected-rope": {
+      "exit": 1,
+      "last_error": "torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 3.22 GiB. GPU 0 has a total capacity of 47.37 GiB of which 2.31 GiB is free. Including non-PyTorch memory, this process has 45.05 GiB memory in use. Of the allocated memory 35.49 GiB is allocated by PyTorch, and 9.11 GiB is reserved by PyTorch but unallocated. If reserved but unallocated memory is large try setting PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True to avoid fragmentation.  See documentation for Memory Management  (https://pytorch.org/docs/stable/notes/cuda.html#environment-variables)",
+      "status": "cuda_oom"
+    },
+    "capture128-stored": {
+      "exit": 0,
+      "hidden_capture": "selected",
+      "hidden_sha256": "97e9320fb140ecb13c8ddb94336613bb54930318666880c8b3f78c2bec0f35a6",
+      "hidden_shape": [
+        140597,
+        12288
+      ],
+      "input_frames": 1024,
+      "peak_allocated_gib": 42.98555660247803,
+      "peak_reserved_gib": 44.908203125,
+      "position3_sha256": "90bb20b73701e23bb8d28d670cd9c7f6e723729b94f2b524b918f564ba6d0eaa",
+      "seconds": 62.96012336015701,
+      "sequence_tokens": 140597,
+      "status": "complete",
+      "video_grid_thw": [
+        [
+          512,
+          24,
+          44
+        ]
+      ],
+      "video_tokens": 135168,
+      "vision_rope_chunk_rows": 32768
+    },
+    "capture64-all": {
+      "exit": 1,
+      "last_error": "torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 1.16 GiB. GPU 0 has a total capacity of 47.37 GiB of which 518.94 MiB is free. Including non-PyTorch memory, this process has 46.86 GiB memory in use. Of the allocated memory 42.55 GiB is allocated by PyTorch, and 3.85 GiB is reserved by PyTorch but unallocated. If reserved but unallocated memory is large try setting PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True to avoid fragmentation.  See documentation for Memory Management  (https://pytorch.org/docs/stable/notes/cuda.html#environment-variables)",
+      "status": "cuda_oom"
+    },
+    "capture64-selected": {
+      "exit": 0,
+      "hidden_capture": "selected",
+      "hidden_sha256": "4c304c3690319962f6a79d0c57767402b79de22020135bc530e46eb7fbe1d18b",
+      "hidden_shape": [
+        70334,
+        12288
+      ],
+      "input_frames": 512,
+      "peak_allocated_gib": 32.04435586929321,
+      "peak_reserved_gib": 36.4140625,
+      "position3_sha256": "3aa7b420f24176df0606b2bfc2bd20b6f23502eca909ea1fd7d0da317a082bbb",
+      "seconds": 22.284170150756836,
+      "sequence_tokens": 70334,
+      "status": "complete",
+      "video_grid_thw": [
+        [
+          256,
+          24,
+          44
+        ]
+      ],
+      "video_tokens": 67584,
+      "vision_rope_chunk_rows": 0
+    }
+  },
+  "paired_capture32": {
+    "capture32-all-a": {
+      "hidden_capture": "all",
+      "hidden_sha256": "fcca6ea7eabec45289b76366beee7f143a70641c8d376fad33f19dab45031e46",
+      "hidden_shape": [
+        35203,
+        12288
+      ],
+      "input_frames": 256,
+      "peak_allocated_gib": 39.18697929382324,
+      "peak_reserved_gib": 42.072265625,
+      "position3_sha256": "2f3da1835853069d78347a95c72991fe484d08459fef413fcd1f9cce1e103bac",
+      "seconds": 9.189413940533996,
+      "sequence_tokens": 35203,
+      "video_grid_thw": [
+        [
+          128,
+          24,
+          44
+        ]
+      ],
+      "video_tokens": 33792,
+      "vision_rope_chunk_rows": 0
+    },
+    "capture32-all-b": {
+      "hidden_capture": "all",
+      "hidden_sha256": "fcca6ea7eabec45289b76366beee7f143a70641c8d376fad33f19dab45031e46",
+      "hidden_shape": [
+        35203,
+        12288
+      ],
+      "input_frames": 256,
+      "peak_allocated_gib": 39.18697929382324,
+      "peak_reserved_gib": 42.072265625,
+      "position3_sha256": "2f3da1835853069d78347a95c72991fe484d08459fef413fcd1f9cce1e103bac",
+      "seconds": 9.180665165185928,
+      "sequence_tokens": 35203,
+      "video_grid_thw": [
+        [
+          128,
+          24,
+          44
+        ]
+      ],
+      "video_tokens": 33792,
+      "vision_rope_chunk_rows": 0
+    },
+    "capture32-selected-a": {
+      "hidden_capture": "selected",
+      "hidden_sha256": "fcca6ea7eabec45289b76366beee7f143a70641c8d376fad33f19dab45031e46",
+      "hidden_shape": [
+        35203,
+        12288
+      ],
+      "input_frames": 256,
+      "peak_allocated_gib": 24.198461532592773,
+      "peak_reserved_gib": 26.23828125,
+      "position3_sha256": "2f3da1835853069d78347a95c72991fe484d08459fef413fcd1f9cce1e103bac",
+      "seconds": 9.149188013747334,
+      "sequence_tokens": 35203,
+      "video_grid_thw": [
+        [
+          128,
+          24,
+          44
+        ]
+      ],
+      "video_tokens": 33792,
+      "vision_rope_chunk_rows": 0
+    },
+    "capture32-selected-b": {
+      "hidden_capture": "selected",
+      "hidden_sha256": "fcca6ea7eabec45289b76366beee7f143a70641c8d376fad33f19dab45031e46",
+      "hidden_shape": [
+        35203,
+        12288
+      ],
+      "input_frames": 256,
+      "peak_allocated_gib": 24.198461532592773,
+      "peak_reserved_gib": 26.23828125,
+      "position3_sha256": "2f3da1835853069d78347a95c72991fe484d08459fef413fcd1f9cce1e103bac",
+      "seconds": 9.230539944022894,
+      "sequence_tokens": 35203,
+      "video_grid_thw": [
+        [
+          128,
+          24,
+          44
+        ]
+      ],
+      "video_tokens": 33792,
+      "vision_rope_chunk_rows": 0
+    }
+  },
+  "paired_medians": {
+    "all": {
+      "peak_allocated_gib": 39.18697929382324,
+      "peak_reserved_gib": 42.072265625,
+      "seconds": 9.185039552859962
+    },
+    "selected": {
+      "peak_allocated_gib": 24.198461532592773,
+      "peak_reserved_gib": 26.23828125,
+      "seconds": 9.189863978885114
+    }
+  },
+  "paired_peak_reduction_percent": 38.24871942500809,
+  "released_capture64_check": {
+    "hidden_capture": "selected",
+    "hidden_sha256": "4c304c3690319962f6a79d0c57767402b79de22020135bc530e46eb7fbe1d18b",
+    "hidden_shape": [
+      70334,
+      12288
+    ],
+    "input_frames": 512,
+    "peak_allocated_gib": 32.04435586929321,
+    "peak_reserved_gib": 36.4140625,
+    "position3_sha256": "3aa7b420f24176df0606b2bfc2bd20b6f23502eca909ea1fd7d0da317a082bbb",
+    "seconds": 22.406794177368283,
+    "sequence_tokens": 70334,
+    "video_grid_thw": [
+      [
+        256,
+        24,
+        44
+      ]
+    ],
+    "video_tokens": 67584,
+    "vision_rope_chunk_rows": 0
+  },
+  "sample_id": "Video-MME/625",
+  "training128": {
+    "execution": {
+      "anchors": 16,
+      "ce_chunk_rows": 128,
+      "context_parallel_ranks": 1,
+      "learning_rate": 2e-05,
+      "seed": 419,
+      "steps": 4,
+      "visual_chunk_rows": 1024
+    },
+    "exit": 0,
+    "feature_digest": "07a6843be09450d38a809269f7ff2dc9cfe17b7e7b170d92a9e118bf6469a014",
+    "initial_checkpoint_sha256": "86b40b550dae022d8f8669302022c50aaf36441c6f36c1f0adde6628f5c6135c",
+    "losses": [
+      5.203882694244385,
+      3.2571449279785156,
+      2.5270559787750244,
+      2.0466556549072266
+    ],
+    "median_update_seconds": 4.724408123642206,
+    "peak_allocated_gib": 44.65309238433838,
+    "peak_reserved_gib": 46.267578125,
+    "status": "complete",
+    "supervised_slots_per_update": 112
+  },
+  "training64": {
+    "execution": {
+      "anchors": 16,
+      "ce_chunk_rows": 128,
+      "context_parallel_ranks": 1,
+      "learning_rate": 2e-05,
+      "seed": 419,
+      "steps": 4,
+      "visual_chunk_rows": 1024
+    },
+    "feature_digest": "f6ece974ccd8b32a7429e55b96e4ac1c802956e066488d948c68b519495df204",
+    "initial_checkpoint_sha256": "86b40b550dae022d8f8669302022c50aaf36441c6f36c1f0adde6628f5c6135c",
+    "losses": [
+      4.127480506896973,
+      2.618726968765259,
+      1.8005092144012451,
+      1.4620318412780762
+    ],
+    "median_update_seconds": 2.3700350001454353,
+    "peak_allocated_gib": 28.61487865447998,
+    "peak_reserved_gib": 31.94921875,
+    "supervised_slots_per_update": 112
+  },
+  "video_sha256": "bf2904481aa0f2d9e3465ed270ebda7a7a125a07908d509adff3c03c52fd0b70",
+  "vision_rope_check32": {
+    "hidden_capture": "selected",
+    "hidden_sha256": "fcca6ea7eabec45289b76366beee7f143a70641c8d376fad33f19dab45031e46",
+    "hidden_shape": [
+      35203,
+      12288
+    ],
+    "input_frames": 256,
+    "peak_allocated_gib": 23.022756576538086,
+    "peak_reserved_gib": 26.26171875,
+    "position3_sha256": "2f3da1835853069d78347a95c72991fe484d08459fef413fcd1f9cce1e103bac",
+    "seconds": 9.192587941884995,
+    "sequence_tokens": 35203,
+    "video_grid_thw": [
+      [
+        128,
+        24,
+        44
+      ]
+    ],
+    "video_tokens": 33792,
+    "vision_rope_chunk_rows": 32768
+  }
+}

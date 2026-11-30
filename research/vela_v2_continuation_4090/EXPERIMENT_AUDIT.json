@@ -1,0 +1,15 @@
+{
+  "date": "2026-11-28",
+  "scope": "VelaDraft V2 single-card and continuation pilot archives",
+  "review": "Independent read-only recomputation of raw records",
+  "measurements_recomputed": true,
+  "checks": {
+    "reference_origin": "Target-generated references and independently generated greedy target output",
+    "normalization": "Pooled token and round counts, fixed anchor count for visual routing",
+    "result_existence": "Reported paired performance and acceptance figures matched archived observations",
+    "execution_scope": "Teacher hidden-state timing, matched short-run probe configuration, real CUDA and Gloo execution",
+    "hardware_and_dataset_scope": "Single training seed, 16 held-out images, one RTX 4090, two CPU Gloo ranks",
+    "provenance": "Corrected checkpoint hash and checkpoint role wording, verified config file and canonical JSON digests"
+  },
+  "preserved_historical_label": "eval_result_opd_matched.json.gz and eval_result_readout64.json.gz label ckpt_init.pt as random-init; it contains the published step-75000 checkpoint."
+}

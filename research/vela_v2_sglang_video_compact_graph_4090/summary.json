@@ -1,0 +1,206 @@
+{
+  "load": {
+    "128": {
+      "arms": {
+        "dense": {
+          "accepted_draft_tokens": 92,
+          "completed_requests": 6,
+          "correct_options": 4,
+          "e2e_p50_ms": 15466.09408594668,
+          "extracted_options": 6,
+          "output_tokens": 192,
+          "rounds": 96,
+          "target_physical_rows": 768,
+          "tokens_per_second": 4.220228380576095,
+          "tpot_p50_ms": 108.4136520963042,
+          "tpot_p99_ms": 328.17910001763414,
+          "ttft_p50_ms": 9029.30851560086
+        },
+        "eager": {
+          "accepted_draft_tokens": 83,
+          "compact": {
+            "compacted_batches": 57,
+            "fallback_batches": 0,
+            "mixed_batches": 0,
+            "rectangular_rows": 832,
+            "target_rows": 312,
+            "verified_width_histogram": {
+              "3": 104
+            }
+          },
+          "completed_requests": 6,
+          "correct_options": 4,
+          "e2e_p50_ms": 15852.128562517464,
+          "extracted_options": 6,
+          "output_tokens": 192,
+          "rounds": 104,
+          "target_physical_rows": 312,
+          "tokens_per_second": 4.132218347133025,
+          "tpot_p50_ms": 112.46342509384117,
+          "tpot_p99_ms": 337.70365189881096,
+          "ttft_p50_ms": 9233.470633625984
+        },
+        "graph": {
+          "accepted_draft_tokens": 83,
+          "compact": {
+            "compacted_batches": 57,
+            "fallback_batches": 0,
+            "mixed_batches": 0,
+            "rectangular_rows": 832,
+            "target_rows": 312,
+            "verified_width_histogram": {
+              "3": 104
+            }
+          },
+          "completed_requests": 6,
+          "correct_options": 4,
+          "e2e_p50_ms": 15826.524099335074,
+          "extracted_options": 6,
+          "graph": {
+            "captures": 1,
+            "eager_fallbacks": 10,
+            "layout_changes": 0,
+            "padded_replays": 47,
+            "padded_rows": 94,
+            "replays": 47,
+            "shapes": {
+              "2:8": 47
+            }
+          },
+          "output_tokens": 192,
+          "rounds": 104,
+          "target_physical_rows": 406,
+          "tokens_per_second": 4.1359196374539255,
+          "tpot_p50_ms": 110.10997150574,
+          "tpot_p99_ms": 341.18016797208014,
+          "ttft_p50_ms": 9377.275849692523
+        }
+      },
+      "comparisons": {
+        "eager_vs_dense": {
+          "exact_token_outputs": 5,
+          "same_option": 6
+        },
+        "graph_vs_dense": {
+          "exact_token_outputs": 5,
+          "same_option": 6
+        },
+        "graph_vs_eager": {
+          "exact_token_outputs": 6,
+          "same_option": 6
+        }
+      },
+      "video_tokens_per_request": 18816
+    },
+    "256": {
+      "arms": {
+        "dense": {
+          "accepted_draft_tokens": 93,
+          "completed_requests": 6,
+          "correct_options": 4,
+          "e2e_p50_ms": 33446.082663722336,
+          "extracted_options": 6,
+          "output_tokens": 192,
+          "rounds": 95,
+          "target_physical_rows": 760,
+          "tokens_per_second": 1.9303388229520293,
+          "tpot_p50_ms": 369.5524914130088,
+          "tpot_p99_ms": 666.9238999335756,
+          "ttft_p50_ms": 21923.86180255562
+        },
+        "eager": {
+          "accepted_draft_tokens": 87,
+          "compact": {
+            "compacted_batches": 55,
+            "fallback_batches": 0,
+            "mixed_batches": 0,
+            "rectangular_rows": 816,
+            "target_rows": 306,
+            "verified_width_histogram": {
+              "3": 102
+            }
+          },
+          "completed_requests": 6,
+          "correct_options": 4,
+          "e2e_p50_ms": 33419.05149444938,
+          "extracted_options": 6,
+          "output_tokens": 192,
+          "rounds": 102,
+          "target_physical_rows": 306,
+          "tokens_per_second": 1.932061870232061,
+          "tpot_p50_ms": 248.5447220143772,
+          "tpot_p99_ms": 686.0274391248822,
+          "ttft_p50_ms": 21775.277456268668
+        },
+        "graph": {
+          "accepted_draft_tokens": 87,
+          "compact": {
+            "compacted_batches": 55,
+            "fallback_batches": 0,
+            "mixed_batches": 0,
+            "rectangular_rows": 816,
+            "target_rows": 306,
+            "verified_width_histogram": {
+              "3": 102
+            }
+          },
+          "completed_requests": 6,
+          "correct_options": 4,
+          "e2e_p50_ms": 33574.084541760385,
+          "extracted_options": 6,
+          "graph": {
+            "captures": 1,
+            "eager_fallbacks": 8,
+            "layout_changes": 0,
+            "padded_replays": 47,
+            "padded_rows": 94,
+            "replays": 47,
+            "shapes": {
+              "2:8": 47
+            }
+          },
+          "output_tokens": 192,
+          "rounds": 102,
+          "target_physical_rows": 400,
+          "tokens_per_second": 1.9244270852105327,
+          "tpot_p50_ms": 247.45912267075428,
+          "tpot_p99_ms": 694.3421776586723,
+          "ttft_p50_ms": 21798.209559172392
+        }
+      },
+      "comparisons": {
+        "eager_vs_dense": {
+          "exact_token_outputs": 5,
+          "same_option": 6
+        },
+        "graph_vs_dense": {
+          "exact_token_outputs": 5,
+          "same_option": 6
+        },
+        "graph_vs_eager": {
+          "exact_token_outputs": 6,
+          "same_option": 6
+        }
+      },
+      "video_tokens_per_request": 37632
+    }
+  },
+  "same_input_audit": {
+    "audited_replays": 15,
+    "eager_top1_matches": 90,
+    "requests": 2,
+    "same_shape_kv_byte_equal_batches": 14,
+    "same_shape_rows": 84,
+    "same_shape_top1_matches": 84,
+    "timed_native_intervals": 15,
+    "timing_p50_ms": {
+      "eager_target_ms": 105.15033721923828,
+      "graph_target_ms": 104.40857315063477,
+      "padded_eager_target_ms": 105.14376068115234
+    },
+    "untouched_reserved_slots": 150,
+    "valid_rows": 90,
+    "warmed_batches_with_live_writes": 14,
+    "warmed_replays": 14
+  }
+}

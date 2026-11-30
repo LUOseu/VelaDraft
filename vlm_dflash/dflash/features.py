@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from pathlib import Path
 
 import torch
 from torch.utils.data import Dataset
+from torch.nn.utils.rnn import pad_sequence
 
+from ..target.visual_probe import PROBE_TENSORS
 from ..utils import read_json, read_jsonl, sha256_file, sha256_json
 
 #: Content digest version for feature stores. Bumping this refuses exact
@@ -102,21 +105,49 @@ def select_capture_layers(
 class FeatureStore:
     """Random access over ``features/shard_*.pt`` described by ``index.jsonl``."""
 
-    def __init__(self, features_dir: str | Path):
+    def __init__(self, features_dir: str | Path, *, mmap: bool = False, mmap_cache_shards: int = 1):
+        if type(mmap_cache_shards) is not int or mmap_cache_shards < 1:
+            raise ValueError("offline_feature_mmap_cache_shards must be a positive integer.")
+        if mmap_cache_shards > 1 and not mmap:
+            raise ValueError("offline_feature_mmap_cache_shards > 1 requires mmap.")
         self.dir = Path(features_dir)
         self.rows = read_jsonl(self.dir / "index.jsonl")
         self.manifest = read_json(self.dir / "manifest.json")
-        self._shard_name = None
-        self._shard = None
+        self.mmap = mmap
+        self.mmap_cache_shards = mmap_cache_shards
+        self._shards = OrderedDict()
+        self._cache_hits = 0
+        self._shard_loads = 0
 
     def __len__(self) -> int:
         return len(self.rows)
 
     def _load_shard(self, name: str):
-        if name != self._shard_name:
-            self._shard = torch.load(self.dir / name, map_location="cpu", weights_only=False)
-            self._shard_name = name
-        return self._shard
+        if name in self._shards:
+            self._cache_hits += 1
+            self._shards.move_to_end(name)
+            return self._shards[name]
+
+        path = self.dir / name
+        use_mmap = False
+        if self.mmap:
+            # Older pickle shards are readable, but their tensor data has to
+            # be allocated eagerly. Keep at most one such shard per store.
+            with path.open("rb") as file:
+                use_mmap = file.read(4) == b"PK\x03\x04"
+        shard = torch.load(path, map_location="cpu", weights_only=False, mmap=use_mmap)
+        self._shard_loads += 1
+        if not use_mmap:
+            self._shards.clear()
+        elif len(self._shards) == self.mmap_cache_shards:
+            self._shards.popitem(last=False)
+        self._shards[name] = shard
+        return shard
+
+    def cache_info(self) -> dict[str, int]:
+        """Return process-local shard references held by this store and lookup counts."""
+        return {"capacity_shards": self.mmap_cache_shards, "resident_shards": len(self._shards),
+                "hits": self._cache_hits, "loads": self._shard_loads}
 
     def get(self, index: int) -> dict:
         row = self.rows[index]
@@ -125,9 +156,13 @@ class FeatureStore:
 
 
 class FeatureDataset(Dataset):
-    def __init__(self, features_dir: str | Path):
-        self.store = FeatureStore(features_dir)
+    def __init__(self, features_dir: str | Path, *, mmap: bool = False, mmap_cache_shards: int = 1):
+        self.store = FeatureStore(features_dir, mmap=mmap, mmap_cache_shards=mmap_cache_shards)
         self.image_token_id = None
+        declared = self.store.manifest.get("visual_token_ids", [])
+        if not isinstance(declared, list) or any(type(value) is not int or value < 0 for value in declared):
+            raise ValueError("Feature manifest visual_token_ids must be a list of nonnegative integer token IDs.")
+        self.visual_token_ids = tuple(declared)
 
     def __len__(self) -> int:
         return len(self.store)
@@ -142,6 +177,8 @@ class FeatureDataset(Dataset):
             "image_span": tuple(record["image_span"]),
             "sample_id": record["sample_id"],
         }
+        if self.visual_token_ids:
+            item["visual_token_ids"] = self.visual_token_ids
         # Capture-v2 stores additionally carry the target's final hidden state
         # (the teacher signal for distillation trainers). Old stores return None.
         if record.get("final_hidden") is not None:
@@ -153,6 +190,12 @@ class FeatureDataset(Dataset):
             item["n_turns"] = int(record.get("n_turns", 1))
         if record.get("turn_spans") is not None:
             item["turn_spans"] = [tuple(span) for span in record["turn_spans"]]
+        probe = self.store.manifest.get("visual_probe")
+        if probe is not None or "visual_probe_fingerprint" in record:
+            if not probe or record.get("visual_probe_fingerprint") != probe["fingerprint"]:
+                raise ValueError("Visual probe fingerprint differs between feature record and store manifest.")
+            item.update({key: record[key] for key in PROBE_TENSORS})
+            item["visual_probe_fingerprint"] = probe["fingerprint"]
         return item
 
 
@@ -181,7 +224,16 @@ def collate_features(batch: list[dict], image_token_id: int) -> dict:
         position3[:, row, :length] = item["position3"]
         if has_final_hidden:
             final_hidden[row, :length] = item["final_hidden"]
+    # The historical training key represents visual positions, including video
+    # placeholders declared by the store. Padding has no source modality.
     image_mask = input_ids == image_token_id
+    for row, item in enumerate(batch):
+        additional_ids = item.get("visual_token_ids")
+        if additional_ids:
+            tokens = input_ids[row, :lengths[row]]
+            image_mask[row, :lengths[row]] |= torch.isin(tokens, tokens.new_tensor(additional_ids))
+        if image_token_id == 0:
+            image_mask[row, lengths[row]:] = False
     collated = {
         "input_ids": input_ids,
         "loss_mask": loss_mask,
@@ -192,4 +244,13 @@ def collate_features(batch: list[dict], image_token_id: int) -> dict:
     }
     if final_hidden is not None:
         collated["final_hidden"] = final_hidden
+    fingerprints = {item.get("visual_probe_fingerprint") for item in batch}
+    if fingerprints != {None}:
+        if len(fingerprints) != 1:
+            raise ValueError("Cannot collate feature records with different visual probe fingerprints.")
+        collated["visual_probe_fingerprint"] = fingerprints.pop()
+        for key in PROBE_TENSORS:
+            indexed = key in ("probe_positions", "visual_topk_indices")
+            values = [item[key].long() if indexed else item[key] for item in batch]
+            collated[key] = pad_sequence(values, batch_first=True, padding_value=-1 if indexed else 0)
     return collated

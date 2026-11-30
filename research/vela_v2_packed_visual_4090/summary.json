@@ -1,0 +1,1050 @@
+{
+  "by_run": {
+    "bf16-base-a": {
+      "losses": [
+        5.1846394538879395,
+        4.13692569732666,
+        4.297398090362549,
+        4.240506649017334
+      ],
+      "peak_allocated_bytes": 33277971456,
+      "peak_reserved_bytes": 38505807872,
+      "updates": [
+        {
+          "anchor_blocks": 4,
+          "gradient_all_reduce_calls_per_rank": [
+            26
+          ],
+          "gradient_input_bytes_per_rank": [
+            2516716544
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            33554432
+          ],
+          "input_seconds": 2.6303523294627666,
+          "loss_weight": 18.99370765686035,
+          "peak_allocated_bytes_per_rank": [
+            28244537344
+          ],
+          "peak_reserved_bytes_per_rank": [
+            31228690432
+          ],
+          "sample_id": "Video-MME/625",
+          "sequence_tokens": 140597,
+          "step": 1,
+          "supervised_slots": 28,
+          "train_step_seconds": 2.061658803373575,
+          "update_seconds": 4.692011132836342,
+          "visual_rows": 135168
+        },
+        {
+          "anchor_blocks": 4,
+          "gradient_all_reduce_calls_per_rank": [
+            26
+          ],
+          "gradient_input_bytes_per_rank": [
+            2516716544
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            33554432
+          ],
+          "input_seconds": 2.125522619113326,
+          "loss_weight": 18.99370765686035,
+          "peak_allocated_bytes_per_rank": [
+            33277971456
+          ],
+          "peak_reserved_bytes_per_rank": [
+            38379978752
+          ],
+          "sample_id": "Video-MME/625",
+          "sequence_tokens": 140597,
+          "step": 2,
+          "supervised_slots": 28,
+          "train_step_seconds": 1.4024462699890137,
+          "update_seconds": 3.5279688891023397,
+          "visual_rows": 135168
+        },
+        {
+          "anchor_blocks": 4,
+          "gradient_all_reduce_calls_per_rank": [
+            26
+          ],
+          "gradient_input_bytes_per_rank": [
+            2516716544
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            33554432
+          ],
+          "input_seconds": 2.255037810653448,
+          "loss_weight": 18.99370765686035,
+          "peak_allocated_bytes_per_rank": [
+            33277971456
+          ],
+          "peak_reserved_bytes_per_rank": [
+            38505807872
+          ],
+          "sample_id": "Video-MME/625",
+          "sequence_tokens": 140597,
+          "step": 3,
+          "supervised_slots": 28,
+          "train_step_seconds": 1.5365733113139868,
+          "update_seconds": 3.791611121967435,
+          "visual_rows": 135168
+        },
+        {
+          "anchor_blocks": 4,
+          "gradient_all_reduce_calls_per_rank": [
+            26
+          ],
+          "gradient_input_bytes_per_rank": [
+            2516716544
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            33554432
+          ],
+          "input_seconds": 2.1849981620907784,
+          "loss_weight": 18.99370765686035,
+          "peak_allocated_bytes_per_rank": [
+            33277971456
+          ],
+          "peak_reserved_bytes_per_rank": [
+            38505807872
+          ],
+          "sample_id": "Video-MME/625",
+          "sequence_tokens": 140597,
+          "step": 4,
+          "supervised_slots": 28,
+          "train_step_seconds": 1.3755033686757088,
+          "update_seconds": 3.560501530766487,
+          "visual_rows": 135168
+        }
+      ]
+    },
+    "bf16-base-b": {
+      "losses": [
+        5.1846394538879395,
+        4.13692569732666,
+        4.297398090362549,
+        4.240506649017334
+      ],
+      "peak_allocated_bytes": 33277971456,
+      "peak_reserved_bytes": 38505807872,
+      "updates": [
+        {
+          "anchor_blocks": 4,
+          "gradient_all_reduce_calls_per_rank": [
+            26
+          ],
+          "gradient_input_bytes_per_rank": [
+            2516716544
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            33554432
+          ],
+          "input_seconds": 2.315077416598797,
+          "loss_weight": 18.99370765686035,
+          "peak_allocated_bytes_per_rank": [
+            28244537344
+          ],
+          "peak_reserved_bytes_per_rank": [
+            31228690432
+          ],
+          "sample_id": "Video-MME/625",
+          "sequence_tokens": 140597,
+          "step": 1,
+          "supervised_slots": 28,
+          "train_step_seconds": 2.093504259362817,
+          "update_seconds": 4.408581675961614,
+          "visual_rows": 135168
+        },
+        {
+          "anchor_blocks": 4,
+          "gradient_all_reduce_calls_per_rank": [
+            26
+          ],
+          "gradient_input_bytes_per_rank": [
+            2516716544
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            33554432
+          ],
+          "input_seconds": 2.082381844520569,
+          "loss_weight": 18.99370765686035,
+          "peak_allocated_bytes_per_rank": [
+            33277971456
+          ],
+          "peak_reserved_bytes_per_rank": [
+            38379978752
+          ],
+          "sample_id": "Video-MME/625",
+          "sequence_tokens": 140597,
+          "step": 2,
+          "supervised_slots": 28,
+          "train_step_seconds": 1.3588169310241938,
+          "update_seconds": 3.4411987755447626,
+          "visual_rows": 135168
+        },
+        {
+          "anchor_blocks": 4,
+          "gradient_all_reduce_calls_per_rank": [
+            26
+          ],
+          "gradient_input_bytes_per_rank": [
+            2516716544
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            33554432
+          ],
+          "input_seconds": 2.076053574681282,
+          "loss_weight": 18.99370765686035,
+          "peak_allocated_bytes_per_rank": [
+            33277971456
+          ],
+          "peak_reserved_bytes_per_rank": [
+            38505807872
+          ],
+          "sample_id": "Video-MME/625",
+          "sequence_tokens": 140597,
+          "step": 3,
+          "supervised_slots": 28,
+          "train_step_seconds": 1.4449522159993649,
+          "update_seconds": 3.521005790680647,
+          "visual_rows": 135168
+        },
+        {
+          "anchor_blocks": 4,
+          "gradient_all_reduce_calls_per_rank": [
+            26
+          ],
+          "gradient_input_bytes_per_rank": [
+            2516716544
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            33554432
+          ],
+          "input_seconds": 2.234145136550069,
+          "loss_weight": 18.99370765686035,
+          "peak_allocated_bytes_per_rank": [
+            33277971456
+          ],
+          "peak_reserved_bytes_per_rank": [
+            38505807872
+          ],
+          "sample_id": "Video-MME/625",
+          "sequence_tokens": 140597,
+          "step": 4,
+          "supervised_slots": 28,
+          "train_step_seconds": 1.3528054300695658,
+          "update_seconds": 3.5869505666196346,
+          "visual_rows": 135168
+        }
+      ]
+    },
+    "bf16-packed-a": {
+      "losses": [
+        5.1846394538879395,
+        4.13692569732666,
+        4.297398090362549,
+        4.240506649017334
+      ],
+      "peak_allocated_bytes": 29822659584,
+      "peak_reserved_bytes": 34227617792,
+      "updates": [
+        {
+          "anchor_blocks": 4,
+          "gradient_all_reduce_calls_per_rank": [
+            26
+          ],
+          "gradient_input_bytes_per_rank": [
+            2516716544
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            33554432
+          ],
+          "input_seconds": 2.244251938536763,
+          "loss_weight": 18.99370765686035,
+          "peak_allocated_bytes_per_rank": [
+            24789225472
+          ],
+          "peak_reserved_bytes_per_rank": [
+            27768389632
+          ],
+          "sample_id": "Video-MME/625",
+          "sequence_tokens": 140597,
+          "step": 1,
+          "supervised_slots": 28,
+          "train_step_seconds": 2.0496103651821613,
+          "update_seconds": 4.2938623037189245,
+          "visual_rows": 135168
+        },
+        {
+          "anchor_blocks": 4,
+          "gradient_all_reduce_calls_per_rank": [
+            26
+          ],
+          "gradient_input_bytes_per_rank": [
+            2516716544
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            33554432
+          ],
+          "input_seconds": 2.087105803191662,
+          "loss_weight": 18.99370765686035,
+          "peak_allocated_bytes_per_rank": [
+            29822659584
+          ],
+          "peak_reserved_bytes_per_rank": [
+            34227617792
+          ],
+          "sample_id": "Video-MME/625",
+          "sequence_tokens": 140597,
+          "step": 2,
+          "supervised_slots": 28,
+          "train_step_seconds": 1.3483429476618767,
+          "update_seconds": 3.4354487508535385,
+          "visual_rows": 135168
+        },
+        {
+          "anchor_blocks": 4,
+          "gradient_all_reduce_calls_per_rank": [
+            26
+          ],
+          "gradient_input_bytes_per_rank": [
+            2516716544
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            33554432
+          ],
+          "input_seconds": 2.1517966873943806,
+          "loss_weight": 18.99370765686035,
+          "peak_allocated_bytes_per_rank": [
+            29822659584
+          ],
+          "peak_reserved_bytes_per_rank": [
+            34227617792
+          ],
+          "sample_id": "Video-MME/625",
+          "sequence_tokens": 140597,
+          "step": 3,
+          "supervised_slots": 28,
+          "train_step_seconds": 1.498582012951374,
+          "update_seconds": 3.6503787003457546,
+          "visual_rows": 135168
+        },
+        {
+          "anchor_blocks": 4,
+          "gradient_all_reduce_calls_per_rank": [
+            26
+          ],
+          "gradient_input_bytes_per_rank": [
+            2516716544
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            33554432
+          ],
+          "input_seconds": 2.1136737670749426,
+          "loss_weight": 18.99370765686035,
+          "peak_allocated_bytes_per_rank": [
+            29822659584
+          ],
+          "peak_reserved_bytes_per_rank": [
+            34227617792
+          ],
+          "sample_id": "Video-MME/625",
+          "sequence_tokens": 140597,
+          "step": 4,
+          "supervised_slots": 28,
+          "train_step_seconds": 1.3420417848974466,
+          "update_seconds": 3.455715551972389,
+          "visual_rows": 135168
+        }
+      ]
+    },
+    "bf16-packed-b": {
+      "losses": [
+        5.1846394538879395,
+        4.13692569732666,
+        4.297398090362549,
+        4.240506649017334
+      ],
+      "peak_allocated_bytes": 29822659584,
+      "peak_reserved_bytes": 34227617792,
+      "updates": [
+        {
+          "anchor_blocks": 4,
+          "gradient_all_reduce_calls_per_rank": [
+            26
+          ],
+          "gradient_input_bytes_per_rank": [
+            2516716544
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            33554432
+          ],
+          "input_seconds": 2.3919468652457,
+          "loss_weight": 18.99370765686035,
+          "peak_allocated_bytes_per_rank": [
+            24789225472
+          ],
+          "peak_reserved_bytes_per_rank": [
+            27768389632
+          ],
+          "sample_id": "Video-MME/625",
+          "sequence_tokens": 140597,
+          "step": 1,
+          "supervised_slots": 28,
+          "train_step_seconds": 2.1362817715853453,
+          "update_seconds": 4.528228636831045,
+          "visual_rows": 135168
+        },
+        {
+          "anchor_blocks": 4,
+          "gradient_all_reduce_calls_per_rank": [
+            26
+          ],
+          "gradient_input_bytes_per_rank": [
+            2516716544
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            33554432
+          ],
+          "input_seconds": 2.1893404480069876,
+          "loss_weight": 18.99370765686035,
+          "peak_allocated_bytes_per_rank": [
+            29822659584
+          ],
+          "peak_reserved_bytes_per_rank": [
+            34227617792
+          ],
+          "sample_id": "Video-MME/625",
+          "sequence_tokens": 140597,
+          "step": 2,
+          "supervised_slots": 28,
+          "train_step_seconds": 1.3606842458248138,
+          "update_seconds": 3.5500246938318014,
+          "visual_rows": 135168
+        },
+        {
+          "anchor_blocks": 4,
+          "gradient_all_reduce_calls_per_rank": [
+            26
+          ],
+          "gradient_input_bytes_per_rank": [
+            2516716544
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            33554432
+          ],
+          "input_seconds": 2.18398623354733,
+          "loss_weight": 18.99370765686035,
+          "peak_allocated_bytes_per_rank": [
+            29822659584
+          ],
+          "peak_reserved_bytes_per_rank": [
+            34227617792
+          ],
+          "sample_id": "Video-MME/625",
+          "sequence_tokens": 140597,
+          "step": 3,
+          "supervised_slots": 28,
+          "train_step_seconds": 1.4765026178210974,
+          "update_seconds": 3.6604888513684273,
+          "visual_rows": 135168
+        },
+        {
+          "anchor_blocks": 4,
+          "gradient_all_reduce_calls_per_rank": [
+            26
+          ],
+          "gradient_input_bytes_per_rank": [
+            2516716544
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            33554432
+          ],
+          "input_seconds": 2.197265600785613,
+          "loss_weight": 18.99370765686035,
+          "peak_allocated_bytes_per_rank": [
+            29822659584
+          ],
+          "peak_reserved_bytes_per_rank": [
+            34227617792
+          ],
+          "sample_id": "Video-MME/625",
+          "sequence_tokens": 140597,
+          "step": 4,
+          "supervised_slots": 28,
+          "train_step_seconds": 1.38158792629838,
+          "update_seconds": 3.578853527083993,
+          "visual_rows": 135168
+        }
+      ]
+    },
+    "bf16-release": {
+      "losses": [
+        5.1846394538879395,
+        4.13692569732666,
+        4.297398090362549,
+        4.240506649017334
+      ],
+      "peak_allocated_bytes": 33277971456,
+      "peak_reserved_bytes": 38505807872,
+      "updates": [
+        {
+          "anchor_blocks": 4,
+          "gradient_all_reduce_calls_per_rank": [
+            26
+          ],
+          "gradient_input_bytes_per_rank": [
+            2516716544
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            33554432
+          ],
+          "input_seconds": 2.2591229993849993,
+          "loss_weight": 18.99370765686035,
+          "peak_allocated_bytes_per_rank": [
+            28244537344
+          ],
+          "peak_reserved_bytes_per_rank": [
+            31228690432
+          ],
+          "sample_id": "Video-MME/625",
+          "sequence_tokens": 140597,
+          "step": 1,
+          "supervised_slots": 28,
+          "train_step_seconds": 2.085943140089512,
+          "update_seconds": 4.345066139474511,
+          "visual_rows": 135168
+        },
+        {
+          "anchor_blocks": 4,
+          "gradient_all_reduce_calls_per_rank": [
+            26
+          ],
+          "gradient_input_bytes_per_rank": [
+            2516716544
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            33554432
+          ],
+          "input_seconds": 2.149920152500272,
+          "loss_weight": 18.99370765686035,
+          "peak_allocated_bytes_per_rank": [
+            33277971456
+          ],
+          "peak_reserved_bytes_per_rank": [
+            38505807872
+          ],
+          "sample_id": "Video-MME/625",
+          "sequence_tokens": 140597,
+          "step": 2,
+          "supervised_slots": 28,
+          "train_step_seconds": 1.3592707514762878,
+          "update_seconds": 3.5091909039765596,
+          "visual_rows": 135168
+        },
+        {
+          "anchor_blocks": 4,
+          "gradient_all_reduce_calls_per_rank": [
+            26
+          ],
+          "gradient_input_bytes_per_rank": [
+            2516716544
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            33554432
+          ],
+          "input_seconds": 2.1029445342719555,
+          "loss_weight": 18.99370765686035,
+          "peak_allocated_bytes_per_rank": [
+            33277971456
+          ],
+          "peak_reserved_bytes_per_rank": [
+            38505807872
+          ],
+          "sample_id": "Video-MME/625",
+          "sequence_tokens": 140597,
+          "step": 3,
+          "supervised_slots": 28,
+          "train_step_seconds": 1.4627843853086233,
+          "update_seconds": 3.565728919580579,
+          "visual_rows": 135168
+        },
+        {
+          "anchor_blocks": 4,
+          "gradient_all_reduce_calls_per_rank": [
+            26
+          ],
+          "gradient_input_bytes_per_rank": [
+            2516716544
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            33554432
+          ],
+          "input_seconds": 2.2484875041991472,
+          "loss_weight": 18.99370765686035,
+          "peak_allocated_bytes_per_rank": [
+            33277971456
+          ],
+          "peak_reserved_bytes_per_rank": [
+            38505807872
+          ],
+          "sample_id": "Video-MME/625",
+          "sequence_tokens": 140597,
+          "step": 4,
+          "supervised_slots": 28,
+          "train_step_seconds": 1.35826531983912,
+          "update_seconds": 3.606752824038267,
+          "visual_rows": 135168
+        }
+      ]
+    },
+    "fp32-base": {
+      "losses": [
+        5.175690174102783,
+        3.396840810775757,
+        3.7876944541931152,
+        4.292026996612549
+      ],
+      "peak_allocated_bytes": 46292671488,
+      "peak_reserved_bytes": 48903487488,
+      "updates": [
+        {
+          "anchor_blocks": 4,
+          "gradient_all_reduce_calls_per_rank": [
+            26
+          ],
+          "gradient_input_bytes_per_rank": [
+            2516716544
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            33554432
+          ],
+          "input_seconds": 5.410258429124951,
+          "loss_weight": 18.99370765686035,
+          "peak_allocated_bytes_per_rank": [
+            41259237376
+          ],
+          "peak_reserved_bytes_per_rank": [
+            43723522048
+          ],
+          "sample_id": "Video-MME/625",
+          "sequence_tokens": 140597,
+          "step": 1,
+          "supervised_slots": 28,
+          "train_step_seconds": 2.7407346703112125,
+          "update_seconds": 8.150993099436164,
+          "visual_rows": 135168
+        },
+        {
+          "anchor_blocks": 4,
+          "gradient_all_reduce_calls_per_rank": [
+            26
+          ],
+          "gradient_input_bytes_per_rank": [
+            2516716544
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            33554432
+          ],
+          "input_seconds": 5.194033833220601,
+          "loss_weight": 18.99370765686035,
+          "peak_allocated_bytes_per_rank": [
+            46292671488
+          ],
+          "peak_reserved_bytes_per_rank": [
+            48903487488
+          ],
+          "sample_id": "Video-MME/625",
+          "sequence_tokens": 140597,
+          "step": 2,
+          "supervised_slots": 28,
+          "train_step_seconds": 2.22145083732903,
+          "update_seconds": 7.415484670549631,
+          "visual_rows": 135168
+        },
+        {
+          "anchor_blocks": 4,
+          "gradient_all_reduce_calls_per_rank": [
+            26
+          ],
+          "gradient_input_bytes_per_rank": [
+            2516716544
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            33554432
+          ],
+          "input_seconds": 5.134576212614775,
+          "loss_weight": 18.99370765686035,
+          "peak_allocated_bytes_per_rank": [
+            46292671488
+          ],
+          "peak_reserved_bytes_per_rank": [
+            47561310208
+          ],
+          "sample_id": "Video-MME/625",
+          "sequence_tokens": 140597,
+          "step": 3,
+          "supervised_slots": 28,
+          "train_step_seconds": 2.264339381828904,
+          "update_seconds": 7.398915594443679,
+          "visual_rows": 135168
+        },
+        {
+          "anchor_blocks": 4,
+          "gradient_all_reduce_calls_per_rank": [
+            26
+          ],
+          "gradient_input_bytes_per_rank": [
+            2516716544
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            33554432
+          ],
+          "input_seconds": 5.34491728246212,
+          "loss_weight": 18.99370765686035,
+          "peak_allocated_bytes_per_rank": [
+            46292671488
+          ],
+          "peak_reserved_bytes_per_rank": [
+            48064626688
+          ],
+          "sample_id": "Video-MME/625",
+          "sequence_tokens": 140597,
+          "step": 4,
+          "supervised_slots": 28,
+          "train_step_seconds": 2.2398698534816504,
+          "update_seconds": 7.58478713594377,
+          "visual_rows": 135168
+        }
+      ]
+    },
+    "fp32-packed": {
+      "losses": [
+        5.175690174102783,
+        3.396840810775757,
+        3.7876944541931152,
+        4.292026996612549
+      ],
+      "peak_allocated_bytes": 39382047744,
+      "peak_reserved_bytes": 45443186688,
+      "updates": [
+        {
+          "anchor_blocks": 4,
+          "gradient_all_reduce_calls_per_rank": [
+            26
+          ],
+          "gradient_input_bytes_per_rank": [
+            2516716544
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            33554432
+          ],
+          "input_seconds": 5.453856565058231,
+          "loss_weight": 18.99370765686035,
+          "peak_allocated_bytes_per_rank": [
+            34348613632
+          ],
+          "peak_reserved_bytes_per_rank": [
+            36802920448
+          ],
+          "sample_id": "Video-MME/625",
+          "sequence_tokens": 140597,
+          "step": 1,
+          "supervised_slots": 28,
+          "train_step_seconds": 2.667483301833272,
+          "update_seconds": 8.121339866891503,
+          "visual_rows": 135168
+        },
+        {
+          "anchor_blocks": 4,
+          "gradient_all_reduce_calls_per_rank": [
+            26
+          ],
+          "gradient_input_bytes_per_rank": [
+            2516716544
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            33554432
+          ],
+          "input_seconds": 5.181836277246475,
+          "loss_weight": 18.99370765686035,
+          "peak_allocated_bytes_per_rank": [
+            39382047744
+          ],
+          "peak_reserved_bytes_per_rank": [
+            45443186688
+          ],
+          "sample_id": "Video-MME/625",
+          "sequence_tokens": 140597,
+          "step": 2,
+          "supervised_slots": 28,
+          "train_step_seconds": 2.1129453517496586,
+          "update_seconds": 7.294781628996134,
+          "visual_rows": 135168
+        },
+        {
+          "anchor_blocks": 4,
+          "gradient_all_reduce_calls_per_rank": [
+            26
+          ],
+          "gradient_input_bytes_per_rank": [
+            2516716544
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            33554432
+          ],
+          "input_seconds": 5.132613571360707,
+          "loss_weight": 18.99370765686035,
+          "peak_allocated_bytes_per_rank": [
+            39382047744
+          ],
+          "peak_reserved_bytes_per_rank": [
+            45443186688
+          ],
+          "sample_id": "Video-MME/625",
+          "sequence_tokens": 140597,
+          "step": 3,
+          "supervised_slots": 28,
+          "train_step_seconds": 2.2050480600446463,
+          "update_seconds": 7.3376616314053535,
+          "visual_rows": 135168
+        },
+        {
+          "anchor_blocks": 4,
+          "gradient_all_reduce_calls_per_rank": [
+            26
+          ],
+          "gradient_input_bytes_per_rank": [
+            2516716544
+          ],
+          "gradient_max_pack_bytes_per_rank": [
+            33554432
+          ],
+          "input_seconds": 5.173708563670516,
+          "loss_weight": 18.99370765686035,
+          "peak_allocated_bytes_per_rank": [
+            39382047744
+          ],
+          "peak_reserved_bytes_per_rank": [
+            45443186688
+          ],
+          "sample_id": "Video-MME/625",
+          "sequence_tokens": 140597,
+          "step": 4,
+          "supervised_slots": 28,
+          "train_step_seconds": 2.1133453249931335,
+          "update_seconds": 7.28705388866365,
+          "visual_rows": 135168
+        }
+      ]
+    }
+  },
+  "controls": {
+    "bfloat16": {
+      "execution": {
+        "anchors": 4,
+        "ce_chunk_rows": 128,
+        "context_parallel_ranks": 1,
+        "data_parallel_groups": 1,
+        "draft_dtype": "bfloat16",
+        "grad_bucket_bytes": 67108864,
+        "learning_rate": 2e-05,
+        "seed": 419,
+        "steps": 4,
+        "visual_chunk_rows": 1024
+      },
+      "feature_digest": "07a6843be09450d38a809269f7ff2dc9cfe17b7e7b170d92a9e118bf6469a014",
+      "initial_checkpoint_sha256": "86b40b550dae022d8f8669302022c50aaf36441c6f36c1f0adde6628f5c6135c",
+      "per_step": [
+        {
+          "loss_weight": 18.99370765686035,
+          "sample_id": "Video-MME/625",
+          "sequence_tokens": 140597
+        },
+        {
+          "loss_weight": 18.99370765686035,
+          "sample_id": "Video-MME/625",
+          "sequence_tokens": 140597
+        },
+        {
+          "loss_weight": 18.99370765686035,
+          "sample_id": "Video-MME/625",
+          "sequence_tokens": 140597
+        },
+        {
+          "loss_weight": 18.99370765686035,
+          "sample_id": "Video-MME/625",
+          "sequence_tokens": 140597
+        }
+      ],
+      "sample_ids": [
+        "Video-MME/625",
+        "Video-MME/625",
+        "Video-MME/625",
+        "Video-MME/625"
+      ],
+      "visual_token_ids": [
+        151655,
+        151656
+      ]
+    },
+    "float32": {
+      "execution": {
+        "anchors": 4,
+        "ce_chunk_rows": 128,
+        "context_parallel_ranks": 1,
+        "data_parallel_groups": 1,
+        "draft_dtype": "float32",
+        "grad_bucket_bytes": 67108864,
+        "learning_rate": 2e-05,
+        "seed": 419,
+        "steps": 4,
+        "visual_chunk_rows": 1024
+      },
+      "feature_digest": "07a6843be09450d38a809269f7ff2dc9cfe17b7e7b170d92a9e118bf6469a014",
+      "initial_checkpoint_sha256": "86b40b550dae022d8f8669302022c50aaf36441c6f36c1f0adde6628f5c6135c",
+      "per_step": [
+        {
+          "loss_weight": 18.99370765686035,
+          "sample_id": "Video-MME/625",
+          "sequence_tokens": 140597
+        },
+        {
+          "loss_weight": 18.99370765686035,
+          "sample_id": "Video-MME/625",
+          "sequence_tokens": 140597
+        },
+        {
+          "loss_weight": 18.99370765686035,
+          "sample_id": "Video-MME/625",
+          "sequence_tokens": 140597
+        },
+        {
+          "loss_weight": 18.99370765686035,
+          "sample_id": "Video-MME/625",
+          "sequence_tokens": 140597
+        }
+      ],
+      "sample_ids": [
+        "Video-MME/625",
+        "Video-MME/625",
+        "Video-MME/625",
+        "Video-MME/625"
+      ],
+      "visual_token_ids": [
+        151655,
+        151656
+      ]
+    }
+  },
+  "input_probe": {
+    "base": [
+      {
+        "before_return_allocated_bytes": 9793005568,
+        "entry_allocated_bytes": 6331506176,
+        "materialization_peak_bytes": 9793005568,
+        "sample_id": "Video-MME/625",
+        "step": 1
+      },
+      {
+        "before_return_allocated_bytes": 18304978432,
+        "entry_allocated_bytes": 14843479040,
+        "materialization_peak_bytes": 18304978432,
+        "sample_id": "Video-MME/625",
+        "step": 2
+      }
+    ],
+    "release": [
+      {
+        "before_return_allocated_bytes": 9793005568,
+        "entry_allocated_bytes": 6331506176,
+        "materialization_peak_bytes": 9793005568,
+        "sample_id": "Video-MME/625",
+        "step": 1
+      },
+      {
+        "before_return_allocated_bytes": 14843479040,
+        "entry_allocated_bytes": 11381979648,
+        "materialization_peak_bytes": 14843479040,
+        "sample_id": "Video-MME/625",
+        "step": 2
+      }
+    ]
+  },
+  "linux_tests_passed": 10,
+  "order": [
+    "bf16-base-a",
+    "bf16-packed-a",
+    "bf16-release",
+    "bf16-packed-b",
+    "bf16-base-b",
+    "fp32-base",
+    "fp32-packed"
+  ],
+  "summary": {
+    "bf16_base": {
+      "input_p50_seconds": 2.155260390602052,
+      "max_absolute_loss_delta_vs_default": 0.0,
+      "peak_allocated_bytes": 33277971456,
+      "peak_reserved_bytes": 38505807872,
+      "runs": [
+        "bf16-base-a",
+        "bf16-base-b"
+      ],
+      "timed_updates": 6,
+      "train_step_p50_seconds": 1.3889748193323612,
+      "update_p50_seconds": 3.5442352099344134
+    },
+    "bf16_packed": {
+      "input_p50_seconds": 2.1678914604708552,
+      "max_absolute_loss_delta_vs_default": 0.0,
+      "peak_allocated_bytes": 29822659584,
+      "peak_reserved_bytes": 34227617792,
+      "runs": [
+        "bf16-packed-a",
+        "bf16-packed-b"
+      ],
+      "timed_updates": 6,
+      "train_step_p50_seconds": 1.3711360860615969,
+      "update_p50_seconds": 3.564439110457897
+    },
+    "bf16_release": {
+      "input_p50_seconds": 2.149920152500272,
+      "max_absolute_loss_delta_vs_default": 0.0,
+      "peak_allocated_bytes": 33277971456,
+      "peak_reserved_bytes": 38505807872,
+      "runs": [
+        "bf16-release"
+      ],
+      "timed_updates": 3,
+      "train_step_p50_seconds": 1.3592707514762878,
+      "update_p50_seconds": 3.565728919580579
+    },
+    "fp32_base": {
+      "input_p50_seconds": 5.194033833220601,
+      "max_absolute_loss_delta_vs_default": 0.0,
+      "peak_allocated_bytes": 46292671488,
+      "peak_reserved_bytes": 48903487488,
+      "runs": [
+        "fp32-base"
+      ],
+      "timed_updates": 3,
+      "train_step_p50_seconds": 2.2398698534816504,
+      "update_p50_seconds": 7.415484670549631
+    },
+    "fp32_packed": {
+      "input_p50_seconds": 5.173708563670516,
+      "max_absolute_loss_delta_vs_default": 0.0,
+      "peak_allocated_bytes": 39382047744,
+      "peak_reserved_bytes": 45443186688,
+      "runs": [
+        "fp32-packed"
+      ],
+      "timed_updates": 3,
+      "train_step_p50_seconds": 2.1133453249931335,
+      "update_p50_seconds": 7.294781628996134
+    }
+  }
+}

@@ -8,6 +8,8 @@ carried by explicit ``spatial_rope_*`` DFlash settings instead).
 
 from __future__ import annotations
 
+from types import MethodType
+
 import torch
 from torch import nn
 
@@ -24,10 +26,10 @@ def model_attention_implementation(attention_backend: str | None) -> str:
     requested = str(attention_backend or "flex_attention")
     if requested == "flex_attention":
         return "flex_attention"
-    if requested in ("sdpa", "sdpa_chunked", "npu_fusion"):
+    if requested in ("sdpa", "sdpa_chunked", "npu_fusion", "vela_attn"):
         return "sdpa"
     raise ValueError(
-        "attention_backend must be one of flex_attention, sdpa, sdpa_chunked or npu_fusion; "
+        "attention_backend must be one of flex_attention, sdpa, sdpa_chunked, npu_fusion or vela_attn; "
         f"got {requested!r}."
     )
 
@@ -77,6 +79,10 @@ def build_draft_config(contract: dict, cfg: dict):
         "spatial_rope_interleaved": bool(contract["rope"].get("interleaved", False)),
         "visual_num_query_tokens": 0,
     }
+    if drafter.get("vela_grouped_forward"):
+        draft["dflash_config"]["vela_grouped_forward"] = True
+    if drafter.get("vela_forward_tile") is not None:
+        draft["dflash_config"]["vela_forward_tile"] = drafter["vela_forward_tile"]
     rope = draft.get("rope_scaling") or draft.get("rope_parameters")
     if isinstance(rope, dict) and "mrope_section" in rope:
         rope_theta = float(rope.get("rope_theta", 1000000.0))
@@ -175,9 +181,42 @@ def build_trainer_module(
         attention_chunk_size=int(drafter.get("attention_chunk_size", 128)),
         attention_memory_budget_gb=drafter.get("attention_memory_budget_gb"),
         npu_fusion_fallback=bool(drafter.get("npu_fusion_fallback", False)),
+        anchor_layout=drafter.get("anchor_layout", "padded"),
+        vela_backward=drafter.get("vela_backward", "atomic"),
+        vela_contiguous_context=bool(drafter.get("vela_contiguous_context", False)),
+        visual_top_k=int(drafter.get("visual_top_k", 0)),
+        visual_loss_lambda=drafter.get("visual_loss_lambda", 0.0),
+        visual_proxy_quantiles=drafter.get("visual_proxy_quantiles"),
+        visual_sink_tokens=drafter.get("visual_sink_tokens"),
         **(module_kwargs or {}),
     )
+    train = cfg.get("train") or {}
+    if train.get("compile_draft_layers"):
+        from ..runtime import device_type
+        from .chunked_attention import AttentionRuntimeStats
+
+        if (
+            device_type(train.get("device", "cuda:0")) != "cuda"
+            or type(module) is not DFlashTrainerModule
+            or module.attention_backend != "flex_attention"
+        ):
+            raise ValueError("train.compile_draft_layers requires DFlash with CUDA FlexAttention.")
+        # Share a single callable across layers so Dynamo need not guard on
+        # either the counters or a distinct Python wrapper for each layer.
+        record_eager = torch.compiler.disable(AttentionRuntimeStats.record)
+        for layer in draft.layers:
+            stats = layer.self_attn.attention_runtime_stats
+            stats.record = MethodType(record_eager, stats)
+            layer.compile(dynamic=True)
     return module
+
+
+def require_standard_visual_context(checkpoint):
+    if checkpoint.get("visual_routing"):
+        raise ValueError(
+            "This routed checkpoint requires a probe-aware serving adapter. "
+            "The standard full-context decoder/export cannot replay its visual token selection."
+        )
 
 
 def load_checkpoint(path, map_location="cpu", model_class=None):
@@ -190,6 +229,7 @@ def load_checkpoint(path, map_location="cpu", model_class=None):
     checkpoint = torch.load(path, map_location=map_location, weights_only=False)
     if checkpoint.get("format") != "vlm-dflash-ckpt-v1":
         raise ValueError(f"Unrecognized checkpoint format in {path}: {checkpoint.get('format')!r}")
+    require_standard_visual_context(checkpoint)
     config = Qwen3Config.from_dict(checkpoint["draft_config"])
     config._attn_implementation = model_attention_implementation(
         checkpoint.get("attention_backend", "flex_attention")

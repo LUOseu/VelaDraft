@@ -28,7 +28,7 @@ def _module(chunk, algorithm="dflash", backward="checkpoint"):
 
 @pytest.mark.parametrize("chunk", [1, 13, 1024])
 @pytest.mark.parametrize("algorithm", ["dflash", "dfly"])
-@pytest.mark.parametrize("backward", ["checkpoint", "precompute"])
+@pytest.mark.parametrize("backward", ["checkpoint", "precompute", "inplace"])
 def test_chunked_ce_preserves_loss_metrics_and_all_gradients(chunk, algorithm, backward):
     if algorithm == "dfly":
         from tests.test_dfly import _tiny_batch
@@ -129,3 +129,48 @@ def test_precompute_handles_noncontiguous_hidden_without_losing_gradient_writes(
     a = torch.autograd.grad(out.total_loss * 0.37, hidden)[0]
     b = torch.autograd.grad(expected * 0.37, hidden)[0]
     torch.testing.assert_close(a, b)
+
+
+def test_inplace_large_vocab_preserves_prediction_ties_and_scaled_backward():
+    from vlm_dflash.dflash.chunked_ce import inplace_block_ce
+    from vlm_dflash.dflash.decay_loss import DFlashDecayLoss
+
+    torch.manual_seed(22)
+    head = torch.nn.Linear(8, 2053, bias=True).double().requires_grad_(False)
+    with torch.no_grad():
+        head.weight[1024].copy_(head.weight[0])
+        head.bias[0] = head.bias[1024] = 100.
+    hidden = torch.randn(2, 4, 8, dtype=torch.float64, requires_grad=True)
+    target = torch.tensor([[1, 2, 3, 4], [0, 1000, 2052, 0]])
+    mask = torch.tensor([[1., 1., 0., 0.], [0.2, 0., 1., 0.]])
+    loss_fn = DFlashDecayLoss(normalize="mean", weight_dtype="auto")
+    out, pred = inplace_block_ce(hidden, head, target, mask, loss_fn=loss_fn,
+                                 block_size=3, chunk_size=2, counter=lambda **kw: None)
+    ref = loss_fn(head(hidden), target, mask, block_size=3).total_loss
+    expected = torch.autograd.grad(ref * 0.37, hidden)[0]
+    torch.testing.assert_close(out.total_loss, ref)
+    torch.testing.assert_close(torch.autograd.grad(out.total_loss * 0.37, hidden, retain_graph=True)[0], expected)
+    torch.testing.assert_close(torch.autograd.grad(out.total_loss * 0.74, hidden)[0], 2 * expected)
+    assert torch.equal(pred[mask > 0], torch.zeros_like(pred[mask > 0]))
+    assert (pred[mask == 0] == -1).all()
+
+
+@pytest.mark.parametrize("mode", ["precompute", "inplace"])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_frozen_head_ce_under_cpu_autocast(mode, dtype):
+    from vlm_dflash.dflash.chunked_ce import inplace_block_ce, precomputed_block_ce
+    from vlm_dflash.dflash.decay_loss import DFlashDecayLoss
+    head = torch.nn.Linear(16, 37, bias=False, dtype=dtype).requires_grad_(False)
+    rows = torch.randn(1, 6, 16, dtype=dtype, requires_grad=True)
+    labels = torch.tensor([[1, 2, 3, 4, 5, 6]])
+    mask = torch.tensor([[0., 1., 1., 1., 1., 0.]])
+    loss = DFlashDecayLoss(normalize="mean")
+    with torch.autocast(device_type="cpu", dtype=torch.bfloat16):
+        ref = loss(head(rows), labels, mask, block_size=4).total_loss
+        scorer = inplace_block_ce if mode == "inplace" else precomputed_block_ce
+        out, _ = scorer(rows, head, labels, mask, block_size=4, chunk_size=2, loss_fn=loss, counter=lambda **kwargs: None)
+    assert out.total_loss.dtype == ref.dtype
+    torch.testing.assert_close(out.total_loss, ref, rtol=1e-4, atol=1e-5)
+    expected = torch.autograd.grad(ref, rows)[0]
+    actual = torch.autograd.grad(out.total_loss, rows)[0]
+    torch.testing.assert_close(actual.float(), expected.float(), rtol=.025, atol=2e-3)
