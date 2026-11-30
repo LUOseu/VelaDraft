@@ -616,7 +616,7 @@ def parse_args(argv=None):
     parser.add_argument("--video-description", action="store_true",
                         help="Generate one freeform description per selected video using the configured output cap.")
     video_sampling = parser.add_mutually_exclusive_group()
-    video_sampling.add_argument("--video-frames", type=int, default=128)
+    video_sampling.add_argument("--video-frames", type=int, default=None)
     video_sampling.add_argument("--video-frame-profile", type=read_video_frame_profile,
                                 help="Video FPS and limits with expected frame count by Video-MME clip.")
     parser.add_argument("--video-height", type=int, default=448)
@@ -673,6 +673,8 @@ def parse_args(argv=None):
     parser.add_argument("--text-kv-pool-tokens", type=int,
                         help="Total resident draft text K/V rows for the borrowed arm, with host spill.")
     args = parser.parse_args(argv)
+    if args.video_frames is None:
+        args.video_frames = 128
     if args.diagnostic_top_logprobs < 0:
         parser.error("--diagnostic-top-logprobs must be nonnegative.")
     if args.source is not None:
