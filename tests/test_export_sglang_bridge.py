@@ -194,3 +194,50 @@ def test_conversion_rejects_different_local_target(local_export, tmp_path):
         export_sglang_draft(
             source, tmp_path / "native", target_path=target, visual_layer_ids=(2, 5)
         )
+
+
+@pytest.mark.parametrize("mode,separate", [("per_head", False), ("cross_head", True)])
+def test_pavb_conversion_keeps_trained_mapping_and_extension_weights(
+    local_export, tmp_path, mode, separate
+):
+    source, target, config, contract, target_config = local_export
+    draft_config = config["drafter"]["draft_config"]
+    settings = {"mode": mode, "target_layer_ids": [2, 5], "separate_query": separate}
+    draft_config["dflash_config"]["pavb"] = settings
+    write_json(source / "config.json", config)
+    draft = Qwen3DFlashDraftModel(Qwen3Config.from_dict(draft_config))
+    weights = source / "model.safetensors"
+    save_file(draft.state_dict(), weights)
+    checksums = read_json(source / "checksums.json")
+    checksums.update({name: sha256_file(source / name) for name in checksums})
+    write_json(source / "checksums.json", checksums)
+
+    with pytest.raises(ValueError, match="PAVB.*layer mapping"):
+        build_sglang_config(config, contract, target_config, (5, 2))
+    out = tmp_path / "native"
+    summary = export_sglang_draft(source, out, target_path=target, visual_layer_ids=(2, 5))
+    native = AutoConfig.from_pretrained(out, local_files_only=True)
+    assert native.architectures == ["VelaPavbDFlashDraftModel"]
+    assert native.dflash_config["pavb"] == summary["pavb"] == settings
+    assert (out / weights.name).read_bytes() == weights.read_bytes()
+
+    malformed = load_file(weights)
+    key = "pavb.output_projection.weight" if separate else "pavb.head_matrix"
+    del malformed[f"layers.0.self_attn.{key}"]
+    save_file(malformed, weights)
+    checksums[weights.name] = sha256_file(weights)
+    write_json(source / "checksums.json", checksums)
+    bad_out = tmp_path / "bad_native"
+    with pytest.raises(ValueError, match=r"Missing.*pavb\."):
+        export_sglang_draft(source, bad_out, target_path=target, visual_layer_ids=(2, 5))
+    assert not bad_out.exists()
+
+
+def test_pavb_conversion_requires_matching_donor_query_geometry(local_export):
+    _, _, config, contract, target_config = local_export
+    config["drafter"]["draft_config"]["dflash_config"]["pavb"] = {
+        "mode": "cross_head", "target_layer_ids": [2, 5], "separate_query": True
+    }
+    target_config["text_config"]["num_attention_heads"] = 8
+    with pytest.raises(ValueError, match="PAVB.*query geometry"):
+        build_sglang_config(config, contract, target_config, (2, 5))

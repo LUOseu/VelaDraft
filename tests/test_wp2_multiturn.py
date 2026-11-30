@@ -440,7 +440,8 @@ def test_regen_multi_turn_skips_empty_answer(tmp_path):
     assert drop["reason"] == "empty_answer"
 
 
-def test_run_regen_dispatches_v1_and_v2_rows(monkeypatch, tmp_path):
+@pytest.mark.parametrize("reuse_target", [False, True])
+def test_run_regen_dispatches_v1_and_v2_rows(monkeypatch, tmp_path, reuse_target):
     run_dir = tmp_path / "run"
     (run_dir / "data").mkdir(parents=True)
     (run_dir / "data" / "meta.json").write_text(json.dumps({"media_dir": "images"}), encoding="utf-8")
@@ -468,7 +469,12 @@ def test_run_regen_dispatches_v1_and_v2_rows(monkeypatch, tmp_path):
     write_jsonl(run_dir / "data" / "data.jsonl", rows)
     processor = _FakeChatProcessor()
     model = _StubLM([[ord("a"), _END], [ord("x"), _END]])
-    monkeypatch.setattr(regen_module, "load_target", lambda cfg, contract: (model, processor))
+    def load_test_target(cfg, contract):
+        assert not reuse_target, "already loaded target must be reused"
+        return model, processor
+
+    monkeypatch.setattr(regen_module, "load_target", load_test_target)
+    options = {"target": (model, processor)} if reuse_target else {}
     contract = {
         "target": {"model_path": "/models/tiny-vl", "model_type": "qwen2_5_vl", "model_fingerprint": "f" * 64, "processor_fingerprint": "p" * 64},
         "image": {"min_pixels": 196, "max_pixels": 196 * 1024, "merge_size": 2},
@@ -480,7 +486,7 @@ def test_run_regen_dispatches_v1_and_v2_rows(monkeypatch, tmp_path):
         "head": {"tie_word_embeddings": True},
     }
     stats = regen_module.run_regen(
-        {"regen": {"max_new_tokens": 16, "min_response_tokens": 1, "batch_size": 2}}, run_dir, contract
+        {"regen": {"max_new_tokens": 16, "min_response_tokens": 1, "batch_size": 2}}, run_dir, contract, **options
     )
     out_rows = read_jsonl(run_dir / "regen" / "target_data.jsonl")
     assert [row["id"] for row in out_rows] == ["v1", "v2"]

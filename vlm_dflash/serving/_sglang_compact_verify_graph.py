@@ -31,12 +31,13 @@ class CompactGraphConfig:
     def key(self, widths, block, page_size, *, exact_rows=False):
         return self.key_for_rows(len(widths), sum(widths), block, page_size, exact_rows=exact_rows)
 
-    def key_for_rows(self, batch, rows, block, page_size, *, exact_rows=False):
+    def key_for_rows(self, batch, rows, block, page_size, *, exact_rows=False, allow_full_width=False):
         if batch not in self.batches:
             return None
         step = 1 if exact_rows else min(block, page_size)
         bucket = (rows + step - 1) // step * step
-        return (batch, bucket) if bucket < batch * block else None
+        full = batch * block
+        return (batch, bucket) if bucket < full or (allow_full_width and bucket == full) else None
 
 
 def stage_compact_rows(captured, current, widths, offsets, page_size):
@@ -208,8 +209,10 @@ class CompactTargetGraph:
 
 
 class CompactTargetGraphs:
-    def __init__(self, config):
+    def __init__(self, config, *, exact_rows=False, allow_full_width=False):
         self.config = config
+        self.exact_rows = exact_rows
+        self.allow_full_width = allow_full_width
         self.entries = {}
         self.pool = None
         self.captures = self.replays = self.layout_changes = self.eager_fallbacks = 0
@@ -221,6 +224,8 @@ class CompactTargetGraphs:
         self.pool = None
 
     def availability(self, pool, key):
+        if key is None:
+            return None
         entries = self.entries if pool is self.pool else {}
         if key in entries:
             return "warm"
@@ -231,12 +236,18 @@ class CompactTargetGraphs:
                 "eager_fallbacks": self.eager_fallbacks, "padded_rows": self.padded_rows,
                 "padded_replays": self.padded_replays, "shape_replays": dict(self.shapes)}
 
+    def key_for_rows(self, batch, rows, block, page_size, *, exact_rows=False):
+        return self.config.key_for_rows(
+            batch, rows, block, page_size, exact_rows=self.exact_rows or exact_rows, allow_full_width=self.allow_full_width,
+        )
+
     def run(self, runner, forward, compact, layout, prefix_lengths, router, *args, decode_replay=None, **kwargs):
         pool = runner.token_to_kv_pool
         if pool is not self.pool:
             self.clear()
             self.pool = pool
-        key = self.config.key(layout.widths, layout.block, pool.page_size, exact_rows=decode_replay is not None)
+        key = self.key_for_rows(len(layout.widths), layout.rows.numel(), layout.block,
+                                pool.page_size, exact_rows=decode_replay is not None)
         if key is None or (key not in self.entries and len(self.entries) >= MAX_GRAPHS):
             self.eager_fallbacks += 1
             return eager_compact_triton(forward, runner.attn_backend, compact, layout, *args, **kwargs)

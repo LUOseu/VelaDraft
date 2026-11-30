@@ -46,6 +46,8 @@ class NativeVisualRound:
         scale=None,
         *,
         local_visibility=None,
+        visual_query=None,
+        return_components=False,
     ):
         """Implement DFlash's existing ``borrowed_visual_kv`` attention hook."""
         if not 0 <= layer_index < len(self.pages):
@@ -62,6 +64,8 @@ class NativeVisualRound:
             local_visibility=self.local_visibility if local_visibility is None else local_visibility,
             scale=scale,
             active_widths=self.active_widths,
+            visual_query=visual_query,
+            return_components=return_components,
         )
 
 

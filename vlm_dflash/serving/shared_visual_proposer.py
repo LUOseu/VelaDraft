@@ -3,15 +3,16 @@ from __future__ import annotations
 
 import math
 import operator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import torch
 import torch.nn.functional as F
 from transformers.cache_utils import DynamicCache, DynamicLayer
 from transformers.models.qwen3_vl.modeling_qwen3_vl import Qwen3VLForConditionalGeneration, Qwen3VLTextAttention
 
+from ..dflash.post_attention_value_bridge import pavb_query_rope, validate_pavb_mapping
 from ..target.branch_scoring import BranchTeacherState, _ReservedTailLayer
-from .shared_visual_kv import _resolved_visual_kv_attention
+from .shared_visual_kv import _reference, _resolved_visual_kv_attention
 
 
 @dataclass(frozen=True, eq=False)
@@ -22,20 +23,51 @@ class _BorrowedVisualRound:
     visual_logit_biases: tuple[float, ...] | None = None
     visibility: torch.Tensor | None = None
     frozen_prefix: tuple[torch.Tensor, torch.Tensor] | None = None
+    visual_query_rope: tuple[torch.Tensor, torch.Tensor] | None = None
+
+    def _frozen_attention(self, index, q, local_k, local_v, *, visual_query=None, return_components=False):
+        from ..dflash.visual_sharded_attention import visual_sharded_attention
+
+        cutoffs, positions = self.frozen_prefix
+        indices = self.slots[0].long()
+        keys, values = (page[0].detach().index_select(0, indices).transpose(0, 1)
+                        for page in self.pages[index])
+        output = visual_sharded_attention(
+            q[0], cutoffs, keys, values, positions, local_k[0], local_v[0], self.visibility,
+            fused_visual=True, visual_query=None if visual_query is None else visual_query[0],
+            return_components=return_components,
+        )
+        return tuple(t.unsqueeze(0) for t in output) if return_components else output.unsqueeze(0)
+
+    def attend_components(self, index, q, local_k, local_v, scale, *, visual_query=None):
+        pk, pv = self.pages[index]
+        bias = self.visual_logit_biases[index] if self.visual_logit_biases is not None else 0.
+        if self.frozen_prefix is not None:
+            return self._frozen_attention(
+                index, q, local_k, local_v, visual_query=visual_query, return_components=True,
+            )
+        if not self.materialize_reference:
+            if self.visibility is not None:
+                raise ValueError("Per-query borrowed visibility requires materialized attention.")
+            return _resolved_visual_kv_attention(
+                q, pk, pv, self.slots, local_k, local_v, scale=scale, visual_logit_bias=bias,
+                visual_query=visual_query, return_components=True,
+            )
+        visual_mask, local_mask = None, None
+        if self.visibility is not None:
+            visual_mask, local_mask = self.visibility.unsqueeze(0).split(
+                (self.visibility.size(-1) - local_k.size(2), local_k.size(2)), dim=-1,
+            )
+        return _reference(
+            q, pk.detach(), pv.detach(), self.slots, local_k, local_v, local_mask, scale, bias,
+            visual_query=visual_query, visual_visibility=visual_mask, return_components=True,
+        )
 
     def attend(self, index, q, local_k, local_v, scale):
         pk, pv = self.pages[index]
         bias = self.visual_logit_biases[index] if self.visual_logit_biases is not None else 0.
         if self.frozen_prefix is not None:
-            from ..dflash.visual_sharded_attention import visual_sharded_attention
-
-            cutoffs, positions = self.frozen_prefix
-            indices = self.slots[0].long()
-            keys, values = (page[0].detach().index_select(0, indices).transpose(0, 1) for page in (pk, pv))
-            output = visual_sharded_attention(q[0], cutoffs, keys, values, positions,
-                                               local_k[0], local_v[0], self.visibility,
-                                               fused_visual=True)
-            return output.unsqueeze(0)
+            return self._frozen_attention(index, q, local_k, local_v)
         if not self.materialize_reference:
             if self.visibility is not None:
                 raise ValueError("Per-query borrowed visibility requires gathered SDPA.")
@@ -99,6 +131,7 @@ def _visual_slots(visual_rows, anchor, selected):
 
 
 def _native_pages(draft, target, cache, source_layers, *, seq, device):
+    validate_pavb_mapping(draft, source_layers)
     language = target.model.language_model
     if not isinstance(cache, DynamicCache) or len(cache.layers) != len(language.layers):
         raise ValueError("expected the original full-attention target DynamicCache")
@@ -183,9 +216,11 @@ def _draft_round(draft, target, state, ids, anchor, context_rows, borrowed=None)
     offsets = torch.arange(block, device=ids.device)
     positions = torch.cat((context_rows, anchor + offsets)).unsqueeze(0)
     multimodal = None
+    noise_mrope = state.position_ids[..., anchor:anchor + 1] + offsets
     if draft.spatial_rope_enabled:
-        multimodal = torch.cat((state.position_ids.index_select(-1, context_rows),
-                                state.position_ids[..., anchor:anchor + 1] + offsets), -1)
+        multimodal = torch.cat((state.position_ids.index_select(-1, context_rows), noise_mrope), -1)
+    if borrowed is not None and draft.config.dflash_config.get("pavb") is not None:
+        borrowed = replace(borrowed, visual_query_rope=pavb_query_rope(draft, target, noise_mrope))
     return draft(position_ids=positions, multimodal_position_ids=multimodal, target_hidden=features,
                  noise_embedding=embedding, borrowed_visual_kv=borrowed)
 

@@ -2,6 +2,42 @@
 
 锚点压紧、LPT 和分块 CE 用于强基线。单遍视觉注意力用于动态 Top-K 路由。既有 KL 代理与多保真控制变量的实测保留作消融。确定性重放使用已经验证的版本。新开发集中在高分辨率稀疏训练、共享视觉主干蒸馏、以及同一表示贯通训练和高负载部署。
 
+## G0 值桥接热启动
+
+以收敛的 Projected-KV checkpoint 为共同起点。用相同的 Top-128 视觉位置和数据对照同预算 Projected、Borrowed Q-only、逐头桥接、目标层初始化的跨头桥接、跨头桥接先蒸馏再联合微调。三层 checkpoint 可配对 `[24,28,33]`，五层可配对 `[17,21,25,29,33]`。文本特征捕获层由 checkpoint 保持，借用映射随新 checkpoint 保存。
+
+视觉分支先用原始目标 V 完成聚合，按联合 softmax 的视觉权重缩放，再做桥接。逐头矩阵初始化为单位矩阵。跨头目标初始化复制目标 Q、Q norm 和视觉输出投影，专用视觉 Q 使用原生 MRoPE。桥接只投影草稿查询行的聚合结果。HF 的借用推理仍以目标缓存页为视觉 K/V 来源。
+
+默认先用 500 步拟合相同监督槽和相同视觉预算下的逐层视觉输出，再用两轮 CE/KL 做联合微调。各臂的全词表 KL 权重默认统一为 0.3。共享参考缓存包含 CE/KL 所需的最终教师状态。
+
+```bash
+python scripts/run_pavb_campaign.py prepare --work "$G0" --config "$CFG" \
+  --checkpoint "$PROJECTED" --train "$TRAIN" --ocrbench "$OCR" --chartqa "$CHART" --allava "$ALLAVA" \
+  --layers 24 28 33 --reference-cache "$G0/reference-cache" --compact-reference-cache
+python scripts/run_pavb_campaign.py run --work "$G0" --device 0
+python scripts/run_pavb_campaign.py summarize --work "$G0"
+```
+
+`prepare` 可在 CPU 上完成。正式 G0 使用至少 10,000 个有监督的图文参考和 480 个已冻结的留出请求。当前冻结面板为 OCRBench 112、ChartQA 256、ALLaVA 112。默认逐组封存完整面板与实际样本数，`--panel-size` 可在开发期显式缩小每组规模。宏平均 AL 给三个面板相同权重，配对区间在各面板内按图重采样。可用 `--update-seconds-cap` 匹配计入预算的更新时间，蒸馏时间计入两阶段臂的更新预算。报表同时记录含准备和 checkpoint 写入的实际分配 GPU 秒。以 Borrowed AL 减去 Projected AL 定义差值，正式对照目标为差值至少 −0.03。[480 图核验与真实权重初始化检查](research/vela_v2_multigpu_preflight/REPORT.md#11-月-29-日-g0-初始化检查)
+
+`scripts/prepare_g0_training_pool.py` 从固定上游版本的 ChartQA、TextVQA、VQAv2 训练分片选取 2,000、4,000、4,000 张不同图。每个源保留 Parquet 的 SHA-256、原始行号、图像摘要与样本清单。三组输入经过 `prepare_p0_assets.py stage-regeneration` 再核验一次。目标模型按每 500 条再生真实 prompt 与回答 token，分片完成后核验输入 ID、输出摘要与 GPU 用时。[10K 输入和再生脚本](research/vela_v2_multigpu_preflight/REPORT.md#11-月-30-日-g0-规模化数据)
+
+`--compact-reference-cache` 将同一 Top-K 路由下的教师缓存压紧到所选视觉行和文本行，保留绝对位置及 KL 监督所需状态，供 Projected、Borrowed 与桥接蒸馏共享。可用开发集测量实际落盘占用，再为完整 10K 缓存分配容量。
+
+## G1 原生一致性和长视频服务
+
+独立运行 BF16 首分歧审计与严格精度对照。已有 32 图归档可复算分歧位置和匹配前缀，原生 Top-2 分差与 FP32 对照由新审计采集。[原生审计复现](research/vela_v2_multigpu_preflight/G1A_AUDIT.md)
+
+长视频使用 `page-summary:32:33:64:8:0.8` 与等预算 `stride:32` 对照。分别记录 prefill 构建、每轮重选次数、TPOT、AL 和逐 token 一致性。高负载单独对比目标 CUDA Graph 下的 AR、全宽投机和验证分桶，记录实际验证行、图重放、每种草稿缓存的显存和实际目标池槽位。吞吐使用生产 BF16 路径。严格审计单独计时。[SGLang 插件与参数](docs/serving-bridge.md)
+
+37K 路由对照使用同一冻结 Video-MME 原片 `625`。为记录多轮刷新，用原生负载脚本的 `--video-description --video-frames 256 --video-height 448 --video-width 672 --new-tokens 128`。该模式记录原生视觉几何与实际生成序列。多选题数据用原有 Video-MME 评分。[原片核验与配置](research/vela_v2_multigpu_preflight/REPORT.md#11-月-30-日长视频准备)
+
+用 `--verify-roofline-ridge-rows` 设置当卡实测的目标行数拐点。对页摘要臂加 `--verify-roofline-visual-entropy`，把预算内的第四行分给页分数熵较高的请求。按真实物理批大小和验证行数核对图重放，分别报告满宽、均匀短宽和熵混合宽度下的 AL 与吞吐。
+
+G0 的四项留出门禁使用 `scripts/run_pavb_gate.py`，读取原冻结计划并补上校准权重的评估。它使用全部 480 图，逐请求配对 AR token、提示和路由位置，并报告相对 Projected 的组间等权 AL 差值及 95% 配对区间。
+
+G1 的复测通过 `scripts/run_pavb_native_followup.sh` 依次运行 stride 和 `page-summary:32:33:64:8:-1:interval`，两个分支均开启 proposal graph。纯间隔配置每 8 轮刷新，记录的余弦与低接受长度触发应为零。分别用发布版权重和 G0 联合训练权重复测两段 37K 视频。高负载复测在原 64 图上固定每请求 128 个输出 token，AR 与全宽 Projected 使用显式捕获 64 的引擎配置，Borrowed/PAVB 使用插件紧凑验证图与 16K 文本环池。先用 224 行检验物理批 64 下的混合宽度与视觉熵分配，再用实测拐点校准门禁。
+
 ## P0 借用视觉 K/V 生死判决
 
 - 将 step-75000 权重的历史 −0.262 AL 视为换表示后的留出差距。Q 与目标 K/V 的表示失配是待验证解释。全高层映射与足量适配是本实验变量。
@@ -20,6 +56,8 @@ python scripts/run_p0_borrowed_pair.py summarize --work "$P0"
 ```
 
 在一张卡上使用 `--devices 0` 顺序执行。设备列表使用当前分配的物理索引或 UUID，每个子进程仅看到自己的 `cuda:0`。共享初始化和教师缓存完成后，四臂各写独立训练目录和分配 receipt。重跑会跳过已验证的训练并从现有 `opd_last.pt` 恢复未完成的臂。训练提前走完整个 epoch 计划时，仅评估已到达的时间点与最终权重。`--routed-topk` 对 Projected Top-K 使用 atomic Routed VelaAttn，对 Borrowed Top-K 使用冻结视觉 K/V 的分片反向；两条 Full 臂沿用原对照。每臂计入完整的共享准备，并分别报告优化器计时、实际分配 GPU-hours 和评估成本。
+
+G2 在同一四臂计划中用 `--pavb-mode cross_head --pavb-init target --reference-kl-weight 0.3` 启用桥接与共享 CE/KL。两个 Borrowed 臂对冻结视觉 K/V 使用分片反向。两阶段校准的热启动对照由 G0 单独记录。正式学习曲线覆盖 50K–67K 参考并保留 MMFlash 双遍 Visual-KL 与 Speculators 的同预算基线。G3 在 Stage 1 checkpoint 上用原生视觉主干树打分或 GDN 索引状态回放做 `on_policy_tv`，用留出 AL 和端到端计时评估路径发散。长视频使用调度感知教师缓存，并将冷预填充、命中恢复和分支耗时分别记录。
 
 持久盘通过 `scripts/prepare_p0_assets.py` 整理并验收。用真实 raw root 执行 `stage-regeneration`，再用 `stage-eval` 与 `stage-video` 整理三个评估集和原生长视频特征。最终 `prepare --out "$ASSETS"` 收纳训练、评估与三个视频长度的原生 capture root，`verify --root "$ASSETS"` 复核逐文件内容与 tensor 结构。单卡 32 样本的缓存均值约 11.8 MiB/例，10K 同分布样本的缓存约需 115 GiB，另需为原始媒体、特征和滚动 checkpoint 预留空间。
 

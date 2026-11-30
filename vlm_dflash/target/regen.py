@@ -353,7 +353,8 @@ def _template_sha(processor, row: dict) -> str:
     return sha256_text(render_prompt(processor, row_question(row)))
 
 
-def run_regen(cfg: dict, run_dir: str | Path, contract: dict, limit: int | None = None) -> dict:
+def run_regen(cfg: dict, run_dir: str | Path, contract: dict, limit: int | None = None, *, target=None) -> dict:
+    """Regenerate one run, optionally reusing a target loaded with the same contract."""
     run_dir = Path(run_dir)
     regen_cfg = cfg.get("regen", {})
     max_new_tokens = int(regen_cfg.get("max_new_tokens", 160))
@@ -368,7 +369,7 @@ def run_regen(cfg: dict, run_dir: str | Path, contract: dict, limit: int | None 
     if limit is not None:
         rows = rows[:limit]
 
-    model, processor = load_target(cfg, contract)
+    model, processor = load_target(cfg, contract) if target is None else target
     device = next(model.parameters()).device
     eos = getattr(model.generation_config, "eos_token_id", None)
     stop_id_list = list(eos) if isinstance(eos, (list, tuple)) else ([eos] if eos is not None else [])

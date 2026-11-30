@@ -44,6 +44,8 @@ def test_heldout_panel_enforces_image_content_disjointness(tmp_path):
     assert [row["id"] for row, _ in panel] == ["heldout"]
     assert len(panel[0][1][0]["sha256"]) == 64
     assert len(provenance["validation_sha256"]) == 64
+    all_unique, _, all_provenance = heldout_panel(tmp_path, None)
+    assert all_unique == panel and all_provenance == provenance
     with pytest.raises(ValueError, match="distinct"):
         heldout_panel(tmp_path, 2)
 

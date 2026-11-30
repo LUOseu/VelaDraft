@@ -26,6 +26,85 @@ def test_prefill_tail_and_verify_tail_use_native_rows():
     assert committed_query_rows(torch.tensor([1, 2, 8]), 8).tolist() == [0, 9, 23]
 
 
+def test_page_route_config_uses_stride_budget_and_validates_refresh_parameters():
+    route = VisualRoute.parse("page-summary:32")
+    assert route.budget(37_632) == 1_176
+    assert route.layer is None
+    assert (route.summary.page_size, route.summary.refresh_rounds, route.summary.sink_tokens) == (32, 8, 4)
+
+    route = VisualRoute.parse("page-summary:32::64:4:-1")
+    assert route.layer is None
+    assert (route.summary.page_size, route.summary.refresh_rounds, route.summary.cosine_threshold) == (64, 4, -1)
+    for invalid in ("page-summary:0", "page-summary:32:-1", "page-summary:32:1:16",
+                    "page-summary:32:1:32:0", "page-summary:32:1:32:8:nan", "stride:32:1"):
+        with pytest.raises(ValueError, match="VELA_SGLANG_VISUAL_ROUTE"):
+            VisualRoute.parse(invalid)
+
+
+def test_page_route_matches_dense_summaries_across_fragmented_hnd_pages_and_request_order():
+    from vlm_dflash.page_summary_route import VisualPageSummary
+
+    queries = torch.Generator().manual_seed(42)
+    physical_page_size, capacity = 4, 4400
+    keys = torch.randn(capacity + physical_page_size, 2, 4, generator=queries, dtype=torch.bfloat16)
+    pages = keys.unflatten(0, (-1, physical_page_size)).transpose(1, 2).contiguous()
+    pool = NS(get_kv_buffer=lambda _layer: (pages, pages), kv_cache_layout="hnd",
+              size=capacity, page_size=physical_page_size)
+    tokens = torch.zeros(4, 4300, dtype=torch.long)
+    long_positions = torch.arange(3, 4150)
+    short_positions = 2 * torch.arange(1, 67)
+    slots = torch.randperm(capacity, generator=queries) + physical_page_size
+    tokens[1, long_positions] = slots[:long_positions.numel()]
+    tokens[2, short_positions] = slots[-short_positions.numel():]
+    tokens[1, long_positions[1]] = 0
+    tokens[1, long_positions[-1]] = tokens[1, long_positions[0]]
+    runner = NS(token_to_kv_pool=pool, req_to_token_pool=NS(req_to_token=tokens))
+    batch = NS(req_pool_indices=torch.tensor([2, 3, 1]), seq_lens=torch.tensor([135, 4, 4151]))
+    batch.reqs = [NS(origin_input_ids=range(length)) for length in batch.seq_lens.tolist()]
+    requests = [NS(visual_positions=tuple(positions.tolist()), prefix_len=length, page_route=None)
+                for positions, length in zip((short_positions, torch.empty(0), long_positions), batch.seq_lens.tolist())]
+    route = VisualRoute.parse("page-summary:8:0:64")
+    router = NativeVisualRouter(route, 0)
+    router.scale = 0.5
+    q = torch.randn(3, 4, 4, generator=queries, dtype=torch.bfloat16)
+    router.prefill_page_summaries(runner, batch, requests, q)
+
+    short_summary = VisualPageSummary.from_keys(keys[tokens[2, short_positions]], short_positions, page_size=64)
+    visible = torch.cat((long_positions[:1], long_positions[2:-1]))
+    long_summary = VisualPageSummary.from_keys(keys[tokens[1, visible]], visible, page_size=64)
+    short_budget = route.budget(short_positions.numel())
+    long_budget = route.budget(long_positions.numel())
+
+    # The native scheduler can reorder entries between prefill and commits.
+    router.commit_page_queries([requests[2], requests[0]], torch.stack((-q[2], q[0])), [2, 2])
+    got = router.select_batch(runner, batch, requests)
+    torch.testing.assert_close(got[0, :short_budget], short_summary.select(q[0], short_budget, scale=0.5))
+    assert (got[0, short_budget:] == -1).all() and (got[1] == -1).all()
+    torch.testing.assert_close(got[2], long_summary.select(-q[2], long_budget, scale=0.5))
+    assert router.summary_builds == 2
+    assert router.summary_key_rows == short_positions.numel() + visible.numel()
+    assert router.calls == 3 and router.summary_refreshes["cosine"] == 1
+
+
+def test_interval_only_route_ignores_rejections_and_query_changes_until_eighth_round(monkeypatch):
+    route = VisualRoute.parse("page-summary:32:33:64:8:-1:interval")
+    router = NativeVisualRouter(route, 33)
+    state = NS(reference_query=torch.ones(1, 2), rounds_since_refresh=0)
+    request = NS(page_route=state)
+    query = -torch.ones(1, 1, 2)
+    selected = []
+    monkeypatch.setattr(router, "_select_page_route", lambda *_: selected.append(True))
+    for _ in range(7):
+        router.commit_page_queries([request], query, [1])
+    assert not selected
+    router.commit_page_queries([request], query, [1])
+    assert len(selected) == 1
+    assert router.summary_refreshes == {"interval": 1, "acceptance": 0, "cosine": 0}
+    assert state.rounds_since_refresh == 0
+    with pytest.raises(ValueError, match="VELA_SGLANG_VISUAL_ROUTE"):
+        VisualRoute.parse("page-summary:32:33:64:8:0.4:interval")
+
+
 def test_batch_route_ranks_each_request_with_its_own_budget():
     from vlm_dflash.serving._sglang_visual_route import rank_visual_batch
 
@@ -164,7 +243,8 @@ def test_triton_route_logits_match_grouped_gathered_reference(layout):
 @pytest.mark.parametrize("device", ["cpu", pytest.param(
     "cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA graph capture"),
 )])
-def test_graph_query_buffer_discards_padding_and_rejected_rows_across_replays(device):
+@pytest.mark.parametrize("route", ["attention:32:0", "page-summary:32:0"])
+def test_graph_query_buffer_discards_padding_and_rejected_rows_across_replays(device, route):
     class Attention(torch.nn.Module):
         scaling = 0.5
         head_dim = 2
@@ -174,7 +254,7 @@ def test_graph_query_buffer_discards_padding_and_rejected_rows_across_replays(de
             return query
 
     attn = Attention()
-    router = NativeVisualRouter(VisualRoute.parse("attention:32:0"), 0)
+    router = NativeVisualRouter(VisualRoute.parse(route), 0)
     verify = NS(is_target_verify=lambda: True)
     graph = NS(max_bs=4, bs=4, captured_req_width=3, ragged_verify_mode=False,
                enable_two_batch_overlap=False, enable_pdmux=False, raw_num_token=9)

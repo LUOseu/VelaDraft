@@ -918,6 +918,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--save-every", default=0, type=int, help="Periodic resume-state interval in optimizer updates"
     )
     opd.add_argument("--objective", choices=("on_policy_tv", "off_policy_tv", "edr", "reference_ce"), default="on_policy_tv")
+    opd.add_argument("--reference-kl-weight", type=float, default=0.,
+                     help="Add full-vocabulary teacher KL to reference CE at the same supervised slots")
     opd.add_argument(
         "--teacher-mode", choices=("tree", "indexed", "serial"), default="tree",
         help="Packed tree on Qwen3-VL, indexed GDN on Qwen3.5, or cached serial scoring",
@@ -949,20 +951,38 @@ def build_parser() -> argparse.ArgumentParser:
     opd.add_argument("--projected-visual-budget", type=int, help="Project only the first N visual rows visible at each anchor")
     opd.add_argument("--projected-topk-vela-attn", action="store_true",
                      help="Run the packed projected Top-K arm with atomic Routed VelaAttn")
-    opd.add_argument("--visual-selection", choices=("prefix", "full", "topk_attn"), default="prefix",
-                     help="Select all, prefix or causal final-prompt attention-ranked visual rows")
+    opd.add_argument("--visual-selection", choices=("prefix", "full", "topk_attn", "page_summary"), default="prefix",
+                     help="Select a visual prefix, all rows, final-prompt attention ranks or causal per-anchor page routes")
     opd.add_argument("--visual-route-layers", type=int, nargs="+", default=(24, 28, 33),
-                     help="Zero-based verifier layers used for the attention ranking")
+                     help="Zero-based verifier layers for attention ranks and shared cache native K/V")
+    opd.add_argument("--visual-summary-layer", type=int,
+                     help="Verifier layer for page envelopes. Defaults to the last visual route layer")
+    opd.add_argument("--visual-summary-page-size", type=int, choices=(32, 64),
+                     help="Visual rows per logical page, default 32")
+    opd.add_argument("--visual-summary-stride", type=int,
+                     help="Use ceil(visible visual rows / stride), capped by the visual budget")
     opd.add_argument("--checkpoint-milestone-steps", type=int, nargs="+", default=(),
                      help="Also export weights at these completed optimizer steps")
     opd.add_argument("--reference-prefill-cache", type=Path,
-                     help="Shared Stage 1 store of draft taps, visual K/V and prompt attention rankings")
+                     help="Shared Stage 1 store of draft taps, visual K/V and routing records")
+    opd.add_argument("--reference-cache-final-hidden", action="store_true",
+                     help="Retain the final teacher state for CE/KL in a shared reference cache")
+    opd.add_argument("--reference-cache-compact-topk", action="store_true",
+                     help="Use a shared reference cache with visual rows compacted to the fixed Top-K budget")
     opd.add_argument("--prepare-reference-prefill-cache", action="store_true",
                      help="Extract the frozen Stage 1 reference cache and exit before optimizer setup")
     opd.add_argument("--borrowed-anchor-execution", choices=("serial", "packed"), default="serial",
                      help="Share text projection across all anchors in borrowed-KV TV training")
     opd.add_argument("--borrowed-frozen-visual-backward", action="store_true",
                      help="Differentiate visual attention only through Q while preserving local text/noise gradients")
+    opd.add_argument("--pavb-mode", choices=("per_head", "cross_head"),
+                     help="Add a trainable post-attention visual value bridge to the initial checkpoint")
+    opd.add_argument("--pavb-init", choices=("draft", "target"),
+                     help="Initialize alignment from the draft or from the paired target layers")
+    opd.add_argument("--pavb-trainable", choices=("all", "query", "bridge"), default="all",
+                     help="Train the full drafter, shared Q only, or just the new bridge parameters")
+    opd.add_argument("--pavb-distill", action="store_true",
+                     help="Fit bridge-only visual outputs to projected KV at the same supervised anchors")
     opd.add_argument("--set", action="append", default=[])
     opd.set_defaults(func=cmd_train_opd)
 

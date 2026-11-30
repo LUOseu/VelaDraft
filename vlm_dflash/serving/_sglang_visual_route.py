@@ -3,7 +3,9 @@
 from dataclasses import dataclass
 
 import torch
+from torch.nn import functional as F
 
+from ..page_summary_route import PageSummaryRoute, VisualPageSelection, VisualPageSummary
 from .native_visual_kv import _sglang_pages, _sglang_slots
 
 
@@ -11,6 +13,7 @@ ROUTE_ENV = "VELA_SGLANG_VISUAL_ROUTE"
 BACKEND_ENV = "VELA_SGLANG_VISUAL_ROUTE_BACKEND"
 FUSED_ROUTE_ENV = "VELA_SGLANG_VISUAL_ROUTE_FUSED"
 _ROUTE_LOGIT_LIMIT = 8 * 1024 * 1024
+_PREFILL_VISUAL_CHUNK = 4096
 
 
 @dataclass(frozen=True)
@@ -18,24 +21,55 @@ class VisualRoute:
     mode: str
     stride: int
     layer: int | None = None
+    summary: PageSummaryRoute | None = None
+    refresh_on_acceptance: bool = True
 
     @classmethod
     def parse(cls, value):
         if value is None:
             return None
         try:
-            mode, stride, *layers = value.split(":")
+            mode, stride, *options = value.split(":")
             stride = int(stride)
-            layer = int(layers[0]) if len(layers) == 1 else None
-            if (mode not in ("stride", "attention") or stride < 1 or len(layers) > 1
-                    or (layers and (mode != "attention" or layer < 0))):
+            if mode not in ("stride", "attention", "page-summary") or stride < 1:
                 raise ValueError
+            interval_only = mode == "page-summary" and options[-1:] == ["interval"]
+            if interval_only:
+                options.pop()
+            max_options = {"stride": 0, "attention": 1, "page-summary": 4}[mode]
+            if len(options) > max_options:
+                raise ValueError
+            layer = int(options[0]) if options and (options[0] or mode != "page-summary") else None
+            if layer is not None and layer < 0:
+                raise ValueError
+            summary = None
+            if mode == "page-summary":
+                summary = PageSummaryRoute(*(cast(raw) for cast, raw in zip((int, int, float), options[1:])))
+                if interval_only and summary.cosine_threshold != -1:
+                    raise ValueError
         except ValueError as error:
-            raise ValueError(f"{ROUTE_ENV} expects stride:N or attention:N[:layer], with N > 0.") from error
-        return cls(mode, stride, layer)
+            raise ValueError(
+                f"{ROUTE_ENV} expects stride:N, attention:N[:layer], or "
+                "page-summary:N[:layer[:page_size[:refresh_rounds[:cosine]]]], with N > 0. "
+                "Append :interval after an explicit cosine of -1 for interval-only refresh."
+            ) from error
+        return cls(mode, stride, layer, summary, refresh_on_acceptance=not interval_only)
+
+    @property
+    def uses_query(self):
+        return self.mode in ("attention", "page-summary")
 
     def budget(self, length):
         return (length + self.stride - 1) // self.stride
+
+
+@dataclass(eq=False)
+class PageRouteState:
+    selection: VisualPageSelection
+    selected: torch.Tensor
+    reference_query: torch.Tensor | None
+    rounds_since_refresh: int = 0
+    entropy: float | None = None
 
 
 def committed_query_rows(lengths, block_size):
@@ -126,7 +160,7 @@ def _visual_groups(lengths, max_rows):
 
 
 class NativeVisualRouter:
-    def __init__(self, route, layer, backend="torch", *, fused=False):
+    def __init__(self, route, layer, backend="torch", *, fused=False, measure_entropy=False):
         self.route = route
         self.layer = layer
         self.backend = backend
@@ -134,9 +168,14 @@ class NativeVisualRouter:
         self.fused_groups = 0
         self.fused_fallback_groups = 0
         self.measure_mass = False
+        self.measure_entropy = measure_entropy
         self.batch_visual_mass = None
         self.pending = None
         self.calls = 0
+        self.summary_builds = 0
+        self.summary_key_rows = 0
+        self.summary_pages = 0
+        self.summary_refreshes = {"interval": 0, "acceptance": 0, "cosine": 0}
         self.graph_queries = None
         self.graph_forwards = 0
         self.graph_padded_forwards = 0
@@ -236,7 +275,119 @@ class NativeVisualRouter:
         pool = runner.token_to_kv_pool
         return _sglang_pages(pool.get_kv_buffer(self.layer)[0], pool.kv_cache_layout, pool.size, pool.page_size)
 
+    def _select_page_route(self, state, query, entropy_updates):
+        result = state.selection.select(query, scale=self.scale, measure_entropy=self.measure_entropy)
+        if not self.measure_entropy:
+            state.selected = result
+            return
+        state.selected, entropy = result
+        if entropy is not None:
+            entropy_updates.append((state, entropy))
+
+    @staticmethod
+    def _store_page_entropies(updates):
+        if updates:
+            states, values = zip(*updates, strict=True)
+            # Publish all refreshed scores together. Verification can use the
+            # request's host scalar on later rounds without reading the GPU.
+            for state, value in zip(states, torch.stack(values).tolist(), strict=True):
+                state.entropy = value
+
+    @torch.no_grad()
+    def prefill_page_summaries(self, runner, batch, requests, queries):
+        config = self.route.summary
+        pages = None
+        entropy_updates = []
+        for row, (source, request, query) in enumerate(zip(batch.reqs, requests, queries, strict=True)):
+            if (not request.visual_positions or request.page_route is not None
+                    or request.prefix_len < len(source.origin_input_ids)):
+                continue
+            if pages is None:
+                pages = self._pages(runner)
+            physical_page_size = runner.token_to_kv_pool.page_size
+            positions = batch.seq_lens.new_tensor(request.visual_positions, dtype=torch.long)
+            slots = _sglang_slots(
+                positions[None], runner.req_to_token_pool.req_to_token,
+                batch.req_pool_indices[row:row + 1], batch.seq_lens[row:row + 1],
+                page_size=physical_page_size, num_pages=pages.size(0),
+            )[0]
+            visible = slots >= 0
+            slots, positions = slots[visible], positions[visible]
+            keys = (pages[part // physical_page_size, part % physical_page_size]
+                    for part in slots.split(_PREFILL_VISUAL_CHUNK))
+            summary = VisualPageSummary.from_key_chunks(
+                keys, positions, page_size=config.page_size, sink_tokens=config.sink_tokens,
+            )
+            selection = summary.prepare_selection(self.route.budget(len(request.visual_positions)))
+            scored = selection.ranks.numel() > 0
+            state = PageRouteState(selection, selection.fixed, query.clone() if scored else None)
+            self._select_page_route(state, query, entropy_updates)
+            request.page_route = state
+            self.summary_builds += 1
+            self.summary_key_rows += positions.numel()
+            self.summary_pages += summary.minimum.size(0)
+            self.calls += int(scored)
+        self._store_page_entropies(entropy_updates)
+
+    @torch.no_grad()
+    def commit_page_queries(self, requests, queries, counts):
+        config = self.route.summary
+        refresh, compare = [], []
+        for row, (request, count) in enumerate(zip(requests, counts, strict=True)):
+            state = request.page_route
+            if state is None or state.reference_query is None:
+                continue
+            state.rounds_since_refresh += 1
+            # SGLang's commit lengths include the anchor/bonus position. A
+            # length of one means no proposed continuation was accepted.
+            if self.route.refresh_on_acceptance and count == 1:
+                refresh.append((row, "acceptance"))
+            elif state.rounds_since_refresh >= config.refresh_rounds:
+                refresh.append((row, "interval"))
+            elif config.cosine_threshold > -1:
+                compare.append(row)
+        if compare:
+            # Compare the accepted target query with the one that selected the
+            # cached route. A single readback covers all eligible requests.
+            compared = queries if len(compare) == len(requests) else queries[compare]
+            current = compared.flatten(1).float()
+            reference = torch.stack([requests[row].page_route.reference_query for row in compare]).flatten(1).float()
+            cosine = F.cosine_similarity(current, reference, dim=1).clamp_(-1.0, 1.0)
+            both_zero = current.eq(0).all(1) & reference.eq(0).all(1)
+            changed = ((cosine < config.cosine_threshold) & ~both_zero).tolist()
+            refresh.extend((row, "cosine") for row, moved in zip(compare, changed, strict=True) if moved)
+        entropy_updates = []
+        for row, reason in refresh:
+            state = requests[row].page_route
+            query = queries[row]
+            self._select_page_route(state, query, entropy_updates)
+            state.reference_query = query.clone()
+            state.rounds_since_refresh = 0
+            self.calls += 1
+            self.summary_refreshes[reason] += 1
+        self._store_page_entropies(entropy_updates)
+
+    def page_summary_stats(self):
+        config = self.route.summary
+        return {
+            "summary_page_size": config.page_size,
+            "summary_sink_tokens": config.sink_tokens,
+            "refresh_rounds": config.refresh_rounds,
+            "cosine_threshold": config.cosine_threshold,
+            "refresh_on_acceptance": self.route.refresh_on_acceptance,
+            "summary_builds": self.summary_builds,
+            "summary_key_rows": self.summary_key_rows,
+            "summary_pages": self.summary_pages,
+            "refreshes": dict(self.summary_refreshes),
+        }
+
     def select(self, runner, batch, row, request):
+        if self.route.summary is not None:
+            if not request.visual_positions:
+                return batch.seq_lens.new_empty((0,), dtype=torch.long)
+            if request.page_route is None:
+                raise RuntimeError("Visual page routing requires the completed target prefill summary.")
+            return request.page_route.selected
         if request.route_query is None:
             raise RuntimeError("Visual route requires a committed verifier query.")
         positions = self._positions(batch, request)
@@ -257,6 +408,13 @@ class NativeVisualRouter:
                      self.route.budget(positions.numel()))
 
     def select_batch(self, runner, batch, requests):
+        if self.route.summary is not None:
+            selected = [self.select(runner, batch, row, request) for row, request in enumerate(requests)]
+            if not any(rows.numel() for rows in selected):
+                return batch.seq_lens.new_full((len(requests), 1), -1, dtype=torch.long)
+            if len(selected) == 1:
+                return selected[0][None]
+            return torch.nn.utils.rnn.pad_sequence(selected, batch_first=True, padding_value=-1)
         positions = [self._positions(batch, request) for request in requests]
         lengths = [rows.numel() for rows in positions]
         budgets = [self.route.budget(length) for length in lengths]

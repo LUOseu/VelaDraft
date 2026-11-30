@@ -205,17 +205,30 @@ def _score_checkpoint(fn, student, *args):
     return fn(student, *args)
 
 
-def reference_ce_objective(head, draft_states, labels, *, chunk_rows):
+def reference_ce_objective(head, draft_states, labels, *, chunk_rows, teacher_states=None, kl_weight=0.):
     """Supervise draft slots on reference tokens with bounded vocabulary activation storage."""
     _validate_projection(head, 1., chunk_rows)
     if draft_states.shape[:-1] != labels.shape or not labels.numel():
         raise ValueError("Reference CE requires nonempty matched draft rows and labels.")
+    if kl_weight and (teacher_states is None or teacher_states.shape != draft_states.shape):
+        raise ValueError("Reference KL requires matched draft and teacher rows.")
 
-    def score(student, target_ids):
-        return torch.nn.functional.cross_entropy(_logits_at_temperature(head, student, 1.), target_ids, reduction="sum")
+    def score(student, target_ids, teacher):
+        logits = _logits_at_temperature(head, student, 1.)
+        loss = torch.nn.functional.cross_entropy(logits, target_ids, reduction="sum")
+        if teacher is not None:
+            with torch.no_grad():
+                target_logp = _logits_at_temperature(head, teacher, 1.).log_softmax(-1)
+            loss = loss + kl_weight * torch.nn.functional.kl_div(
+                logits.log_softmax(-1), target_logp, log_target=True, reduction="sum",
+            )
+        return loss
 
-    losses = [_score_checkpoint(score, student, target_ids) for student, target_ids in zip(
-        draft_states.reshape(-1, draft_states.size(-1)).split(chunk_rows), labels.flatten().split(chunk_rows), strict=True,
+    label_chunks = labels.flatten().split(chunk_rows)
+    teacher_chunks = (teacher_states.detach().reshape(-1, teacher_states.size(-1)).split(chunk_rows)
+                      if kl_weight else (None,) * len(label_chunks))
+    losses = [_score_checkpoint(score, student, targets, teacher) for student, targets, teacher in zip(
+        draft_states.reshape(-1, draft_states.size(-1)).split(chunk_rows), label_chunks, teacher_chunks, strict=True,
     )]
     return torch.stack(losses).sum() / labels.numel()
 

@@ -99,6 +99,29 @@ def test_coverage_counts_full_passes_over_the_actual_supervised_ids():
         campaign._coverage_summary(["b", "b", "c"], eligible)
 
 
+def test_scaled_pavb_uses_matched_ce_kl_and_the_shared_cache(tmp_path):
+    from scripts import run_p0_borrowed_pair as campaign
+
+    args = SimpleNamespace(
+        scaled=True, steps=None, seed=42, visual_budget=128, panel_size=160,
+        reference_prefill_cache=tmp_path / "cache", routed_topk=True,
+        pavb_mode="cross_head", pavb_init="target", reference_kl_weight=0.3,
+    )
+    options = campaign._scaled_options(args, 12000)
+    commands, _ = campaign._scaled_commands(
+        tmp_path / "config.json", tmp_path / "train", tmp_path, args, options, {},
+    )
+    for arm in campaign.SCALED_ARMS:
+        command = commands[f"train-{arm}"]
+        assert command[command.index("--reference-kl-weight") + 1] == "0.3"
+        assert "--reference-cache-final-hidden" in command
+        assert ("--pavb-mode" in command) == arm.startswith("borrowed")
+        if arm.startswith("borrowed"):
+            assert "--borrowed-frozen-visual-backward" in command
+            assert command[command.index("--pavb-init") + 1] == "target"
+    assert "--reference-cache-final-hidden" in commands["prepare-reference-cache"]
+
+
 def test_training_command_charges_shared_cache_to_every_arm(tmp_path):
     from scripts import run_p0_borrowed_pair as campaign
 

@@ -25,6 +25,8 @@ from .calibrated_verification import (
 
 VERIFY_WIDTH_ENV = "VELA_SGLANG_VERIFY_WIDTH_BY_VISUAL"
 VERIFY_CALIBRATION_ENV = "VELA_SGLANG_VERIFY_CALIBRATED_POLICY"
+VERIFY_ROOFLINE_ENV = "VELA_SGLANG_VERIFY_ROOFLINE_RIDGE_ROWS"
+VERIFY_ROOFLINE_ENTROPY_ENV = "VELA_SGLANG_VERIFY_ROOFLINE_VISUAL_ENTROPY"
 REPLAY_POLICY_FORMAT = "sglang-native-width-policy-v3"
 REPLAY_GRAPH_POLICY_FORMAT = "sglang-native-width-policy-v4"
 
@@ -60,6 +62,30 @@ class VerificationWidths:
         if max(self.shorter, self.longer) >= block_size:
             raise ValueError("The draft width must fit in the configured block after its anchor.")
         return tuple(1 + (self.longer if n >= self.visual_threshold else self.shorter) for n in visual_lengths)
+
+
+@dataclass(frozen=True)
+class RooflineVerification:
+    ridge_rows: int
+    visual_entropy: bool = False
+
+    @classmethod
+    def parse(cls, value, *, visual_entropy=False):
+        try:
+            ridge = int(value)
+            if ridge < 1:
+                raise ValueError
+        except ValueError as error:
+            raise ValueError(f"{VERIFY_ROOFLINE_ENV} requires a positive measured verifier row count.") from error
+        return cls(ridge, visual_entropy)
+
+    def compact_widths(self, batch, block):
+        if batch * block <= self.ridge_rows:
+            return ()
+        # Widths include the anchor. If the ridge is below both feasible
+        # shapes, the smaller bucket still reduces work relative to full width.
+        preferences = (4, 3) if batch * 4 <= self.ridge_rows else (3, 4)
+        return tuple(width for width in preferences if width < block)
 
 
 @dataclass(frozen=True)
@@ -285,12 +311,16 @@ class NativeCalibratedWidths:
         return self.feature_invariant_widths(profile) == (self.block_size,) * profile.batch_size
 
 
-def verification_policy(widths, policy_path):
-    if policy_path is None:
-        return VerificationWidths.parse(widths)
-    if widths is not None:
+def verification_policy(widths, policy_path, roofline_ridge=None, *, visual_entropy=False):
+    if sum(value is not None for value in (widths, policy_path, roofline_ridge)) > 1:
         raise ValueError("Select one native verification-width policy.")
-    return NativeCalibratedWidths.from_payload(json.loads(Path(policy_path).read_text()))
+    if visual_entropy and roofline_ridge is None:
+        raise ValueError("Visual entropy requires a Roofline verification row budget.")
+    if roofline_ridge is not None:
+        return RooflineVerification.parse(roofline_ridge, visual_entropy=visual_entropy)
+    if policy_path is not None:
+        return NativeCalibratedWidths.from_payload(json.loads(Path(policy_path).read_text()))
+    return VerificationWidths.parse(widths)
 
 
 @dataclass(frozen=True)
@@ -355,6 +385,8 @@ class NativeVerifyBudget:
         self.policy = policy
         self.decode_replay = decode_replay
         self.capture_features = isinstance(policy, NativeCalibratedWidths)
+        self.roofline = isinstance(policy, RooflineVerification)
+        self.visual_entropy = self.roofline and policy.visual_entropy
         if self.capture_features and policy.uses_decode_replay != decode_replay:
             raise ValueError("Compact verifier execution differs from the native width policy.")
         if self.capture_features and graph_config is not None and policy.graph_config != graph_config:
@@ -366,12 +398,15 @@ class NativeVerifyBudget:
         self.featureless_compact_batches = 0
         self.profile_histogram = Counter()
         self.graph_budget_modes = Counter()
+        self.roofline_decisions = Counter()
         self._graph_invariant_widths = {}
         self.clear()
         self.compacted_batches = self.mixed_batches = self.fallback_batches = 0
         self.target_rows = self.rectangular_rows = 0
         self.width_histogram = Counter()
-        self.graphs = None if graph_config is None else CompactTargetGraphs(graph_config)
+        self.graphs = None if graph_config is None else CompactTargetGraphs(
+            graph_config, exact_rows=self.roofline, allow_full_width=self.roofline,
+        )
 
     def validate_attention(self, backend):
         if self.decode_replay:
@@ -382,7 +417,7 @@ class NativeVerifyBudget:
         requires_triton = self.graphs is not None or getattr(self.policy, "graph_config", None) is not None
         if type(backend).__name__ == "FlashInferAttnBackend" and not requires_triton:
             return
-        if isinstance(self.policy, VerificationWidths) or requires_triton:
+        if isinstance(self.policy, (VerificationWidths, RooflineVerification)) or requires_triton:
             validate_compact_triton(backend)
             return
         raise ValueError("The calibrated verification policy requires direct eager FlashInfer attention.")
@@ -400,7 +435,7 @@ class NativeVerifyBudget:
         if isinstance(self.policy, NativeCalibratedWidths):
             if self.policy.block_size != block:
                 raise ValueError("The calibrated width policy has a different draft block size.")
-        else:
+        elif isinstance(self.policy, VerificationWidths):
             self.policy.widths((), block)
 
     def validate_runtime(self, server_args, target_dtype, route, route_backend):
@@ -439,8 +474,45 @@ class NativeVerifyBudget:
             return None
         return torch.stack((router.batch_visual_mass, self.first_slot_margins), dim=1).tolist()
 
-    def widths_for_batch(self, worker, requests):
+    def _roofline_graph_available(self, pool, batch, rows, block):
+        if self.graphs is None:
+            return True
+        if pool is None:
+            return False
+        key = self.graphs.key_for_rows(batch, rows, block, pool.page_size)
+        return self.graphs.availability(pool, key) is not None
+
+    def widths_for_batch(self, worker, requests, *, pool=None):
         block = worker.block_size
+        if self.roofline:
+            batch = len(requests)
+            widths = self.policy.compact_widths(batch, block)
+            spare_rows = self.policy.ridge_rows - 3 * batch
+            if (self.visual_entropy and block >= 4 and 0 < spare_rows < batch
+                    and self._roofline_graph_available(pool, batch, self.policy.ridge_rows, block)):
+                scores = []
+                for index, req in enumerate(requests):
+                    route = worker._vela_text.requests[req].page_route
+                    if route is not None and route.entropy is not None and 0 < route.entropy <= 1:
+                        scores.append((route.entropy, index))
+                if len(scores) >= spare_rows:
+                    scores.sort(key=lambda item: item[0], reverse=True)
+                    selected = [3] * batch
+                    for _, index in scores[:spare_rows]:
+                        selected[index] = 4
+                    self.roofline_decisions["entropy_mixed"] += 1
+                    return tuple(selected)
+            for width in widths:
+                if self._roofline_graph_available(pool, batch, batch * width, block):
+                    self.roofline_decisions[f"width_{width}"] += 1
+                    return (width,) * batch
+            if widths:
+                self.roofline_decisions["full_graph_unavailable"] += 1
+            elif batch * block <= self.policy.ridge_rows:
+                self.roofline_decisions["full_within_ridge"] += 1
+            else:
+                self.roofline_decisions["full_short_block"] += 1
+            return (block,) * batch
         if isinstance(self.policy, VerificationWidths):
             visual = [len(worker._vela_text.requests[req].visual_positions) for req in requests]
             return self.policy.widths(visual, block)
@@ -477,6 +549,9 @@ class NativeVerifyBudget:
             "profile_histogram": dict(self.profile_histogram),
             "graph_budget_modes": dict(self.graph_budget_modes),
             "compact_target_graph": None if self.graphs is None else self.graphs.stats(),
+            **({"roofline": {"hardware": self.hardware, "ridge_rows": self.policy.ridge_rows,
+                            "visual_entropy": self.visual_entropy,
+                            "decisions": dict(self.roofline_decisions)}} if self.roofline else {}),
         }
 
     def _record(self, widths, block):
@@ -514,14 +589,20 @@ class NativeVerifyBudget:
                     or not worker._can_skip_verify_logits(schedule, schedule.sampling_info)):
                 output = original_forward(batch, *args, **kwargs)
                 self.fallback_batches += 1
+                if self.roofline:
+                    self.roofline_decisions["full_ineligible"] += 1
                 self._record((block,) * count, block)
                 return output
-            widths = self.widths_for_batch(worker, schedule.reqs)
+            pool = runner.token_to_kv_pool
+            widths = self.widths_for_batch(worker, schedule.reqs, pool=pool)
             if len(widths) != count or batch.input_ids.numel() != count * block:
                 raise RuntimeError("Native compact verification requires a dense request-major input block.")
-            if min(widths) == block:
+            full_width = min(widths) == block
+            if full_width and not (
+                self.roofline and self.graphs is not None and self._roofline_graph_available(pool, count, count * block, block)
+            ):
                 output = original_forward(batch, *args, **kwargs)
-                if self.graphs is not None and self.capture_features:
+                if self.graphs is not None and (self.capture_features or self.roofline):
                     self.graph_budget_modes["full"] += 1
                 self._record(widths, block)
                 return output
@@ -538,11 +619,13 @@ class NativeVerifyBudget:
                                          worker._vela_router, *args,
                                          decode_replay=worker._vela_decode_replay if self.decode_replay else None,
                                          **kwargs)
-                if self.capture_features:
-                    if not output.can_run_graph:
-                        raise RuntimeError("The graph budget selected an unavailable target execution.")
+                if self.capture_features and not output.can_run_graph:
+                    raise RuntimeError("The graph budget selected an unavailable target execution.")
+                if (self.capture_features or self.roofline) and output.can_run_graph:
                     mode = "capture" if self.graphs.captures > captures else "replay"
                     self.graph_budget_modes[mode] += 1
+                elif self.roofline:
+                    self.graph_budget_modes["eager"] += 1
             elif type(runner.attn_backend).__name__ == "TritonAttnBackend":
                 output = eager_compact_triton(original_forward, runner.attn_backend, compact, layout, *args, **kwargs)
                 if self.graphs is not None:
@@ -552,11 +635,15 @@ class NativeVerifyBudget:
             fields = output.logits_output
             if (output.can_run_graph and self.graphs is None) or fields.next_token_logits.size(0) != layout.rows.numel():
                 raise RuntimeError("Target returned an unexpected compact verifier output.")
+            self._record(widths, block)
+            if full_width:
+                # The graph output is already dense. Let SGLang accept and
+                # commit it with the original full-block path.
+                return output
             fields.hidden_states = layout.restore(fields.hidden_states)
             self.layout, self.logits = layout, fields.next_token_logits
             self.compacted_batches += 1
             self.mixed_batches += int(min(widths) != max(widths))
-            self._record(widths, block)
             return output
 
         processor.is_deferred_shard = is_deferred

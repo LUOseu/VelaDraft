@@ -52,7 +52,7 @@ SOURCES = (
 )
 
 
-def heldout_panel(dataset_run: Path, limit: int):
+def heldout_panel(dataset_run: Path, limit: int | None):
     data_dir = dataset_run / "data"
     train_path, val_path = data_dir / "data.jsonl", data_dir / "val.jsonl"
     train, train_media = load_sharegpt(train_path)
@@ -73,11 +73,13 @@ def heldout_panel(dataset_run: Path, limit: int):
         if hashes & train_images:
             raise ValueError(f"Validation row {row.get('id')!r} shares image bytes with the prepared training split.")
         validation_images.update(hashes)
-        if len(panel) < limit and not hashes & selected:
+        if (limit is None or len(panel) < limit) and not hashes & selected:
             panel.append((row, images))
             selected.update(hashes)
-    if len(panel) < limit:
+    if limit is not None and len(panel) < limit:
         raise ValueError(f"Requested {limit} distinct validation prompts, found {len(panel)} with disjoint media.")
+    if limit is None and not panel:
+        raise ValueError("No distinct validation prompts with disjoint media.")
     provenance = {
         "prepared_run": str(dataset_run.resolve()),
         "train_sha256": digest(train_path.resolve()),
@@ -247,6 +249,7 @@ def run(args) -> int:
         "projected_feature_target_layer_ids": list(draft.target_layer_ids),
         "borrowed_visual_limit": args.visual_limit,
         "visual_selection": visual_selection,
+        "visual_route_layers": list(route_layers) if visual_selection == "topk_attn" else None,
         "warmup_pairs_per_prompt": args.warmup,
         "measured_pairs_per_prompt": args.repeats,
         "samples": [],
@@ -289,6 +292,7 @@ def run(args) -> int:
             "borrowed_visual_tokens": visual_positions.numel() if positions is None else positions.numel(),
             "target_tokens": prompt["tokens"],
             "prompt_token_ids_sha256": sha256_json(prompt["inputs"]["input_ids"][0].tolist()),
+            "selected_visual_positions_sha256": sha256_json(positions.tolist()) if positions is not None else None,
             "route_preparation_seconds": route_seconds,
             "target_wall_seconds": prompt["wall_seconds"],
             "pairs": [],

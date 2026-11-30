@@ -222,6 +222,84 @@ def test_request_reorder_prefix_checks_and_reuse_after_retraction():
     assert cache.usage()["text_tokens"] == 2
 
 
+def test_text_pool_keeps_committed_rows_across_spill_retraction_and_retry(monkeypatch):
+    from vlm_dflash.serving._sglang_proposal_graph import ProposalGraph, ProposalGraphConfig
+
+    draft, target = _Draft(), _target_runner()
+    worker = object.__new__(_VelaWorker)
+    worker.draft_model, worker.draft_model_runner, worker.model_runner = draft, NS(), target
+    monkeypatch.setenv("VELA_SGLANG_TEXT_KV_POOL_TOKENS", "5")
+    worker._vela_configure((0,))
+    worker.alloc_memory_pool(req_to_token_pool=target.req_to_token_pool)
+    cache = worker._vela_text
+    exact = _AcceptedTextKV(_Draft())
+    vision, text = _vision_request(3), _Request(1, 2)
+    prefill = _batch([vision, text], [6, 2], prefixes=[0, 0])
+    context = _hidden([0, 98, 99, 3, 4, 5, 10, 11])
+    for store in (cache, exact):
+        store.prefill(prefill, context, 8)
+    assert cache.usage()["text_kv_resident_tokens"] == 5
+    assert cache.usage()["text_kv_spill_tokens"] == 1
+
+    verify_hidden = _hidden([12, 90, 91, 6, 7, 92])
+    counts = torch.tensor([1, 2])
+    attention = draft.layers[0].self_attn
+    project = attention.kv_proj_only
+
+    def fail(_):
+        raise RuntimeError("projection failed")
+
+    monkeypatch.setattr(attention, "kv_proj_only", fail)
+    with pytest.raises(RuntimeError, match="projection failed"):
+        cache.commit([text, vision], verify_hidden, counts, 3)
+    assert [cache.requests[req].prefix_len for req in (text, vision)] == [2, 6]
+    assert cache.usage()["text_kv_spill_tokens"] == 1
+    monkeypatch.setattr(attention, "kv_proj_only", project)
+    for store in (cache, exact):
+        store.commit([text, vision], verify_hidden, counts, 3)
+    assert cache.usage()["text_tokens"] == 9
+    assert cache.usage()["text_kv_spill_tokens"] == 4
+    assert cache.usage()["text_kv_pool_bytes"] == 5 * 2 * 2 * 8
+    assert draft.projected_inputs[-1] == [12, 6, 7]
+
+    def check_proposal(requests, seq_lens):
+        batch = _batch(requests, seq_lens)
+        round_ = cache.proposal(target, batch, (0,), 3)
+        reference = exact.proposal(target, batch, (0,), 3)
+        embeds = _hidden(list(range(1, 1 + 3 * len(requests))))
+        positions = torch.arange(embeds.size(0))
+        config = ProposalGraphConfig((len(requests),), 8, 4)
+        graph = ProposalGraph(config, round_, embeds, positions, draft)
+        graph.stage(round_, embeds, positions)
+        eager = reference.attend(0, embeds, embeds, embeds, attention)
+        torch.testing.assert_close(round_.attend(0, embeds, embeds, embeds, attention), eager)
+        for row, request in enumerate(reference.requests):
+            staged = graph.local[:, row, :, :request.text_tokens]
+            torch.testing.assert_close(staged, torch.cat(request.chunks, dim=2))
+
+    check_proposal([text, vision], [3, 8])
+    target.req_to_token_pool.free(vision)
+    exact.release_inactive()
+    assert cache.usage()["text_kv_resident_tokens"] == 1
+    assert cache.usage()["text_kv_spill_tokens"] == 2
+    check_proposal([text], [3])
+    assert cache.usage()["text_kv_spill_tokens"] == 0
+    assert cache.usage()["text_kv_recovered_tokens_total"] == 2
+
+    vision.kv.req_pool_idx = 3
+    positions = vision.multimodal_inputs.mrope_positions
+    vision.multimodal_inputs.mrope_positions = torch.cat((positions, torch.arange(4, 6).expand(3, -1)), dim=1)
+    retried = _batch([vision], [8], prefixes=[0])
+    for store in (cache, exact):
+        store.prefill(retried, _hidden([0, 98, 99, 3, 4, 5, 6, 7]), 8)
+    check_proposal([vision, text], [8, 3])
+    worker.note_request_finished(rid=vision.rid, natural_stop=True)
+    assert cache.usage()["text_tokens"] == 3 and cache.usage()["text_kv_spill_tokens"] == 0
+    worker.clear_cache_pool()
+    assert cache.usage()["text_tokens"] == cache.usage()["text_kv_resident_tokens"] == 0
+    assert cache.usage()["text_kv_pool_bytes"] == 5 * 2 * 2 * 8
+
+
 @pytest.fixture
 def native_worker(monkeypatch):
     import vlm_dflash.serving.sglang_worker as bridge
@@ -324,6 +402,25 @@ def test_native_worker_handoff_uses_proposal_and_stock_verify_result(native_work
     assert released["peak_proposal_borrowed_visual_tokens"] == 2
     scheduler.model_worker = object()
     assert bridge._runtime_state(internal_state, scheduler, None).internal_state == {"native_value": 42}
+
+
+def test_pavb_worker_keeps_nonspatial_text_coordinates_and_native_visual_query(native_worker):
+    worker = native_worker
+    pavb = {"mode": "cross_head", "target_layer_ids": [0], "separate_query": True}
+    worker.draft_model.config = NS(dflash_config={"pavb": pavb})
+    worker._vela_configure((0,))
+    vision = _vision_request(3)
+    vision.multimodal_inputs.mrope_positions[:, 3:] -= 2
+
+    worker.forward_batch_generation(_batch([vision], [6], prefixes=[0], extends=True))
+    worker.forward_batch_generation(_batch([vision], [6]))
+
+    assert worker.draft_model.positions.tolist() == [[6, 7, 8], [4, 5, 6]]
+    chunks = worker._vela_text.requests[vision].chunks
+    assert chunks[0][0, 0, :, 0, 0].tolist() == [0, 6, 8, 10]
+    assert chunks[1][0, 0, :, 0, 0].tolist() == [12]
+    assert worker.vela_runtime_stats["pavb"] == pavb
+    assert worker.vela_cache_usage["draft_visual_kv_bytes"] == 0
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires NVIDIA CUDA Graph")
@@ -490,6 +587,106 @@ def test_native_attention_route_uses_committed_query_hook(native_worker):
     assert vision not in cache.requests
 
 
+@pytest.mark.parametrize("measure_entropy", [False, True])
+def test_native_page_route_builds_at_final_prefill_and_refreshes_committed_queries(
+    native_worker, monkeypatch, measure_entropy,
+):
+    from vlm_dflash.serving._sglang_visual_route import ROUTE_ENV, NativeVisualRouter
+
+    class RadixAttention(torch.nn.Module):
+        head_dim = 2
+        scaling = 0.5
+
+        def forward(self, query, key, value, batch):
+            return query
+
+    worker = native_worker
+    monkeypatch.setenv(ROUTE_ENV, "page-summary:8:0:32:3:0.8")
+    worker._vela_configure((0,))
+    route, cache = worker._vela_route, worker._vela_text
+    runner = worker.model_runner
+    slots = torch.arange(4, 132)
+    runner.req_to_token_pool.req_to_token = torch.zeros(6, 128, dtype=torch.long)
+    runner.req_to_token_pool.req_to_token[3] = slots
+    runner.kv_index_translator.req_to_token = runner.req_to_token_pool.req_to_token
+    keys = torch.zeros(132, 1, 2, dtype=torch.float64)
+    keys[slots[1:5], 0, 0] = 1000.
+    keys[slots[33:65], 0, 0] = -2.
+    keys[slots[65:97], 0, 0] = 3.
+    pool = runner.token_to_kv_pool
+    pool.size = 128
+    pool.get_kv_buffer = lambda _layer: (keys, keys)
+    router = worker._vela_router = NativeVisualRouter(route, 0, measure_entropy=measure_entropy)
+    radix = RadixAttention()
+    router.install(NS(attn=radix))
+    vision = _vision_request(3)
+    vision.origin_input_ids = [0] * 98
+    vision.multimodal_inputs.mm_items[0].offsets = [(1, 96)]
+    vision.multimodal_inputs.mrope_positions = torch.arange(98).expand(3, -1)
+
+    prefill = NS(is_target_verify=lambda: False, is_extend=lambda: True)
+    verify = NS(is_target_verify=lambda: True)
+
+    def extend(start, end, direction):
+        worker._vela_batch = _batch([vision], [end], prefixes=[start], extends=True)
+        radix(torch.tensor([[direction, 0.]]).expand(end - start, -1), None, None,
+              NS(forward_mode=prefill, extend_seq_lens=torch.tensor([end - start])))
+        worker._append_target_hidden_to_draft_kv_by_loc(
+            target_hidden=_hidden(list(range(start, end))), cache_loc=slots[start:end],
+            positions=torch.arange(start, end),
+        )
+
+    def commit(start, directions, count):
+        worker._vela_batch = _batch([vision], [start])
+        radix(torch.tensor([[direction, 0.] for direction in directions]), None, None, NS(forward_mode=verify))
+        worker._append_target_hidden_to_draft_kv_by_loc(
+            target_hidden=_hidden(list(range(start, start + 3))), cache_loc=slots[start:start + 3],
+            positions=torch.arange(start, start + 3), commit_lens=torch.tensor([count]),
+        )
+
+    def proposed(prefix, salient):
+        proposal = cache.proposal(runner, _batch([vision], [prefix]), (0,), 3, route, router)
+        expected = sorted([1, 2, 3, 4, 28, 74, *salient])
+        torch.testing.assert_close(proposal.borrowed.slots[0], slots[expected])
+
+    extend(0, 97, 1.)
+    assert router.calls == 0
+    extend(97, 98, -1.)
+    assert router.calls == 1
+    state = cache.requests[vision].page_route
+    first_entropy = state.entropy
+    if measure_entropy:
+        assert 0 < first_entropy < 1
+    else:
+        assert first_entropy is None
+    proposed(98, range(33, 39))
+
+    def unexpected_key_read(_runner):
+        pytest.fail("decode routing read target KV pages after building the prefill summaries")
+
+    monkeypatch.setattr(router, "_pages", unexpected_key_read)
+    commit(98, [1., -1., 1.], 2)
+    commit(100, [1., -2., 1.], 2)
+    proposed(102, range(33, 39))
+    assert router.calls == 1
+    assert state.entropy == first_entropy
+    commit(102, [1., -1., 1.], 2)
+    assert router.calls == 2  # three committed rounds elapsed
+    commit(104, [-1., 1., -1.], 2)
+    proposed(106, range(65, 71))
+    assert router.calls == 3  # the committed tail changed direction
+    if measure_entropy:
+        assert state.entropy != pytest.approx(first_entropy)
+    commit(106, [1., -1., -1.], 1)
+    proposed(107, range(65, 71))
+    stats = worker.vela_runtime_stats["visual_route"]
+    assert stats["scored_requests"] == 4
+    assert stats["summary_builds"] == 1 and stats["summary_key_rows"] == 96
+    assert stats["refreshes"] == {"interval": 1, "acceptance": 1, "cosine": 1}
+    worker.note_request_finished(rid=vision.rid, natural_stop=True)
+    assert vision not in cache.requests
+
+
 def test_visual_stats_count_resolved_slots_before_reporting_storage_alias(native_worker):
     worker = native_worker
     vision = _vision_request(3)
@@ -531,8 +728,13 @@ def test_registered_factory_delegates_other_algorithms_and_checks_sglang_pin(
     upstream.DFlashWorkerV2 = Stock
     monkeypatch.setitem(sys.modules, upstream.__name__, upstream)
     monkeypatch.delenv("VELA_SGLANG_TARGET_LAYERS", raising=False)
+    monkeypatch.setenv("VELA_SGLANG_VERIFY_ROOFLINE_VISUAL_ENTROPY", "0")
     bridge.register_sglang_worker()
     assert hooks == {}
+    monkeypatch.setenv("VELA_SGLANG_VERIFY_ROOFLINE_VISUAL_ENTROPY", "1")
+    with pytest.raises(ValueError, match="requires borrowed DFlash"):
+        bridge.register_sglang_worker()
+    monkeypatch.setenv("VELA_SGLANG_VERIFY_ROOFLINE_VISUAL_ENTROPY", "0")
     monkeypatch.setenv("VELA_SGLANG_TARGET_LAYERS", "0")
     bridge.register_sglang_worker()
     select, around = hooks[

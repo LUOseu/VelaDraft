@@ -11,13 +11,17 @@ def test_mmflash_preparation_requires_both_visual_kl_teacher_passes():
         competitors.verify_preparation("specforge_mmflash", result, train_count=3)
 
 
-def test_eval_reports_must_match_processed_prompts_and_ar_tokens():
+def test_eval_reports_must_match_processed_prompts_and_ar_reference():
     native = {"id": "example", "images": [{"sha256": "a" * 64}], "prompt_tokens": 5,
               "prompt_token_ids_sha256": "a" * 64, "target_tokens": [1, 2]}
     candidate = {**native, "output_tokens": [1, 2], "verify_steps": 1}
     assert competitors.verify_sample(candidate, native) == (2, 1)
-    for field, value in (("output_tokens", [1, 8]), ("prompt_token_ids_sha256", "b" * 64)):
-        with pytest.raises(ValueError, match="prompt or greedy target tokens"):
+    # Algorithmic equivalence allows BF16 tie drift in speculative outputs unless strict mode is requested.
+    assert competitors.verify_sample({**candidate, "output_tokens": [1, 8]}, native) == (2, 1)
+    with pytest.raises(ValueError, match="prompt or greedy target tokens"):
+        competitors.verify_sample({**candidate, "output_tokens": [1, 8]}, native, require_token_exact=True)
+    for field, value in (("prompt_token_ids_sha256", "b" * 64), ("target_tokens", [1, 9]), ("verify_steps", 0)):
+        with pytest.raises(ValueError, match="prompt, AR reference, or verification rounds"):
             competitors.verify_sample({**candidate, field: value}, native)
 
 
@@ -29,10 +33,14 @@ def test_native_comparison_requires_matching_ids_and_real_rounds():
     sample = native.matched_sample("example", [], [4, 5], original, speculative)
     assert sample["output_tokens"] == [6, 7]
     assert sample["verify_steps"] == 1
+    assert sample["token_exact"] is True
+    drifted = native.matched_sample("example", [], [4, 5], original, {**speculative, "tokens": [6, 9]})
+    assert drifted["token_exact"] is False and drifted["first_diff_offset"] == 1
     with pytest.raises(ValueError, match="prompt token IDs"):
         native.matched_sample("example", [], [4, 5], original, {**speculative, "prompt_ids": [4, 9]})
     with pytest.raises(ValueError, match="greedy token IDs"):
-        native.matched_sample("example", [], [4, 5], original, {**speculative, "tokens": [6, 9]})
+        native.matched_sample("example", [], [4, 5], original, {**speculative, "tokens": [6, 9]},
+                              require_token_exact=True)
     with pytest.raises(ValueError, match="verification rounds"):
         native.matched_sample("example", [], [4, 5], original, {**speculative, "rounds": 0})
 
@@ -40,16 +48,41 @@ def test_native_comparison_requires_matching_ids_and_real_rounds():
 def test_native_audit_reports_every_mismatch_and_keeps_valid_rows():
     from scripts.p0_competitor_native import audit_native_outputs
 
-    items = [{"id": name, "reported_images": [], "expected_prompt_ids": [4]} for name in ("ok", "bad_output", "bad_ids")]
+    items = [{"id": name, "reported_images": [], "expected_prompt_ids": [4]} for name in ("ok", "tie_drift", "bad_ids")]
     ar = {"prompt_ids": [4], "tokens": [6], "rounds": 1}
     displaced = {**ar, "tokens": [7]}
     reprocessed = {**ar, "prompt_ids": [5]}
     samples, audit = audit_native_outputs(items, [ar, ar, ar], [ar, displaced, reprocessed])
-    assert len(samples) == audit["passed"] == 1
-    assert audit["failed"] == 2
-    assert [(x["id"], x["prompt_exact"], x["output_exact"]) for x in audit["failures"]] == [
-        ("bad_output", True, False), ("bad_ids", False, True),
-    ]
+    assert len(samples) == audit["passed"] == 2
+    assert audit["failed"] == 1
+    assert audit["prompt_exact_count"] == 2 and audit["token_exact_count"] == 2
+    assert audit["token_mismatches"] == [{"id": "tie_drift", "first_token_index": 0}]
+    assert [(x["id"], x["prompt_exact"], x["output_exact"]) for x in audit["failures"]] == [("bad_ids", False, True)]
+    strict_samples, strict_audit = audit_native_outputs(items, [ar, ar, ar], [ar, displaced, reprocessed],
+                                                        require_token_exact=True)
+    assert len(strict_samples) == strict_audit["passed"] == 1
+    assert strict_audit["failed"] == 2
+
+
+def test_sanitize_vllm_draft_config_strips_dead_mrope_keys():
+    from scripts.p0_competitor_native import sanitize_vllm_draft_config
+
+    raw = {
+        "speculators_model_type": "dflash",
+        "aux_hidden_state_layer_ids": [2, 18, 34],
+        "transformer_layer_config": {
+            "model_type": "qwen3",
+            "rope_parameters": {"rope_type": "default", "rope_theta": 5000000,
+                                "mrope_section": [24, 20, 20], "mrope_interleaved": True,
+                                "partial_rotary_factor": 1.0},
+        },
+    }
+    cleaned, changed = sanitize_vllm_draft_config(raw)
+    assert changed is True
+    assert cleaned["transformer_layer_config"]["rope_parameters"] == {"rope_type": "default", "rope_theta": 5000000}
+    assert raw["transformer_layer_config"]["rope_parameters"]["mrope_section"] == [24, 20, 20]
+    again, changed_again = sanitize_vllm_draft_config(cleaned)
+    assert changed_again is False and again == cleaned
 
 
 def test_native_dflash_config_round_trips_capture_layer_indexing():
@@ -92,7 +125,10 @@ def test_development_summary_reports_evaluation_only_after_audited_result(tmp_pa
     assert competitors.summarize_smoke(tmp_path, "dflash_edr", {}, plan, "plan")["stage"] == "train"
     write_json(tmp_path / "eval-dev-final.json", scored)
     result = competitors.summarize_smoke(tmp_path, "dflash_edr", {}, plan, "plan")
-    assert result["stage"] == "eval-dev-final" and result["mean_al"] == 2.0
+    assert result["stage"] == "eval-dev-final" and result["mean_al"] == 2.0 and result["token_exact_rows"] == 1
     scored["samples"][0]["target_tokens"] = [1, 3]
-    with pytest.raises(ValueError, match="greedy AR"):
+    drifted = competitors.summarize_smoke(tmp_path, "dflash_edr", {}, plan, "plan")
+    assert drifted["mean_al"] == 2.0 and drifted["token_exact_rows"] == 0
+    scored["samples"][0]["verify_steps"] = 0
+    with pytest.raises(ValueError, match="valid verification rounds"):
         competitors.summarize_smoke(tmp_path, "dflash_edr", {}, plan, "plan")

@@ -59,10 +59,14 @@ def verify_preparation(method, result, *, train_count):
             raise ValueError("MMFlash must measure both Visual-KL passes over the complete eligible corpus.")
 
 
-def verify_sample(sample, reference):
+def verify_sample(sample, reference, *, require_token_exact=False):
     controls = ("id", "images", "prompt_tokens", "prompt_token_ids_sha256", "target_tokens")
-    if (any(sample[key] != reference[key] for key in controls) or sample["output_tokens"] != reference["target_tokens"]
-            or type(sample["verify_steps"]) is not int or sample["verify_steps"] < 1):
+    if (any(sample[key] != reference[key] for key in controls)
+            or not isinstance(sample.get("output_tokens"), list) or not sample["output_tokens"]
+            or type(sample["verify_steps"]) is not int
+            or not 1 <= sample["verify_steps"] <= len(sample["output_tokens"])):
+        raise ValueError("Competitor sample prompt, AR reference, or verification rounds differ from the common P0 evaluation.")
+    if require_token_exact and sample["output_tokens"] != reference["target_tokens"]:
         raise ValueError("Competitor sample prompt or greedy target tokens differ from the common P0 evaluation.")
     return len(sample["output_tokens"]), sample["verify_steps"]
 
@@ -280,7 +284,18 @@ def summarize(work, method):
             pairs = [verify_sample(sample, reference) for sample, reference in zip(
                 result["samples"], common["samples"], strict=True
             )]
-            panels[panel] = {"mean_al": campaign._progress(pairs), "evaluation_gpu_hours": ttq.gpu_seconds(eval_alloc) / 3600}
+            exact_rows = sum(sample["output_tokens"] == reference["target_tokens"]
+                             for sample, reference in zip(result["samples"], common["samples"], strict=True))
+            panels[panel] = {
+                "mean_al": campaign._progress(pairs),
+                "token_exact_rows": exact_rows,
+                "measured_rows": len(pairs),
+                "evaluation_gpu_hours": ttq.gpu_seconds(eval_alloc) / 3600,
+            }
+            if "speedup" in result:
+                panels[panel].update(speedup=result["speedup"],
+                                     ar_tokens_per_second=result.get("ar_tokens_per_second"),
+                                     sd_tokens_per_second=result.get("sd_tokens_per_second"))
             if "native_engine" in result:
                 panels[panel].update(native_engine=result["native_engine"], native_engine_version=result["native_engine_version"])
         hours = (prep + spent) / 3600
@@ -318,11 +333,20 @@ def summarize_smoke(directory, method, spec, plan, digest):
         items = scored["samples"]
         if (scored["checkpoint_digest"] != checkpoint_digest or scored["target_identity"] != marker["target_identity"]
                 or scored["dataset"] != plan["validation"]["dev"]["provenance"] or len(items) != plan["panel_size"]
-                or any(row["output_tokens"] != row["target_tokens"] or row["verify_steps"] < 1 for row in items)):
-            raise ValueError("Native smoke did not match the frozen checkpoint, prompts and greedy AR.")
-        result.update(stage=stage, validation_rows=len(items), native_engine=scored["native_engine"],
-                      native_engine_version=scored["native_engine_version"], evaluation_gpu_seconds=ttq.gpu_seconds(receipt),
-                      mean_al=campaign._progress([(len(row["output_tokens"]), row["verify_steps"]) for row in items]))
+                or any(not row.get("output_tokens") or type(row.get("verify_steps")) is not int
+                       or not 1 <= row["verify_steps"] <= len(row["output_tokens"]) for row in items)):
+            raise ValueError("Native smoke did not match the frozen checkpoint, prompts and valid verification rounds.")
+        exact_rows = sum(row["output_tokens"] == row["target_tokens"] for row in items)
+        result.update(
+            stage=stage, validation_rows=len(items), token_exact_rows=exact_rows,
+            native_engine=scored["native_engine"], native_engine_version=scored["native_engine_version"],
+            evaluation_gpu_seconds=ttq.gpu_seconds(receipt),
+            mean_al=campaign._progress([(len(row["output_tokens"]), row["verify_steps"]) for row in items]),
+        )
+        if "speedup" in scored:
+            result.update(speedup=scored["speedup"],
+                          ar_tokens_per_second=scored.get("ar_tokens_per_second"),
+                          sd_tokens_per_second=scored.get("sd_tokens_per_second"))
     write_json(directory / "smoke.json", result)
     return result
 

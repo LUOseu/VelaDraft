@@ -6,14 +6,58 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from functools import partial
 from threading import RLock, get_ident
+from typing import NamedTuple
 from unittest.mock import patch
 
 import torch
 from transformers.cache_utils import Cache, DynamicCache, DynamicLayer
 
 from ..adapters import adapter_for_model
+from ..adapters.qwen3_vl import qwen3_vl_visual_token_mask
+from ..page_summary_route import PageSummaryRoute, VisualPageSummary
 
 _mlp_patch_lock = RLock()
+
+
+@dataclass(frozen=True)
+class AnchorPageSummaryConfig:
+    layer: int
+    budget: int
+    page_size: int = PageSummaryRoute.page_size
+    stride: int | None = None
+
+    def __post_init__(self):
+        PageSummaryRoute(page_size=self.page_size)
+        if self.layer < 0 or self.budget < 1 or (self.stride is not None and self.stride < 1):
+            raise ValueError("Page-summary routing needs a nonnegative layer, positive budget and positive stride when set.")
+
+    def budget_for(self, length):
+        if self.stride is not None:
+            return min(self.budget, (length + self.stride - 1) // self.stride)
+        return min(self.budget, length)
+
+
+class AnchorVisualRoutes(NamedTuple):
+    anchors: torch.Tensor  # sorted absolute text anchors [A]
+    rows: torch.Tensor  # original visual positions [A,K], -1 padded
+
+    def for_anchors(self, anchors):
+        if not anchors.numel():
+            return self.rows[:0]
+        if not self.anchors.numel():
+            raise ValueError("The prefill has no captured routes for these anchors.")
+        indices = torch.searchsorted(self.anchors, anchors).clamp_max(self.anchors.numel() - 1)
+        if not torch.equal(self.anchors[indices], anchors):
+            raise ValueError("Page-summary routes must be captured for every requested anchor.")
+        return self.rows[indices]
+
+
+@dataclass(frozen=True, eq=False)
+class ReferenceTopKRows:
+    budget: int
+    visual_positions: torch.Tensor  # native K/V row order in absolute positions
+    hidden_indices: torch.Tensor  # absolute position to packed draft tap row
+    final_hidden_indices: torch.Tensor | None  # separate map when retaining KL rows
 
 
 @dataclass(frozen=True, eq=False)
@@ -28,6 +72,18 @@ class BranchTeacherState:
     input_ids: torch.Tensor  # [1, S], kept even when embeddings are not captured
     visual_ranking: torch.Tensor | None = None
     native_visual_kv: dict[int, tuple[torch.Tensor, torch.Tensor]] | None = None
+    anchor_visual_routes: AnchorVisualRoutes | None = None
+    reference_topk: ReferenceTopKRows | None = None
+
+    def hidden_row_indices(self, layer, positions):
+        """Translate absolute token positions for an entry in hidden_states."""
+        if self.reference_topk is None:
+            return positions
+        rows = self.reference_topk.hidden_indices
+        final = self.reference_topk.final_hidden_indices
+        if final is not None and layer in (-1, len(self.hidden_states) - 1):
+            rows = final
+        return rows[positions]
 
 
 class _ReservedTailLayer(DynamicLayer):
@@ -232,6 +288,56 @@ def prefill_prompt_route(model, trunk_inputs, prompt_tail, route_layers, **kwarg
                                          query_chunk_size=1)["visual_topk_indices"][0]
     ranking = ranking[ranking >= 0].to(device=ids.device, dtype=torch.long)
     return replace(state, visual_ranking=ranking)
+
+
+@torch.no_grad()
+def prefill_page_summary_route(model, trunk_inputs, anchors, config: AnchorPageSummaryConfig, **kwargs):
+    """Capture one post-RoPE verifier query per anchor's strictly preceding text prefix."""
+    from .visual_probe import SinglePassVisualProbe, VisualProbeConfig
+
+    device = model.get_input_embeddings().weight.device
+    ids = trunk_inputs["input_ids"][0].to(device)
+    visual = qwen3_vl_visual_token_mask(ids, model.config)
+    if anchors.ndim != 1 or anchors.dtype != torch.long:
+        raise ValueError("Page-summary routing requires a vector of absolute text anchors.")
+    anchors = anchors.to(device).unique(sorted=True)
+    if ((anchors < 0) | (anchors >= ids.numel())).any() or visual[anchors].any():
+        raise ValueError("Page-summary anchors must name known text tokens of the verifier trunk.")
+
+    text_positions = (~visual).nonzero().flatten()
+    visual_positions = visual.nonzero().flatten()
+    previous = torch.searchsorted(text_positions, anchors) - 1
+    query_positions = torch.full_like(anchors, -1)
+    known = previous >= 0
+    query_positions[known] = text_positions[previous[known]]
+    active = torch.searchsorted(visual_positions, query_positions) > 0
+    queries, inverse = query_positions[active].unique(sorted=True, return_inverse=True)
+    visible_counts = torch.searchsorted(visual_positions, queries).tolist()
+    length = max(visible_counts, default=0)
+    routes = anchors.new_full((anchors.numel(), config.budget_for(length)), -1)
+    if not queries.numel():
+        state = prefill_branch_teacher(model, trunk_inputs, **kwargs)
+        return replace(state, anchor_visual_routes=AnchorVisualRoutes(anchors, routes))
+
+    probe = SinglePassVisualProbe(
+        VisualProbeConfig((config.layer,)), [queries], [visual_positions], [torch.ones_like(visual)],
+    )
+    with probe.observe(model):
+        state = prefill_branch_teacher(model, trunk_inputs, **kwargs)
+    query, key, scale = probe.layers[config.layer][0]
+    routed_positions = visual_positions[:length].to(key.device)
+    keys = key.index_select(1, routed_positions).transpose(0, 1)
+    summary = VisualPageSummary.from_keys(keys, routed_positions, page_size=config.page_size)
+    query_routes = routes.new_full((queries.numel(), routes.size(1)), -1, device=query.device)
+    previous_count = None
+    for row, (vector, count) in enumerate(zip(query.unbind(1), visible_counts, strict=True)):
+        if count != previous_count:
+            selection = summary.prefix(count, keys).prepare_selection(config.budget_for(count))
+            previous_count = count
+        positions = selection.select(vector, scale=scale)
+        query_routes[row, :positions.numel()] = positions
+    routes[active] = query_routes[inverse.to(query.device)].to(device)
+    return replace(state, anchor_visual_routes=AnchorVisualRoutes(anchors, routes))
 
 
 def _tree_suffix(model, state, anchors, tokens):

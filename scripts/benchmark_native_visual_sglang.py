@@ -29,7 +29,10 @@ from vlm_dflash.eval.video_mme import load_video_mme
 from vlm_dflash.serving._sglang_proposal_graph import BATCHES_ENV, DEFAULT_CAPACITY, TEXT_ENV, VISUAL_ENV
 from vlm_dflash.serving._sglang_compact_verify_graph import COMPACT_GRAPH_ENV
 from vlm_dflash.serving._sglang_decode_replay import DECODE_REPLAY_ENV
-from vlm_dflash.serving._sglang_verify_budget import VERIFY_CALIBRATION_ENV, VERIFY_WIDTH_ENV, VerificationWidths
+from vlm_dflash.serving._sglang_text_kv_pool import TEXT_KV_POOL_ENV
+from vlm_dflash.serving._sglang_verify_budget import (
+    VERIFY_CALIBRATION_ENV, VERIFY_ROOFLINE_ENTROPY_ENV, VERIFY_ROOFLINE_ENV, VERIFY_WIDTH_ENV, VerificationWidths,
+)
 from vlm_dflash.serving._sglang_visual_route import BACKEND_ENV, ROUTE_ENV, VisualRoute
 
 FORMAT = "veladraft-native-visual-sglang-load-v1"
@@ -120,7 +123,7 @@ def engine_configuration(args):
                 raise ValueError("Borrowed target layers differ from the local draft config")
             layers = ",".join(map(str, selected))
     visual_route = getattr(args, "visual_route", None)
-    if visual_route is not None and VisualRoute.parse(visual_route).mode == "attention":
+    if visual_route is not None and VisualRoute.parse(visual_route).uses_query:
         options["disable_prefill_cuda_graph"] = True
     if args.engine_options is not None:
         overrides = json.loads(args.engine_options.read_text())
@@ -135,15 +138,20 @@ def engine_configuration(args):
         options.update(overrides)
     capture = os.environ.get(CAPTURE_ENV, "1") if args.arm == "projected" else None
     graph_batches = getattr(args, "proposal_graph_batches", None)
+    text_pool = getattr(args, "text_kv_pool_tokens", None)
+    ridge = getattr(args, "verify_roofline_ridge_rows", None)
     return options, {
         "SGLANG_PLUGINS": "velaserve", LAYER_ENV: layers, CAPTURE_ENV: capture, "SGLANG_SIMULATE_ACC_LEN": "-1",
         BATCHES_ENV: ",".join(map(str, graph_batches)) if graph_batches else None,
         TEXT_ENV: str(args.proposal_graph_text or DEFAULT_CAPACITY) if graph_batches else None,
         VISUAL_ENV: str(args.proposal_graph_visual or DEFAULT_CAPACITY) if graph_batches else None,
+        TEXT_KV_POOL_ENV: str(text_pool) if text_pool is not None else None,
         ROUTE_ENV: visual_route,
         BACKEND_ENV: getattr(args, "visual_route_backend", None),
         VERIFY_WIDTH_ENV: getattr(args, "verify_width_by_visual", None),
         VERIFY_CALIBRATION_ENV: str(args.verify_calibrated_policy.resolve()) if getattr(args, "verify_calibrated_policy", None) else None,
+        VERIFY_ROOFLINE_ENV: str(ridge) if ridge is not None else None,
+        VERIFY_ROOFLINE_ENTROPY_ENV: "1" if getattr(args, "verify_roofline_visual_entropy", False) else None,
         DECODE_REPLAY_ENV: "1" if getattr(args, "verify_decode_replay", False) else None,
         COMPACT_GRAPH_ENV: ",".join(map(str, args.compact_target_graph_batches))
         if getattr(args, "compact_target_graph_batches", None) else None,
@@ -364,12 +372,16 @@ def run_sweep(args, report, sessions):
 
     is_video = args.video_mme is not None
     sources = (*SGLANG_SOURCES, "srt/utils/video_decoder.py") if is_video else SGLANG_SOURCES
+    if getattr(args, "text_kv_pool_tokens", None) is not None:
+        sources = (*sources, "srt/managers/scheduler.py", "srt/mem_cache/kv_cache_configurator.py",
+                   "srt/model_executor/model_runner.py", "srt/model_executor/pool_configurator.py")
     report["sglang"] = distribution.version
     report["sglang_source_sha256"] = {
         name: digest(Path(sglang.__file__).parent / name) for name in sources
     }
-    prepare = prepare_video_requests if is_video else prepare_visual_requests
-    inputs = prepare(args.target, sessions)
+    description = getattr(args, "video_description", False)
+    inputs = (prepare_video_requests(args.target, sessions, description=description)
+              if is_video else prepare_visual_requests(args.target, sessions))
     top_logprobs = getattr(args, "diagnostic_top_logprobs", 0)
     if top_logprobs:
         for request in inputs:
@@ -386,7 +398,7 @@ def run_sweep(args, report, sessions):
         stack.callback(engine.shutdown)
         if is_video:
             observed = stack.enter_context(audit_video_tokenization(engine.tokenizer_manager))
-            answers = {session["id"]: session["answer"] for session in sessions}
+            answers = None if description else {session["id"]: session["answer"] for session in sessions}
         device = torch.cuda.get_device_properties(0)
         report["device"] = {"name": device.name, "uuid": str(device.uuid), "total_memory_bytes": device.total_memory}
         report["torch"] = torch.__version__
@@ -440,10 +452,17 @@ def run(args):
         raise FileExistsError(args.output)
     options, environment = engine_configuration(args)
     is_video = args.video_mme is not None
+    description = getattr(args, "video_description", False)
     expected_by_session = None
     if is_video:
         source = args.video_mme
-        sessions = load_video_mme(source, args.videos_dir, args.video_id, limit=args.limit)
+        sessions = load_video_mme(source, args.videos_dir, args.video_id, limit=None if description else args.limit)
+        if description:
+            clips = {}
+            for session in sessions:
+                video_id = session["video_id"]
+                clips.setdefault(video_id, {**session, "id": f"{video_id}-description"})
+            sessions = list(clips.values())[:args.limit]
         profile = getattr(args, "video_frame_profile", None)
         if profile is None:
             expected = expected_video_geometry(args.target, args.video_frames, args.video_height, args.video_width)
@@ -499,10 +518,16 @@ def run(args):
         else:
             report["video_frame_profile"] = args.video_frame_profile
             report["expected_native_video_by_session"] = expected_by_session
-        report["video_mme_questions"] = {
-            session["id"]: {key: session[key] for key in ("video_id", "video_sha256", "duration", "task_type", "answer")}
-            for session in sessions
-        }
+        if description:
+            report["video_workload"] = "description"
+            report["video_assets"] = {
+                session["id"]: {key: session[key] for key in ("video_id", "video_sha256", "duration")} for session in sessions
+            }
+        else:
+            report["video_mme_questions"] = {
+                session["id"]: {key: session[key] for key in ("video_id", "video_sha256", "duration", "task_type", "answer")}
+                for session in sessions
+            }
     else:
         report["session_images"] = {session["id"]: session["image_sha256"] for session in sessions}
     if args.arm == "borrowed" or environment[CAPTURE_ENV] == "1":
@@ -512,11 +537,20 @@ def run(args):
             report["borrowed_runtime_sources_sha256"] = {
                 name: digest(worker.with_name(name)) for name in (
                     "_sglang_proposal_graph.py", "_sglang_visual_route.py", "_sglang_visual_route_triton.py",
-                    "_sglang_verify_budget.py", "native_visual_kv.py",
+                    "_sglang_verify_budget.py", "_sglang_text_kv_pool.py", "native_visual_kv.py",
                     "_sglang_compact_verify_graph.py",
+                    "_sglang_pavb.py", "_sglang_pavb_model.py",
                     "shared_visual_kv.py", "_shared_visual_kv_triton.py",
                 )
             }
+            report["borrowed_runtime_sources_sha256"]["post_attention_value_bridge.py"] = digest(
+                worker.parent.parent / "dflash" / "post_attention_value_bridge.py"
+            )
+            route = VisualRoute.parse(environment[ROUTE_ENV])
+            if route is not None and route.summary is not None:
+                report["borrowed_runtime_sources_sha256"]["page_summary_route.py"] = digest(
+                    worker.parent.parent / "page_summary_route.py"
+                )
             if getattr(args, "verify_decode_replay", False):
                 report["borrowed_runtime_sources_sha256"].update({
                     name: digest(worker.with_name(name)) for name in
@@ -579,6 +613,8 @@ def parse_args(argv=None):
     parser.add_argument("--images-dir", type=Path)
     parser.add_argument("--videos-dir", type=Path)
     parser.add_argument("--video-id", action="append", help="Official numbered video ID. May be repeated.")
+    parser.add_argument("--video-description", action="store_true",
+                        help="Generate one freeform description per selected video using the configured output cap.")
     video_sampling = parser.add_mutually_exclusive_group()
     video_sampling.add_argument("--video-frames", type=int, default=128)
     video_sampling.add_argument("--video-frame-profile", type=read_video_frame_profile,
@@ -589,12 +625,20 @@ def parse_args(argv=None):
     parser.add_argument("--arm", choices=tuple(ARM_NAMES), help="Inference arm. Omit for AR with no draft.")
     parser.add_argument("--draft", type=Path, help="Local SGLang DFlash checkpoint directory.")
     parser.add_argument("--visual-target-layers", help="Borrowed visual target layers in draft-layer order.")
-    parser.add_argument("--visual-route", help="Borrowed rows selected by stride:N or attention:N[:layer].")
+    parser.add_argument("--visual-route", help=(
+        "Borrowed rows selected by stride:N, attention:N[:layer] or "
+        "page-summary:N[:layer[:page_size[:refresh_rounds[:cosine]]]]. "
+        "Use -1:interval as the final fields for purely periodic refresh."
+    ))
     parser.add_argument("--visual-route-backend", choices=("torch", "triton"),
-                        help="Scoring backend for attention routing. Defaults to torch.")
+                        help="Query scoring backend. Defaults to torch. Triton requires attention routing.")
     verify = parser.add_mutually_exclusive_group()
     verify.add_argument("--verify-width-by-visual", help="Compact verification: visual-threshold:short-drafts:long-drafts.")
     verify.add_argument("--verify-calibrated-policy", type=Path, help="Native compact verification calibration and measured profiles.")
+    verify.add_argument("--verify-roofline-ridge-rows", type=int,
+                        help="Measured target verifier row ridge for full/short verification buckets.")
+    parser.add_argument("--verify-roofline-visual-entropy", action="store_true",
+                        help="Assign spare Roofline rows by page-score entropy with page-summary routing.")
     parser.add_argument("--verify-decode-replay", action="store_true",
                         help="Replay causal verifier rows with the deterministic native Triton decode kernel.")
     parser.add_argument("--compact-target-graph-batches", type=int, nargs="+",
@@ -626,6 +670,8 @@ def parse_args(argv=None):
                         help="Exact borrowed draft batch sizes to capture, independent of target graphs.")
     parser.add_argument("--proposal-graph-text", type=int, help=f"Text token capacity per row. Default {DEFAULT_CAPACITY}.")
     parser.add_argument("--proposal-graph-visual", type=int, help=f"Visual slot capacity per row. Default {DEFAULT_CAPACITY}.")
+    parser.add_argument("--text-kv-pool-tokens", type=int,
+                        help="Total resident draft text K/V rows for the borrowed arm, with host spill.")
     args = parser.parse_args(argv)
     if args.diagnostic_top_logprobs < 0:
         parser.error("--diagnostic-top-logprobs must be nonnegative.")
@@ -636,6 +682,8 @@ def parse_args(argv=None):
             args.limit = 16
         if args.video_frame_profile is not None:
             parser.error("--video-frame-profile requires --video-mme.")
+        if args.video_description:
+            parser.error("--video-description requires --video-mme.")
     else:
         if args.videos_dir is None or args.images_dir is not None:
             parser.error("--video-mme uses --videos-dir.")
@@ -654,6 +702,7 @@ def parse_args(argv=None):
         parser.error("AR uses no draft. Projected and borrowed arms require --draft.")
     if args.visual_target_layers and args.arm != "borrowed":
         parser.error("--visual-target-layers requires the borrowed arm")
+    route = None
     if args.visual_route is not None:
         try:
             route = VisualRoute.parse(args.visual_route)
@@ -661,8 +710,10 @@ def parse_args(argv=None):
             parser.error(str(error))
         if args.arm != "borrowed":
             parser.error("--visual-route requires the borrowed arm")
-    if args.visual_route_backend is not None and (args.visual_route is None or route.mode != "attention"):
-        parser.error("--visual-route-backend requires attention routing")
+    if args.visual_route_backend is not None and (
+        route is None or not route.uses_query or (args.visual_route_backend == "triton" and route.mode != "attention")
+    ):
+        parser.error("--visual-route-backend requires query routing. Triton requires attention routing.")
     if args.verify_width_by_visual is not None:
         try:
             VerificationWidths.parse(args.verify_width_by_visual)
@@ -670,8 +721,17 @@ def parse_args(argv=None):
             parser.error(str(error))
         if args.arm != "borrowed" or args.target_graph:
             parser.error("--verify-width-by-visual requires borrowed DFlash with SGLang target graphs disabled")
+    if args.verify_roofline_ridge_rows is not None and (
+        args.verify_roofline_ridge_rows < 1 or args.arm != "borrowed" or args.target_graph
+    ):
+        parser.error("--verify-roofline-ridge-rows requires a positive row count, borrowed DFlash and disabled built-in graphs")
+    if args.verify_roofline_visual_entropy and (
+        args.verify_roofline_ridge_rows is None or route is None or route.summary is None
+    ):
+        parser.error("--verify-roofline-visual-entropy requires --verify-roofline-ridge-rows and page-summary routing")
     if args.compact_target_graph_batches and (
-        (args.verify_width_by_visual is None and args.verify_calibrated_policy is None)
+        all(setting is None for setting in (args.verify_width_by_visual, args.verify_calibrated_policy,
+                                             args.verify_roofline_ridge_rows))
         or len(set(args.compact_target_graph_batches)) != len(args.compact_target_graph_batches)
         or any(n < 1 or n > args.max_num_seqs for n in args.compact_target_graph_batches)
     ):
@@ -682,6 +742,8 @@ def parse_args(argv=None):
             parser.error("--verify-calibrated-policy requires borrowed DFlash, disabled built-in graphs and live Triton routing")
     if args.verify_decode_replay and (args.arm != "borrowed" or args.target_graph):
         parser.error("--verify-decode-replay requires borrowed DFlash with SGLang target graphs disabled")
+    if args.text_kv_pool_tokens is not None and (args.text_kv_pool_tokens < 1 or args.arm != "borrowed"):
+        parser.error("--text-kv-pool-tokens requires a positive capacity and borrowed DFlash")
     capacities = (args.proposal_graph_text, args.proposal_graph_visual)
     if any(value is not None and value < 1 for value in capacities):
         parser.error("Proposal graph token capacities must be positive")

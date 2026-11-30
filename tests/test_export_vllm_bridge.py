@@ -118,6 +118,15 @@ def test_rejects_other_methods():
         build_speculators_config(_export_config(method="dfly"))
 
 
+def test_vllm_export_rejects_unimplemented_pavb_checkpoint():
+    exported = _export_config()
+    exported["drafter"]["draft_config"]["dflash_config"]["pavb"] = {
+        "mode": "per_head", "target_layer_ids": TARGET_LAYER_IDS, "separate_query": False,
+    }
+    with pytest.raises(ValueError, match="PAVB"):
+        build_speculators_config(exported)
+
+
 def test_weight_layout_is_checked(tmp_path):
     export_dir = _write_export(tmp_path, _export_config())
     from safetensors.torch import load_file

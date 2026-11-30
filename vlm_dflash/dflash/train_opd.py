@@ -6,6 +6,7 @@ import math
 import time
 from collections import Counter
 from contextlib import contextmanager
+from dataclasses import asdict, replace
 from errno import EXDEV
 from functools import lru_cache, partial
 
@@ -23,7 +24,10 @@ from ..dspark.model import Qwen3DSparkDraftModel
 from ..dspark.on_policy import MarkovDraftBlock, confidence_objective
 from ..objectives import resolve_recipe
 from ..provenance import assert_identity, identity_from_contract
-from ..target.branch_scoring import prefill_branch_teacher, prefill_prompt_route, score_teacher_branches
+from ..target.branch_scoring import (
+    AnchorPageSummaryConfig, prefill_branch_teacher, prefill_page_summary_route, prefill_prompt_route,
+    score_teacher_branches,
+)
 from ..target.branch_scoring_gdn import (
     GDN_MODEL_TYPES,
     GDNBranchState,
@@ -38,6 +42,7 @@ from ..target.teacher_prefill_cache import ReferencePrefillCache, ReferencePrefi
 from ..target.visual_probe import SinglePassVisualProbe, visual_probe_from_config
 from ..utils import append_jsonl, read_jsonl, sha256_file, sha256_json, write_json
 from .factory import model_attention_implementation
+from .post_attention_value_bridge import configure_pavb, pavb_query_rope, validate_pavb_mapping
 from .on_policy import (
     SelectorDraftBlock,
     branch_tv_objective,
@@ -137,8 +142,12 @@ def _select_anchors(prepared, objective, horizon):
     return positions[:-1]
 
 
+def _reference_positions(ids, anchors, width):
+    return (anchors[:, None] + torch.arange(width, device=ids.device)).clamp(max=ids.size(1) - 2)
+
+
 def _reference_rows(state, ids, anchors, width):
-    positions = (anchors[:, None] + torch.arange(width, device=ids.device)).clamp(max=ids.size(1) - 2)
+    positions = _reference_positions(ids, anchors, width)
     return state.hidden_states[-1][0, positions].clone(), ids[0, positions + 1]
 
 
@@ -172,29 +181,52 @@ def _prefill(model, model_inputs, candidates, probe_config, priority, *, replay_
     return state, 1 + priority * proxy.to(ids.device)
 
 
-def _selected_visual(state, selection, budget):
+def _selected_visual(state, selection, budget, anchors):
+    if state.reference_topk is not None:
+        topk = state.reference_topk
+        if selection != "topk_attn" or budget != topk.budget:
+            raise ValueError(f"Compact reference prefill requires Top-K selection with visual budget {topk.budget}.")
+        return topk.visual_positions, None
+    if selection == "page_summary":
+        if state.anchor_visual_routes is None:
+            raise ValueError("Page-summary selection requires captured causal anchor routes.")
+        routes = state.anchor_visual_routes.for_anchors(anchors)
+        return routes[routes >= 0].unique(sorted=True), routes
     if selection == "topk_attn":
         if state.visual_ranking is None:
             raise ValueError("Top-K selection requires a final-prompt attention ranking.")
-        return state.visual_ranking[:budget].sort().values
+        return state.visual_ranking[:budget].sort().values, None
     rows = (~state.text_mask).nonzero().flatten()
-    return rows if selection == "full" else rows[:budget]
+    return (rows if selection == "full" else rows[:budget]), None
 
 
-def _borrowed_anchor_states(draft, target, state, ids, anchors, *, horizon, options):
+def _visual_membership(positions, routes):
+    # Each route lists positions from the shared visual union. Scatter padding
+    # to an extra column so it never changes the visibility of a real row.
+    count = positions.numel()
+    columns = torch.searchsorted(positions, routes).masked_fill_(routes < 0, count)
+    allowed = routes.new_zeros((routes.size(0), count + 1), dtype=torch.bool)
+    return allowed.scatter_(1, columns, True)[:, :count]
+
+
+def _borrowed_anchor_states(draft, target, state, ids, anchors, *, horizon, options, visual_contributions=None):
     from ..serving.shared_visual_proposer import (
         _BorrowedVisualRound, _draft_round, _native_pages, _validate_borrowed_reference,
     )
 
     _validate_borrowed_reference(draft, target, state, ids)
+    validate_pavb_mapping(draft, options["target_layer_ids"])
     if not state.text_mask[anchors].all():
         raise ValueError("Borrowed visual KV requires known text anchors.")
     seq = ids.size(1)
-    slots = _selected_visual(state, options.get("visual_selection", "prefix"), options["visual_budget"])[None]
-    compact = state.native_visual_kv is not None
-    if compact:
+    visual, routes = _selected_visual(state, options.get("visual_selection", "prefix"), options["visual_budget"], anchors)
+    slots = visual[None]
+    if routes is not None and options.get("frozen_visual_backward"):
+        raise ValueError("Per-anchor page routes require gathered borrowed attention without frozen visual backward.")
+    cached_pages = state.native_visual_kv is not None
+    if cached_pages:
         pages = tuple(state.native_visual_kv[layer] for layer in options["target_layer_ids"])
-        visual_rows = (~state.text_mask).nonzero().flatten()
+        visual_rows = visual if state.reference_topk is not None else (~state.text_mask).nonzero().flatten()
     else:
         pages = _native_pages(draft, target, state.past_key_values, options["target_layer_ids"], seq=seq, device=ids.device)
     if options.get("anchor_execution") == "packed":
@@ -202,16 +234,18 @@ def _borrowed_anchor_states(draft, target, state, ids, anchors, *, horizon, opti
         visible = torch.arange(seq, device=ids.device) < end
         text = (state.text_mask & visible).nonzero().flatten()
         slots = slots[:, slots[0] < end]
-        page_slots = torch.searchsorted(visual_rows, slots) if compact else slots
+        page_slots = torch.searchsorted(visual_rows, slots) if cached_pages else slots
         return _packed_anchor_states(draft, target, state, ids, anchors, text, horizon=horizon, pages=pages,
-                                     slots=slots, page_slots=page_slots,
-                                     frozen_visual_backward=options.get("frozen_visual_backward", False))
-    if compact:
+                                     slots=slots, page_slots=page_slots, visual_routes=routes,
+                                     frozen_visual_backward=options.get("frozen_visual_backward", False),
+                                     visual_contributions=visual_contributions)
+    if cached_pages:
         raise ValueError("A compact reference cache requires packed borrowed anchors.")
     rows = []
-    for anchor in anchors.tolist():
+    for row, anchor in enumerate(anchors.tolist()):
         text = state.text_mask[:anchor].nonzero().flatten()
-        visible = slots.masked_fill(slots >= anchor, -1)
+        visible = slots if routes is None else routes[row:row + 1]
+        visible = visible.masked_fill(visible >= anchor, -1)
         borrowed = _BorrowedVisualRound(pages, visible, materialize_reference=True)
         output = _draft_round(draft, target, state, ids, anchor, text, borrowed)
         rows.append(output[:, 1:horizon + 1])
@@ -219,7 +253,7 @@ def _borrowed_anchor_states(draft, target, state, ids, anchors, *, horizon, opti
 
 
 def _projected_anchor_states(draft, target, state, ids, anchors, *, horizon, budget, selection="prefix",
-                             routed_attention=False):
+                             routed_attention=False, visual_contributions=None):
     from ..serving.shared_visual_proposer import _validate_borrowed_reference
 
     _validate_borrowed_reference(draft, target, state, ids)
@@ -227,21 +261,26 @@ def _projected_anchor_states(draft, target, state, ids, anchors, *, horizon, bud
         raise ValueError("Budgeted projection requires known text anchors.")
     visible = torch.arange(ids.size(1), device=ids.device) < anchors.max()
     text = (state.text_mask & visible).nonzero().flatten()
-    visual = _selected_visual(state, selection, budget)
+    visual, routes = _selected_visual(state, selection, budget, anchors)
     visual = visual[visible[visual]]
     context = torch.cat((text, visual)).sort().values
     return _packed_anchor_states(draft, target, state, ids, anchors, context, horizon=horizon,
-                                 routed_attention=routed_attention)
+                                 visual_routes=routes, routed_attention=routed_attention,
+                                 visual_contributions=visual_contributions)
 
 
 def _packed_anchor_states(draft, target, state, ids, anchors, context, *, horizon, pages=None, slots=None, page_slots=None,
-                          frozen_visual_backward=False, routed_attention=False):
+                          visual_routes=None, frozen_visual_backward=False, routed_attention=False,
+                          visual_contributions=None):
     from ..serving.shared_visual_proposer import _BorrowedVisualRound
 
     block = draft.block_size
     if not anchors.numel() or not 1 <= horizon < block:
         raise ValueError("Packed training requires text anchors and a valid draft horizon.")
-    target_hidden = torch.cat([state.hidden_states[layer + 1].index_select(1, context) for layer in draft.target_layer_ids], -1)
+    target_hidden = torch.cat([
+        state.hidden_states[layer + 1].index_select(1, state.hidden_row_indices(layer + 1, context))
+        for layer in draft.target_layer_ids
+    ], -1)
     offsets = torch.arange(block, device=ids.device)
     noise = ids.new_full((anchors.numel(), block), draft.mask_token_id)
     noise[:, 0] = ids[0, anchors]
@@ -250,43 +289,80 @@ def _packed_anchor_states(draft, target, state, ids, anchors, context, *, horizo
     noise_positions = (anchors[:, None] + offsets).flatten()
     positions = torch.cat((context, noise_positions)).unsqueeze(0)
     multimodal = None
-    if draft.spatial_rope_enabled:
+    has_pavb = pages is not None and draft.config.dflash_config.get("pavb") is not None
+    if draft.spatial_rope_enabled or has_pavb:
         noise_mrope = state.position_ids.index_select(-1, anchors).unsqueeze(-1) + offsets
+    if draft.spatial_rope_enabled:
         multimodal = torch.cat((state.position_ids.index_select(-1, context), noise_mrope.flatten(2)), -1)
     borrowed, attention_mask = None, None
     if routed_attention:
         from .tri_attention import build_tri_attention_spec
 
-        # The projection packs the shared Top-K set before FC. Translate
+        # The projection packs the union of selected rows before FC. Translate
         # original causal positions into compact context rows for the kernel.
         compact_cutoff = torch.searchsorted(context, anchors)[None]
         images = ~state.text_mask[context]
-        compact_visual = images.nonzero().flatten()[None, None]
+        if visual_routes is None:
+            compact_visual = images.nonzero().flatten()[None, None].expand(1, anchors.numel(), -1)
+        else:
+            compact_visual = torch.searchsorted(context, visual_routes).masked_fill_(visual_routes < 0, -1)[None]
         attention_mask = build_tri_attention_spec(
             compact_cutoff, torch.ones_like(compact_cutoff, dtype=torch.bool), images[None], block,
-            routed_visual_indices=compact_visual.expand(1, anchors.numel(), -1),
+            routed_visual_indices=compact_visual,
         )
     else:
-        cutoff = anchors.repeat_interleave(block)[:, None]
+        context_visible = context < anchors[:, None]
+        if pages is None and visual_routes is not None:
+            images = ~state.text_mask[context]
+            context_visible[:, images] &= _visual_membership(context[images], visual_routes)
         noise_blocks = torch.arange(anchors.numel(), device=ids.device).repeat_interleave(block)
-        visibility = torch.cat((context[None] < cutoff, noise_blocks[:, None] == noise_blocks[None]), dim=1)
+        visibility = torch.cat((context_visible.repeat_interleave(block, dim=0),
+                                noise_blocks[:, None] == noise_blocks[None]), dim=1)
         if pages is None:
             attention_mask = visibility[None, None]
         elif frozen_visual_backward:
             borrowed = _BorrowedVisualRound(pages, page_slots, materialize_reference=True, visibility=visibility,
-                                            frozen_prefix=(cutoff[:, 0], slots[0]))
+                                            frozen_prefix=(anchors.repeat_interleave(block), slots[0]))
         else:
-            visibility = torch.cat((slots < cutoff, visibility), dim=1)
+            visual_visible = slots < anchors[:, None]
+            if visual_routes is not None:
+                visual_visible &= _visual_membership(slots[0], visual_routes)
+            visibility = torch.cat((visual_visible.repeat_interleave(block, dim=0), visibility), dim=1)
             borrowed = _BorrowedVisualRound(pages, page_slots, materialize_reference=True, visibility=visibility)
+    if has_pavb:
+        borrowed = replace(borrowed, visual_query_rope=pavb_query_rope(draft, target, noise_mrope.flatten(2)))
+    bridge_capture = {}
+    if visual_contributions is not None:
+        bridge_capture["visual_contributions"] = visual_contributions
+        if pages is None:
+            visual_mask = torch.cat((~state.text_mask[context], context.new_zeros(noise_positions.numel()).bool()))
+            bridge_capture["pavb_reference_partition"] = (visual_mask.nonzero().flatten(), (~visual_mask).nonzero().flatten())
     output = draft(position_ids=positions, multimodal_position_ids=multimodal, target_hidden=target_hidden,
-                   noise_embedding=embeddings, attention_mask=attention_mask, borrowed_visual_kv=borrowed)
+                   noise_embedding=embeddings, attention_mask=attention_mask, borrowed_visual_kv=borrowed, **bridge_capture)
     return output.reshape(anchors.numel(), block, -1)[:, 1:horizon + 1]
+
+
+def _pavb_output_distillation(draft, target, state, ids, anchors, horizon, visible, borrowed):
+    projected, adapted = [], []
+    with torch.no_grad():
+        _projected_anchor_states(
+            draft, target, state, ids, anchors, horizon=horizon, budget=borrowed["visual_budget"],
+            selection=borrowed.get("visual_selection", "prefix"), visual_contributions=projected,
+        )
+    _borrowed_anchor_states(
+        draft, target, state, ids, anchors, horizon=horizon, options=borrowed, visual_contributions=adapted,
+    )
+    def proposals(rows):
+        return rows.reshape(anchors.numel(), draft.block_size, -1)[:, 1:horizon + 1][visible].float()
+    return torch.stack([
+        (proposals(p) - proposals(a)).square().mean() for p, a in zip(projected, adapted, strict=True)
+    ]).mean()
 
 
 def _objective(model, draft, model_inputs, candidates, args, generator, probe_config, teacher_mode, backend, backward,
                *, borrowed_visual=None, contiguous_context=False, dspark_confidence_coef=0.0,
                teacher_hidden_capture="all", teacher_mlp_chunk_rows=0, cached_prefill=None, store_prefill=None,
-               reference_loss_mask=None, prefetched_state=None):
+               reference_loss_mask=None, prefetched_state=None, page_summary=None):
     ids = model_inputs["input_ids"]
     head = model.lm_head
     selector = getattr(draft, "candidate_selector", None)
@@ -303,12 +379,19 @@ def _objective(model, draft, model_inputs, candidates, args, generator, probe_co
     selection = getattr(args, "visual_selection", "prefix")
     if cached_prefill is None:
         hidden_layers = draft.target_layer_ids if teacher_hidden_capture == "selected" else None
+        reserve = count * args.branches * (horizon - 1) if mode == "on_policy_tv" and teacher_mode == "tree" else 0
         if selection == "topk_attn":
             state = prefill_prompt_route(model, model_inputs, candidates[0], args.visual_route_layers,
                                          hidden_layer_ids=hidden_layers, mlp_chunk_rows=teacher_mlp_chunk_rows)
             priorities = None
+        elif page_summary is not None:
+            anchors_to_capture = selected if store_prefill is None else candidates
+            state = prefill_page_summary_route(
+                model, model_inputs, anchors_to_capture, page_summary, hidden_layer_ids=hidden_layers,
+                mlp_chunk_rows=teacher_mlp_chunk_rows, branch_tail_rows=reserve,
+            )
+            priorities = None
         else:
-            reserve = count * args.branches * (horizon - 1) if mode == "on_policy_tv" and teacher_mode == "tree" else 0
             state, priorities = _prefill(
                 model, model_inputs, candidates, probe_config, args.edr_visual_priority, replay_anchors=replay_anchors,
                 hidden_layer_ids=hidden_layers, mlp_chunk_rows=teacher_mlp_chunk_rows, branch_tail_rows=reserve,
@@ -318,6 +401,10 @@ def _objective(model, draft, model_inputs, candidates, args, generator, probe_co
     else:
         state, priorities = cached_prefill.restore(model, ids.device) if prefetched_state is None else (prefetched_state, None)
         metrics["teacher_prefill_cache"] = "hit"
+        if getattr(state, "reference_topk", None) is not None and (
+            mode != "reference_ce" or (borrowed_visual is None and getattr(args, "projected_visual_budget", None) is None)
+        ):
+            raise ValueError("Compact reference prefill requires projected or packed borrowed Top-K reference CE.")
     hybrid = isinstance(state, GDNBranchState)
     if hybrid:
         metrics["teacher_replay"] = {
@@ -398,14 +485,27 @@ def _objective(model, draft, model_inputs, candidates, args, generator, probe_co
             "student_proposal_slots": selected.numel() * horizon,
         }
 
-    student = states(selected)
     if mode == "reference_ce":
         labels, visible = _reference_ce_rows(ids, selected, reference_loss_mask, horizon)
         labels = labels[visible]
-        return reference_ce_objective(head, student[visible], labels, chunk_rows=args.chunk_rows), {
+        if getattr(args, "pavb_distill", False):
+            loss = _pavb_output_distillation(draft, model, state, ids, selected, horizon, visible, borrowed_visual)
+            metrics["pavb_visual_mse"] = float(loss.detach())
+        else:
+            kl_weight = getattr(args, "reference_kl_weight", 0.)
+            teacher = None
+            if kl_weight:
+                positions = _reference_positions(ids, selected, horizon)[visible]
+                teacher = state.hidden_states[-1][0, state.hidden_row_indices(-1, positions)]
+            loss = reference_ce_objective(
+                head, states(selected)[visible], labels, chunk_rows=args.chunk_rows,
+                teacher_states=teacher, kl_weight=kl_weight,
+            )
+        return loss, {
             **metrics, "anchor_count": count, "available_anchors": candidates.numel(), "branch_rows": 0,
             "student_proposal_slots": count * horizon, "supervised_reference_slots": labels.numel(),
         }
+    student = states(selected)
     block = proposal_block(student)
     anchor_tokens = ids[0, selected] if block is not None else None
     if mode == "on_policy_tv":
@@ -495,6 +595,14 @@ def _validate_args(args):
         raise ValueError("--checkpoint-milestone-steps must fall within the planned optimizer horizon.")
     if not math.isfinite(args.temperature) or args.temperature <= 0:
         raise ValueError("Branch training requires a finite positive temperature.")
+    kl_weight = getattr(args, "reference_kl_weight", 0.)
+    if (not math.isfinite(kl_weight) or kl_weight < 0
+            or kl_weight and (args.objective != "reference_ce" or getattr(args, "pavb_distill", False))):
+        raise ValueError("Reference KL needs a finite nonnegative weight and the reference CE objective.")
+    if getattr(args, "reference_cache_compact_topk", False) and (
+        getattr(args, "reference_prefill_cache", None) is None or getattr(args, "visual_selection", "prefix") != "topk_attn"
+    ):
+        raise ValueError("--reference-cache-compact-topk requires a shared reference cache and Top-K visual selection.")
     rope_chunk = getattr(args, "video_rope_chunk_rows", 0)
     if rope_chunk < 0 or (rope_chunk and getattr(args, "video_panel", None) is None):
         raise ValueError("--video-rope-chunk-rows must be nonnegative and requires --video-panel when set.")
@@ -540,6 +648,72 @@ def _borrowed_visual_options(args):
             raise ValueError("Frozen visual backward requires packed anchors.")
         options["frozen_visual_backward"] = True
     return options
+
+
+def _page_summary_options(args, route_layers, projected_budget, borrowed):
+    layer = getattr(args, "visual_summary_layer", None)
+    page_size = getattr(args, "visual_summary_page_size", None)
+    stride = getattr(args, "visual_summary_stride", None)
+    if getattr(args, "visual_selection", "prefix") != "page_summary":
+        if any(value is not None for value in (layer, page_size, stride)):
+            raise ValueError("Visual summary options require --visual-selection page_summary.")
+        return None
+    if borrowed is not None and borrowed.get("frozen_visual_backward"):
+        raise ValueError("Per-anchor page routes require gathered borrowed attention without frozen visual backward.")
+    budget = borrowed["visual_budget"] if borrowed is not None else projected_budget
+    if budget is None:
+        raise ValueError("Page-summary routing requires a projected or borrowed visual budget.")
+    if layer is None:
+        if not route_layers:
+            raise ValueError("Page-summary routing requires a verifier layer.")
+        layer = route_layers[-1]
+    geometry = {} if page_size is None else {"page_size": page_size}
+    return AnchorPageSummaryConfig(layer=layer, budget=budget, stride=stride, **geometry)
+
+
+def _pavb_training_options(args, draft, borrowed):
+    mode = getattr(args, "pavb_mode", None)
+    initialization = getattr(args, "pavb_init", None)
+    trainable = getattr(args, "pavb_trainable", "all")
+    distill = getattr(args, "pavb_distill", False)
+    checkpoint = draft.config.dflash_config.get("pavb")
+    if checkpoint is None and mode is None and initialization is None and trainable == "all" and not distill:
+        return None
+    if borrowed is None:
+        raise ValueError("PAVB and the query-only control require borrowed visual KV training.")
+    if checkpoint is not None:
+        validate_pavb_mapping(draft, borrowed["target_layer_ids"])
+        if mode not in (None, checkpoint["mode"]) or initialization is not None:
+            raise ValueError("A PAVB checkpoint already specifies the bridge architecture and weights.")
+        mode, initialization = checkpoint["mode"], "checkpoint"
+    elif initialization is not None and mode is None:
+        raise ValueError("--pavb-init requires a bridge mode.")
+    elif mode is not None:
+        initialization = initialization or "draft"
+    if (trainable == "bridge" and mode is None) or (trainable == "query" and mode is not None):
+        raise ValueError("Bridge-only training needs PAVB. The query-only control uses no value bridge.")
+    if distill and (trainable != "bridge" or args.objective != "reference_ce" or borrowed.get("anchor_execution") != "packed"):
+        raise ValueError("PAVB output distillation requires packed anchors, reference CE sampling and bridge-only training.")
+    return {"mode": mode, "initialization": initialization, "trainable": trainable, "distill": distill}
+
+
+def _initialize_pavb(draft, model, options, borrowed):
+    mode, initialization = options["mode"], options["initialization"]
+    if mode is not None and initialization != "checkpoint":
+        configure_pavb(draft, mode, borrowed["target_layer_ids"], target=model if initialization == "target" else None)
+    if options["trainable"] == "all":
+        return
+    draft.requires_grad_(False)
+    for layer in draft.layers:
+        attention = layer.self_attn
+        if options["trainable"] == "query":
+            attention.q_proj.requires_grad_(True)
+            attention.q_norm.requires_grad_(True)
+        else:
+            attention.pavb.requires_grad_(True)
+            if attention.pavb_query is not None:
+                attention.pavb_query.requires_grad_(True)
+                attention.pavb_query_norm.requires_grad_(True)
 
 
 @contextmanager
@@ -732,20 +906,29 @@ def _run_locked(args, *, borrowed_visual=None):
     projected_routed = getattr(args, "projected_topk_vela_attn", False)
     selection = getattr(args, "visual_selection", "prefix")
     reference_cache_path = getattr(args, "reference_prefill_cache", None)
+    cache_final_hidden = getattr(args, "reference_cache_final_hidden", False)
+    if cache_final_hidden and reference_cache_path is None:
+        raise ValueError("--reference-cache-final-hidden requires a shared reference cache.")
     prepare_reference_cache = getattr(args, "prepare_reference_prefill_cache", False)
     route_layers = tuple(getattr(args, "visual_route_layers", (24, 28, 33)))
+    page_summary = _page_summary_options(args, route_layers, projected_budget, borrowed_visual)
     if projected_budget is not None and (projected_budget < 1 or borrowed_visual is not None or backend != "sdpa"):
         raise ValueError("A projected visual budget requires a positive row count, SDPA and no borrowed visual KV.")
     if (projected_budget is not None or args.objective == "reference_ce") and (algorithm.name != "dflash" or model_type != "qwen3_vl"):
         raise ValueError("Budgeted projection and reference CE in train-opd require plain Qwen3-VL DFlash.")
-    if selection != "prefix" or reference_cache_path is not None:
+    if selection in ("full", "topk_attn") or reference_cache_path is not None:
         if args.objective != "reference_ce" or backend != "sdpa":
             raise ValueError("Full/Top-K selection and the shared cache require reference CE with SDPA.")
+    if page_summary is not None:
+        if algorithm.name != "dflash" or model_type != "qwen3_vl" or args.objective == "edr":
+            raise ValueError("Page-summary training requires Qwen3-VL DFlash reference CE or TV.")
+        if page_summary.layer >= contract["text"]["num_target_layers"]:
+            raise ValueError("Page-summary verifier layer is outside the target decoder.")
     if selection == "topk_attn" and projected_budget is None and borrowed_visual is None:
         raise ValueError("Top-K projected training requires a projected visual budget.")
     if projected_routed:
-        if selection != "topk_attn" or borrowed_visual is not None:
-            raise ValueError("Routed VelaAttn requires the projected Top-K arm.")
+        if selection not in ("topk_attn", "page_summary") or borrowed_visual is not None:
+            raise ValueError("Routed VelaAttn requires projected Top-K or page-summary selection.")
         training_backend = "routed_vela_attn"
     if selection == "full" and (projected_budget is not None or (borrowed_visual is not None and borrowed_visual["visual_budget"])):
         raise ValueError("Full visual selection does not accept a visual limit.")
@@ -781,7 +964,7 @@ def _run_locked(args, *, borrowed_visual=None):
     if video_panel is not None:
         if model_type != "qwen3_vl":
             raise ValueError("Native video panels require Qwen3-VL.")
-        if borrowed_visual is not None:
+        if borrowed_visual is not None and page_summary is None:
             borrowed_visual = {**borrowed_visual, "selection": "first_prefix_visual_rows"}
         rows, dataset_digest = load_video_panel(video_panel)
     else:
@@ -798,6 +981,9 @@ def _run_locked(args, *, borrowed_visual=None):
     assert_identity(frozen_identity, original["identity"], "on-policy checkpoint")
     if original.get("algorithm", "dflash") != algorithm.name or original.get("block_size") != int(drafter["block_size"]):
         raise ValueError("Continuation requires the configured checkpoint algorithm and block size.")
+    pavb = _pavb_training_options(args, draft, borrowed_visual)
+    if pavb is not None and pavb["mode"] is not None and training_backend == "gathered_sdpa":
+        training_backend = "pavb_reference"
     proposal_slots = draft.block_size - int(not draft.sample_from_anchor)
     args.horizon = proposal_slots if args.horizon is None else args.horizon
     if not 1 <= args.horizon <= proposal_slots:
@@ -841,6 +1027,10 @@ def _run_locked(args, *, borrowed_visual=None):
         opts["dspark_confidence_coef"] = dspark_confidence_coef
     if borrowed_visual is not None:
         opts["borrowed_visual_kv"] = borrowed_visual
+    if pavb is not None:
+        opts["pavb"] = pavb
+    if getattr(args, "reference_kl_weight", 0.):
+        opts["reference_kl_weight"] = args.reference_kl_weight
     if projected_budget is not None:
         opts["projected_visual_budget"] = projected_budget
     if projected_routed:
@@ -849,6 +1039,8 @@ def _run_locked(args, *, borrowed_visual=None):
         opts["visual_selection"] = selection
     if selection == "topk_attn":
         opts["visual_route_layers"] = list(route_layers)
+    if page_summary is not None:
+        opts["visual_page_summary"] = asdict(page_summary)
     seq_len = int((cfg.get("capture") or {}).get("seq_length", 2048))
     reference_cache = None
     if reference_cache_path is not None:
@@ -859,6 +1051,13 @@ def _run_locked(args, *, borrowed_visual=None):
             "target_attention_backend": cfg["target"].get("attn_implementation", "sdpa"),
             "sequence_length": seq_len, "video_rope_chunk_rows": rope_chunk, "teacher_mlp_chunk_rows": mlp_chunk,
         }
+        if cache_final_hidden or getattr(args, "reference_kl_weight", 0.):
+            cache_identity["include_final_hidden"] = True
+        if getattr(args, "reference_cache_compact_topk", False):
+            budget = projected_budget if borrowed_visual is None else borrowed_visual["visual_budget"]
+            cache_identity["visual_compaction"] = {"selection": selection, "budget": budget}
+        if page_summary is not None:
+            cache_identity["page_summary"] = asdict(page_summary)
         if not prepare_reference_cache:
             reference_cache = ReferencePrefillCache(reference_cache_path, cache_identity)
             opts["reference_prefill_cache_sha256"] = sha256_file(reference_cache.manifest_path)
@@ -929,14 +1128,18 @@ def _run_locked(args, *, borrowed_visual=None):
                 continue
             inputs = build_target_inputs(model, prepared, device)
             with chunked_vision_rope(rope_chunk):
-                state = prefill_prompt_route(model, inputs, candidates[0], route_layers,
-                                             hidden_layer_ids=draft.target_layer_ids, mlp_chunk_rows=mlp_chunk)
+                capture = prefill_prompt_route if page_summary is None else prefill_page_summary_route
+                capture_args = (candidates[0], route_layers) if page_summary is None else (candidates, page_summary)
+                state = capture(model, inputs, *capture_args, hidden_layer_ids=draft.target_layer_ids,
+                                mlp_chunk_rows=mlp_chunk)
             reference_cache.save(row["id"], prepared, state, route_layers, hidden_layer_ids=draft.target_layer_ids)
             del state, inputs
         runtime.synchronize(device)
         reference_cache.commit(time.perf_counter() - start)
         return 0
     draft = draft.to(device=device, dtype=dtype).train()
+    if pavb is not None:
+        _initialize_pavb(draft, model, pavb, borrowed_visual)
     params = dict(draft.named_parameters())
     masters = {
         name: torch.nn.Parameter(p.detach().float().clone()) for name, p in params.items() if p.requires_grad
@@ -991,6 +1194,8 @@ def _run_locked(args, *, borrowed_visual=None):
         target_device=model.lm_head.weight.device, references_per_update=accumulation,
     )
     export_metadata["on_policy_training"]["checkpoint_policy"] = checkpoint_policy
+    if pavb is not None and pavb["mode"] is not None:
+        export_metadata["draft_config"] = draft.config.to_dict()
     if teacher is not None:
         export_metadata["on_policy_training"]["teacher"] = teacher
     proposal_policy = None
@@ -1120,7 +1325,7 @@ def _run_locked(args, *, borrowed_visual=None):
                     dspark_confidence_coef=dspark_confidence_coef, teacher_hidden_capture=teacher_hidden_capture,
                     teacher_mlp_chunk_rows=mlp_chunk,
                     cached_prefill=cached_prefill, store_prefill=store_prefill,
-                    prefetched_state=prefetched_state,
+                    prefetched_state=prefetched_state, page_summary=page_summary,
                     reference_loss_mask=prepared["meta"]["loss_mask"] if args.objective == "reference_ce" else None,
                 )
             if video_panel is not None:

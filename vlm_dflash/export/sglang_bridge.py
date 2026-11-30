@@ -15,6 +15,7 @@ from ..contract import (
     _weight_shard_signature,
 )
 from ..rope_layout import mrope_section_error
+from ..serving._sglang_pavb import PAVB_ARCH, validate_pavb_config
 from ..serving.sglang_worker import SGLANG_PIN
 from ..utils import read_json, sha256_file, sha256_json, write_json
 from .hf import EXPORT_FORMAT
@@ -111,6 +112,9 @@ def build_sglang_config(
         raise ValueError(
             "Provide one valid zero-based visual target layer ID per draft layer."
         )
+    pavb = options.get("pavb")
+    if pavb is not None:
+        validate_pavb_config(pavb, visuals)
     if (
         draft_depth < 1
         or draft_depth != int(drafter["num_hidden_layers"])
@@ -168,6 +172,12 @@ def build_sglang_config(
         raise ValueError(
             "Incompatible draft/target attention, hidden or vocabulary geometry."
         )
+    if pavb is not None and pavb["separate_query"] and (
+        heads != int(text["num_attention_heads"])
+        or draft.get("rms_norm_eps", 1e-6) != text.get("rms_norm_eps", 1e-6)
+        or text.get("attention_bias", False)
+    ):
+        raise ValueError("SGLang PAVB requires matching verifier query geometry and RMSNorm.")
 
     target_rope, target_theta = _rope(text)
     draft_rope, draft_theta = _rope(draft)
@@ -206,7 +216,7 @@ def build_sglang_config(
     draft["rope_parameters"] = {"rope_type": "default", "rope_theta": target_theta}
     draft.update(
         model_type="qwen3",
-        architectures=["DFlashDraftModel"],
+        architectures=["DFlashDraftModel" if pavb is None else PAVB_ARCH],
         num_target_layers=target_depth,
         block_size=block,
         dflash_config={
@@ -242,6 +252,17 @@ def _check_weight_layout(path: Path, config: dict) -> int:
         "mlp.up_proj.weight": (intermediate, hidden),
         "mlp.down_proj.weight": (hidden, intermediate),
     }
+    pavb = config["dflash_config"].get("pavb")
+    if pavb is not None:
+        if pavb["mode"] == "per_head":
+            layer_shapes["self_attn.pavb.head_matrix"] = (
+                config["num_attention_heads"], head_dim, head_dim,
+            )
+        else:
+            layer_shapes["self_attn.pavb.output_projection.weight"] = (hidden, query)
+        if pavb["separate_query"]:
+            layer_shapes["self_attn.pavb_query.weight"] = (query, hidden)
+            layer_shapes["self_attn.pavb_query_norm.weight"] = (head_dim,)
     expected = {
         "fc.weight": (hidden, hidden * features),
         "hidden_norm.weight": (hidden,),
@@ -333,6 +354,8 @@ def export_sglang_draft(
         "weights_sha256": checksums[weights.name],
         "weight_tensors": count,
     }
+    if pavb := config["dflash_config"].get("pavb"):
+        summary["pavb"] = pavb
     out.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=out.parent, prefix=".sglang-draft-") as temporary:
         staged = Path(temporary) / "draft"

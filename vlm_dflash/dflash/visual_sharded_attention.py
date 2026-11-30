@@ -69,15 +69,18 @@ class _GatheredQueries(torch.autograd.Function):
         return grad, None, None, None
 
 
-def _combine(out_a, lse_a, out_b, lse_b):
+def _partition_weights(lse_a, lse_b):
     maximum = torch.maximum(lse_a, lse_b).detach()
     maximum = maximum.masked_fill(maximum == -torch.inf, 0)
     a, b = (lse_a - maximum).exp(), (lse_b - maximum).exp()
     total = a + b
     safe = total.masked_fill(total == 0, 1)
-    return (a[..., None] * out_a + b[..., None] * out_b) / safe[..., None], (maximum + safe.log()).masked_fill(
-        total == 0, -torch.inf
-    )
+    return a, b, safe, (maximum + safe.log()).masked_fill(total == 0, -torch.inf)
+
+
+def _combine(out_a, lse_a, out_b, lse_b):
+    a, b, safe, lse = _partition_weights(lse_a, lse_b)
+    return (a[..., None] * out_a + b[..., None] * out_b) / safe[..., None], lse
 
 
 def visual_sharded_attention(
@@ -93,6 +96,8 @@ def visual_sharded_attention(
     group=None,
     chunk_rows=256,
     fused_visual=False,
+    visual_query=None,
+    return_components=False,
 ):
     """Run exact attention while keeping visual K/V sharded and local state owned.
 
@@ -114,9 +119,17 @@ def visual_sharded_attention(
     Ampere and newer GPUs use BF16 Tensor Cores for BF16 visual K/V, with
     FP32 softmax, merged states, and gradient accumulation.
     Other devices and fp64 use the chunked PyTorch implementation.
+
+    ``visual_query`` supplies separate, verifier-space queries for the shared
+    visual segment. ``return_components`` returns (local, visual) with a common
+    softmax normalization for post-attention value bridging.
     """
     if query.ndim != 3 or not query.size(0) or not query.size(2) or chunk_rows < 1:
         raise ValueError("Expected [Hq,Q,D] with positive head dimensions and chunk_rows.")
+    if visual_query is not None and (
+        visual_query.shape != query.shape or visual_query.dtype != query.dtype or visual_query.device != query.device
+    ):
+        raise ValueError("The visual query must match the local query geometry, dtype and device.")
     for k, v in ((visual_key, visual_value), (local_key, local_value)):
         if (
             k.ndim != 3
@@ -147,9 +160,12 @@ def visual_sharded_attention(
     rank = dist.get_rank(group) if initialized else 0
     rows = query.size(1)
     needs_backward = False
+    shared_query = query if visual_query is None else visual_query
     if world > 1:
         # 0 = grad mode with constant inputs, 1 = trainable, 2 = no-grad.
-        grad_state = int(any(t.requires_grad for t in (query, visual_key, visual_value, local_key, local_value)))
+        grad_state = int(any(t.requires_grad for t in (
+            query, shared_query, visual_key, visual_value, local_key, local_value
+        )))
         if not torch.is_grad_enabled():
             grad_state = 2
         local_shape = cutoffs.new_tensor([rows, grad_state])
@@ -166,11 +182,12 @@ def visual_sharded_attention(
         raise ValueError("At least one rank must own at least one query.")
     precision = torch.float64 if query.dtype == torch.float64 else torch.float32
     query = query.to(precision)
+    shared_query = query if visual_query is None else shared_query.to(precision)
     scale = query.size(-1) ** -0.5
     private_query = query.unsqueeze(0)
     private_visibility = local_visibility.unsqueeze(0)
     if world > 1:
-        padded = F.pad(query, (0, 0, 0, width - rows))
+        padded = F.pad(shared_query, (0, 0, 0, width - rows))
         # Gradient requests that name only K/V can otherwise prune the
         # query collective on one rank. Link the collective with zero local
         # derivative to any trainable K/V, including an empty shard.
@@ -196,7 +213,7 @@ def visual_sharded_attention(
         if needs_backward:
             all_queries = _GatheredQueries.apply(padded, all_queries, group, rank)
     else:
-        all_queries, all_cutoffs = private_query, cutoffs.unsqueeze(0)
+        all_queries, all_cutoffs = shared_query.unsqueeze(0), cutoffs.unsqueeze(0)
     use_fused = (fused_visual and query.is_cuda and torch.version.hip is None and precision == torch.float32
                  and query.size(-1) <= 256 and visual_positions.numel() > 0)
     if use_fused:
@@ -249,5 +266,10 @@ def visual_sharded_attention(
     safe = normalizer.masked_fill(normalizer == 0, 1)
     result_visual = owner[:, :rows, :-1] / safe[..., None]
     lse_visual = (global_peak[rank, :, :rows] + safe.log()).masked_fill(normalizer == 0, -torch.inf)
+    if return_components:
+        a, b, safe, _ = _partition_weights(private_lse[0], lse_visual)
+        local = (a / safe)[..., None] * private_out[0]
+        visual = (b / safe)[..., None] * result_visual
+        return local.to(local_value.dtype), visual.to(local_value.dtype)
     output, _ = _combine(private_out[0], private_lse[0], result_visual, lse_visual)
     return output.to(local_value.dtype)

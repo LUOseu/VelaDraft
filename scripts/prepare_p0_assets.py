@@ -34,6 +34,7 @@ TIERS = {"32k": (32_768, 65_536), "64k": (65_536, 131_072), "128k": (131_072, 26
 MIN_TRAIN = 10_000
 MIN_PANEL = 100
 FORMAT = "vela-p0-assets-v1"
+G0_TRAIN_SOURCE_FORMAT = "vela-g0-public-training-input-v1"
 REGEN_ROWS = "regen/target_data.jsonl"
 REGEN_STATS = "regen/regen_stats.json"
 
@@ -168,6 +169,16 @@ def load_training(roots, digest, regenerated=True):
         originals, media = load_sharegpt(raw_path, meta_path)
         raw = unique_ids(originals, raw_path)
         filenames = ["data/data.jsonl", "data/meta.json"]
+        source_path = root / "source_manifest.json"
+        if source_path.is_file():
+            source_manifest = read_json(source_path)
+            if source_manifest.get("format") == G0_TRAIN_SOURCE_FORMAT:
+                require(source_manifest.get("split") == "train" and source_manifest.get("selected") == len(raw),
+                        f"Pinned training source coverage changed in {root}.")
+                for name in (*filenames, "lineage.jsonl"):
+                    require(source_manifest["files"].get(name) == file_record(root / name, digest),
+                            f"Pinned training source file changed: {root / name}")
+                filenames.append(source_path.name)
         prepared = {}
         data_manifest = root / "data/manifest.json"
         if data_manifest.is_file():

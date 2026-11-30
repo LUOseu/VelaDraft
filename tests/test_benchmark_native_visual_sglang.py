@@ -54,7 +54,8 @@ def test_native_logprob_diagnostic_is_opt_in_and_preserves_chunk_positions(tmp_p
     }
 
 
-def test_draft_proposal_graph_is_independent_of_native_target_graph(tmp_path):
+@pytest.mark.parametrize("visual_route", ["attention:32:33", "page-summary:32:33:64"])
+def test_draft_proposal_graph_is_independent_of_native_target_graph(tmp_path, visual_route):
     required = required_args(tmp_path)
     target, draft = tmp_path / "target", tmp_path / "draft"
     target.mkdir()
@@ -70,11 +71,11 @@ def test_draft_proposal_graph_is_independent_of_native_target_graph(tmp_path):
     assert env["VELA_SGLANG_PROPOSAL_GRAPH_TEXT"] == "32"
     assert env["VELA_SGLANG_PROPOSAL_GRAPH_VISUAL"] == "1024"
     routed = bench.parse_args(required + [
-        "--arm", "borrowed", "--draft", str(draft), "--visual-route", "attention:32:33", "--target-graph",
+        "--arm", "borrowed", "--draft", str(draft), "--visual-route", visual_route, "--target-graph",
     ])
     options, env = bench.engine_configuration(routed)
     assert options["disable_prefill_cuda_graph"] and not options["disable_decode_cuda_graph"]
-    assert env["VELA_SGLANG_VISUAL_ROUTE"] == "attention:32:33"
+    assert env["VELA_SGLANG_VISUAL_ROUTE"] == visual_route
 
 
 def test_decode_replay_requires_borrowed_mode_and_supports_plugin_target_graphs(tmp_path):
@@ -100,6 +101,36 @@ def test_decode_replay_requires_borrowed_mode_and_supports_plugin_target_graphs(
             bench.parse_args(invalid)
 
 
+def test_benchmark_records_text_pool_and_measured_roofline_flags(tmp_path):
+    required = required_args(tmp_path)
+    target, draft = tmp_path / "target", tmp_path / "draft"
+    target.mkdir()
+    draft.mkdir()
+    (draft / "config.json").write_text(json.dumps({"block_size": 8, "vela_serve": {"visual_target_layer_ids": [1]}}))
+    borrowed = [*required, "--arm", "borrowed", "--draft", str(draft)]
+    pool = ["--text-kv-pool-tokens", "16384"]
+    roofline = ["--verify-roofline-ridge-rows", "153"]
+    graph = ["--compact-target-graph-batches", "32", "64"]
+    _, env = bench.engine_configuration(bench.parse_args([*borrowed, *pool, *roofline, *graph]))
+    assert env["VELA_SGLANG_TEXT_KV_POOL_TOKENS"] == "16384"
+    assert env["VELA_SGLANG_VERIFY_ROOFLINE_RIDGE_ROWS"] == "153"
+    assert env["VELA_SGLANG_COMPACT_TARGET_GRAPH_BATCHES"] == "32,64"
+    entropy = ["--verify-roofline-visual-entropy", "--visual-route", "page-summary:32:33:64"]
+    _, env = bench.engine_configuration(bench.parse_args([*borrowed, *roofline, *entropy]))
+    assert env["VELA_SGLANG_VERIFY_ROOFLINE_VISUAL_ENTROPY"] == "1"
+    _, off = bench.engine_configuration(bench.parse_args(borrowed))
+    assert off["VELA_SGLANG_TEXT_KV_POOL_TOKENS"] is off["VELA_SGLANG_VERIFY_ROOFLINE_RIDGE_ROWS"] is None
+    for invalid in ([*required, *pool], [*required, *roofline],
+                    [*borrowed, "--text-kv-pool-tokens", "0"],
+                    [*borrowed, "--verify-roofline-ridge-rows", "0"],
+                    [*borrowed, *entropy],
+                    [*borrowed, *roofline, "--verify-roofline-visual-entropy", "--visual-route", "attention:32:33"],
+                    [*borrowed, *roofline, "--target-graph"],
+                    [*borrowed, *roofline, "--verify-width-by-visual", "128:4:3"]):
+        with pytest.raises(SystemExit):
+            bench.parse_args(invalid)
+
+
 def test_native_video_config_preserves_geometry_and_one_media_input(tmp_path):
     target = tmp_path / "target"
     target.mkdir()
@@ -121,6 +152,60 @@ def test_native_video_config_preserves_geometry_and_one_media_input(tmp_path):
         bench.parse_args([*options, "--video-frames", "255"])
     with pytest.raises(SystemExit):
         bench.parse_args([*options, "--source", str(tmp_path / "images.jsonl")])
+
+
+def test_native_video_description_uses_one_session_per_clip(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "config.json").write_text(json.dumps({
+        "vision_config": {"patch_size": 16, "temporal_patch_size": 2, "spatial_merge_size": 2}
+    }))
+    (target / "generation_config.json").write_text(json.dumps({"eos_token_id": 1}))
+    annotations = tmp_path / "annotations.parquet"
+    annotations.write_bytes(b"frozen annotations")
+    media = tmp_path / "625.mp4"
+    sessions = [
+        {"id": f"625-{index}", "video_id": "625", "video_path": media, "video_sha256": "a" * 64,
+         "duration": "long", "task_type": "qa", "answer": "A"}
+        for index in (1, 2, 3)
+    ]
+    monkeypatch.setattr(bench, "load_video_mme", lambda *args, **kwargs: sessions)
+    monkeypatch.setattr(bench, "video_decoder_context", lambda *args: nullcontext())
+    seen = {}
+
+    def run_sweep(args, report, current):
+        seen.update(report=report, sessions=current)
+
+    monkeypatch.setattr(bench, "run_sweep", run_sweep)
+    args = bench.parse_args(["--target", str(target), "--output", str(tmp_path / "result.json"),
+                             "--video-mme", str(annotations), "--videos-dir", str(tmp_path),
+                             "--video-id", "625", "--video-description", "--video-frames", "256",
+                             "--new-tokens", "128"])
+    bench.run(args)
+    assert [session["id"] for session in seen["sessions"]] == ["625-description"]
+    report = seen["report"]
+    assert report["video_workload"] == "description"
+    assert report["expected_native_video"]["video_tokens"] == 37_632
+    assert report["sampling"]["max_new_tokens"] == 128
+    assert "video_mme_questions" not in report
+
+
+def test_video_description_keeps_audited_geometry_and_skips_multiple_choice_scoring():
+    from vlm_dflash.eval.native_video import grade_video_case
+
+    geom = {"video_tokens": 4, "video_grid_thw": [[1, 4, 4]]}
+    request = {"id": "r", "session_id": "description", "tokens": [1], "status": "completed",
+               "prompt_token_count": 10, "native_meta": {"video_tokens": 4}, "native_text_parts": ["A cat moves."]}
+    result = {"requests": [request], "summary": {}}
+    observation = {"r": {**geom, "prompt_tokens": 10, "spans": [[2, 5]]}}
+    grade_video_case(result, None, None, observation, geom)
+    assert request["answer_text"] == "A cat moves."
+    assert request["video_geometry_matches"]
+    assert "answer_choice" not in request
+    assert result["summary"]["video_geometry"]["matching_native_video_geometry"] == 1
+    assert "video_mme" not in result["summary"]
 
 
 def test_native_mixed_frame_profile_controls_sampling_and_rejects_fixed_frames(tmp_path):

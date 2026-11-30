@@ -135,6 +135,56 @@ def test_visual_sharded_operator_matches_dense_forward_and_full_backward(tmp_pat
     mp.spawn(_distributed_case, args=(str(Path(tmp_path) / "rendezvous"), empty), nprocs=2, join=True)
 
 
+def _distributed_pavb_case(rank, rendezvous):
+    from vlm_dflash.dflash.visual_sharded_attention import visual_sharded_attention
+
+    torch.set_num_threads(1)
+    dist.init_process_group("gloo", init_method="file://" + rendezvous, rank=rank, world_size=2,
+                            timeout=timedelta(seconds=12))
+    try:
+        rng = torch.Generator().manual_seed(101)
+
+        def make(shape, trainable=True):
+            return torch.randn(shape, dtype=torch.float64, generator=rng).requires_grad_(trainable)
+
+        q = [make((4, 2, 8)), make((4, 3, 8))]
+        visual_q = [make(t.shape) for t in q]
+        vk = [make((2, 2, 8), False) for _ in q]
+        vv = [make((2, 2, 8), False) for _ in q]
+        lk = [make((2, 3, 8)) for _ in q]
+        lv = [make((2, 3, 8)) for _ in q]
+        pos = [torch.tensor([3, 5]), torch.tensor([4, 7])]
+        cut = [torch.tensor([0, 6]), torch.tensor([5, 7, 8])]
+        mask = [torch.arange(3)[None, :] < c[:, None] for c in cut]
+        expected = []
+        keys = torch.cat(vk, dim=1).repeat_interleave(2, dim=0)
+        values = torch.cat(vv, dim=1).repeat_interleave(2, dim=0)
+        for idx in range(2):
+            visual_scores = (visual_q[idx] @ keys.transpose(-1, -2)) / 8**0.5
+            local_scores = (q[idx] @ lk[idx].repeat_interleave(2, dim=0).transpose(-1, -2)) / 8**0.5
+            visible = torch.cat((torch.cat(pos)[None] < cut[idx][:, None], mask[idx]), dim=1)
+            scores = torch.cat((visual_scores, local_scores), dim=-1)
+            scores = scores.masked_fill(~visible, -torch.inf).masked_fill(~visible.any(-1)[:, None], 0.)
+            visual_prob, local_prob = (scores.softmax(-1) * visible).split((4, 3), dim=-1)
+            expected.append((local_prob @ lv[idx].repeat_interleave(2, dim=0), visual_prob @ values))
+        local, visual = visual_sharded_attention(
+            q[rank], cut[rank], vk[rank], vv[rank], pos[rank], lk[rank], lv[rank], mask[rank], chunk_rows=1,
+            visual_query=visual_q[rank], return_components=True,
+        )
+        torch.testing.assert_close((local, visual), expected[rank], atol=1e-10, rtol=1e-9)
+        inputs = [part[rank] for part in (q, visual_q, lk, lv)]
+        expected_grads = torch.autograd.grad(sum((a + 1.7 * b).square().sum() for a, b in expected), inputs)
+        actual_grads = torch.autograd.grad((local + 1.7 * visual).square().sum(), inputs)
+        torch.testing.assert_close(actual_grads, expected_grads, atol=1e-10, rtol=1e-9)
+    finally:
+        dist.destroy_process_group()
+
+
+@pytest.mark.skipif(not dist.is_available() or not dist.is_gloo_available(), reason="Requires Gloo")
+def test_visual_sharded_separate_queries_and_outputs_keep_joint_gradients(tmp_path):
+    mp.spawn(_distributed_pavb_case, args=(str(tmp_path / "pavb-rendezvous"),), nprocs=2, join=True)
+
+
 @pytest.mark.skipif(not dist.is_nccl_available() or torch.cuda.device_count() < 2, reason="Requires two CUDA ranks")
 @pytest.mark.parametrize("empty", [False, True], ids=["ragged", "idle"])
 @pytest.mark.parametrize("bf16", [False, True], ids=["fp32", "bf16"])

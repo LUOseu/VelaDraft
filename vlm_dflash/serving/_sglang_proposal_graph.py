@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 import torch
 
+from ._sglang_text_kv_pool import copy_text_chunks
 from .native_visual_kv import NativeVisualRound
 
 
@@ -51,11 +52,20 @@ def page_storage_signature(pages):
     return tuple((t.data_ptr(), t.shape, t.stride(), t.dtype, t.device) for pair in pages for t in pair)
 
 
-def attend_packed_local(borrowed, layer_index, q, local, attention):
-    query = q.reshape(local.size(0), -1, attention.num_heads, attention.head_dim).transpose(1, 2)
+def attend_packed_local(
+    borrowed, layer_index, q, local, attention, *, visual_query=None, return_components=False,
+):
+    query_shape = (local.size(0), -1, attention.num_heads, attention.head_dim)
+    query = q.reshape(query_shape).transpose(1, 2)
+    if visual_query is not None:
+        visual_query = visual_query.reshape(query_shape).transpose(1, 2)
     attended = borrowed.attend(
         layer_index, query, local[:, 0].transpose(1, 2), local[:, 1].transpose(1, 2), attention.scaling,
+        visual_query=visual_query,
+        return_components=return_components,
     )
+    if return_components:
+        return attended
     return attended.transpose(1, 2).reshape_as(q)
 
 
@@ -105,16 +115,17 @@ class ProposalGraph:
         torch.arange(text_width, local_width, out=self.noise_columns)
         self.local[:, :, :, :text_width].zero_()
         for row, request in enumerate(proposal.requests):
-            if request.chunks:
-                # Pack all layers of one request in a single operation.
-                torch.cat(request.chunks, dim=2, out=self.local[:, row, :, :request.text_tokens])
+            copy_text_chunks(request.chunks, self.local[:, row, :, :request.text_tokens])
 
-    def attend(self, layer_index, q, k, v, attention):
+    def attend(self, layer_index, q, k, v, attention, *, visual_query=None, return_components=False):
         local = self.local[layer_index]
         block_shape = (self.batch_size, self.block_size, attention.num_kv_heads, attention.head_dim)
         local[:, 0].index_copy_(1, self.noise_columns, k.reshape(block_shape))
         local[:, 1].index_copy_(1, self.noise_columns, v.reshape(block_shape))
-        return attend_packed_local(self.borrowed, layer_index, q, local, attention)
+        return attend_packed_local(
+            self.borrowed, layer_index, q, local, attention,
+            visual_query=visual_query, return_components=return_components,
+        )
 
     def run(self, draft):
         if self.graph is None:

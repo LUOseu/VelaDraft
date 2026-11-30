@@ -10,7 +10,12 @@ from unittest.mock import patch
 from .video_mme import extract_choice, render_question
 
 
-def prepare_video_requests(target, sessions):
+_DESCRIPTION_PROMPT = (
+    "Describe the events shown in this video in a detailed paragraph. Start directly with the description."
+)
+
+
+def prepare_video_requests(target, sessions, *, description=False):
     from transformers import AutoProcessor
 
     from ..target.prompts import render_conversation
@@ -20,7 +25,9 @@ def prepare_video_requests(target, sessions):
         {
             "prompt": render_conversation(processor, [{
                 "role": "user",
-                "content": [{"type": "video"}, {"type": "text", "text": render_question(session)}],
+                "content": [{"type": "video"}, {
+                    "type": "text", "text": _DESCRIPTION_PROMPT if description else render_question(session),
+                }],
             }], add_generation_prompt=True),
             "multi_modal_data": {"video": str(session["video_path"])},
         }
@@ -118,16 +125,21 @@ def grade_video_case(result, session_answers, tokenizer, observed, geometry, *, 
         )
         spans = native.get("spans", ()) if native else ()
         groups_match = len(spans) == count and all(end + 1 - start == group_width for start, end in spans)
-        choice = extract_choice(text) if row["status"] == "completed" else ""
-        answer = session_answers[row["session_id"]]
         row.update(
-            native_video=native, answer_text=text, answer_choice=choice, official_answer=answer,
+            native_video=native, answer_text=text,
             answer_text_source="native_stream" if parts else "tokenizer_decode",
-            answer_correct=bool(choice) and choice == answer,
             video_geometry_matches=bool(native) and all(native.get(key) == value for key, value in expected.items())
             and native.get("prompt_tokens") == row["prompt_token_count"] and groups_match
             and row["native_meta"].get("video_tokens") == expected["video_tokens"],
         )
+        if session_answers is not None:
+            choice = extract_choice(text) if row["status"] == "completed" else ""
+            answer = session_answers[row["session_id"]]
+            row.update(answer_choice=choice, official_answer=answer, answer_correct=bool(choice) and choice == answer)
+    matching_geometry = sum(row["video_geometry_matches"] for row in rows)
+    if session_answers is None:
+        result["summary"]["video_geometry"] = {"matching_native_video_geometry": matching_geometry}
+        return
     offered = len(rows)
     answered = sum(bool(row["answer_choice"]) for row in rows)
     correct = sum(row["answer_correct"] for row in rows)
@@ -138,5 +150,5 @@ def grade_video_case(result, session_answers, tokenizer, observed, geometry, *, 
         "correct": correct,
         "official_answered_only_accuracy": correct / answered if answered else 0.0,
         "offered_accuracy": correct / offered if offered else 0.0,
-        "matching_native_video_geometry": sum(row["video_geometry_matches"] for row in rows),
+        "matching_native_video_geometry": matching_geometry,
     }

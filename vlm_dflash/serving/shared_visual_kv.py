@@ -18,23 +18,29 @@ def _valid_requests(slots, capacity):
     return valid.contiguous()
 
 
-def _reference(q, key_pages, value_pages, slots, local_k, local_v, visibility, scale, visual_logit_bias):
+def _reference(q, key_pages, value_pages, slots, local_k, local_v, visibility, scale, visual_logit_bias, *,
+               visual_query=None, visual_visibility=None, return_components=False):
     acc = torch.float64 if q.dtype == torch.float64 else torch.float32
     bsz, heads, nq, dim = q.shape
     pagelen, visual_heads = key_pages.shape[1:3]
     local_heads, nlocal = local_k.shape[1:3]
-    result = []
+    result, visual_result = [], []
+    q_visual = q if visual_query is None else visual_query
     for b in range(bsz):
         ids = slots[b][slots[b] >= 0].long()
         if not len(ids) and not nlocal:
             result.append(torch.zeros_like(q[b]))
+            if return_components:
+                visual_result.append(torch.zeros_like(q[b]))
             continue
         visual_k, visual_v = (t[ids // pagelen, ids % pagelen].to(acc) for t in (key_pages, value_pages))
-        vq = q[b].to(acc).reshape(visual_heads, heads // visual_heads, nq, dim)
+        vq = q_visual[b].to(acc).reshape(visual_heads, heads // visual_heads, nq, dim)
         lq = q[b].to(acc).reshape(local_heads, heads // local_heads, nq, dim)
         v_scores = torch.einsum("hgqd,khd->hgqk", vq, visual_k).reshape(heads, nq, len(ids)) * scale
         if visual_logit_bias:
             v_scores = v_scores + visual_logit_bias
+        if visual_visibility is not None:
+            v_scores = v_scores.masked_fill(~visual_visibility[b], -torch.inf)
         l_scores = torch.einsum("hgqd,hkd->hgqk", lq, local_k[b].to(acc)).reshape(heads, nq, nlocal) * scale
         if visibility is not None:
             l_scores = l_scores.masked_fill(~visibility[b], -torch.inf)
@@ -46,12 +52,17 @@ def _reference(q, key_pages, value_pages, slots, local_k, local_v, visibility, s
         lp = weights[..., len(ids):].reshape(local_heads, heads // local_heads, nq, nlocal)
         visual = torch.einsum("hgqk,khd->hgqd", vp, visual_v).reshape(heads, nq, dim)
         local = torch.einsum("hgqk,hkd->hgqd", lp, local_v[b].to(acc)).reshape(heads, nq, dim)
-        result.append((visual + local).to(q.dtype))
+        result.append((local if return_components else visual + local).to(q.dtype))
+        if return_components:
+            visual_result.append(visual.to(q.dtype))
+    if return_components:
+        return torch.stack(result), torch.stack(visual_result)
     return torch.stack(result)
 
 
 def shared_visual_kv_attention(query, key_pages, value_pages, visual_slot_ids, local_key, local_value, *,
-                               local_visibility=None, scale=None, out=None, active_widths=None, visual_logit_bias=0.):
+                               local_visibility=None, scale=None, out=None, active_widths=None, visual_logit_bias=0.,
+                               visual_query=None, return_components=False):
     """Inference primitive returning [B,Hq,Q,D].
 
     ``key_pages`` and ``value_pages`` are the target's live [pages,page_size,Hv,D]
@@ -68,6 +79,11 @@ def shared_visual_kv_attention(query, key_pages, value_pages, visual_slot_ids, l
     ``visual_logit_bias`` adds a finite scalar to each visible visual logit
     after attention scaling, before the joint softmax.
 
+    A separate ``visual_query`` is optional and scores only the visual segment.
+    With ``return_components=True``, the return value is (local, visual), each
+    weighted by the exact same joint softmax denominator. These components
+    allow PAVB to map the visual aggregate before summing the two contributions.
+
     Eager evaluation rejects malformed slot IDs. CUDA Graph replay revalidates
     the fixed-shape metadata on the device and zeros a malformed request. Warm up
     before capture, retain all input storage, and update slot/mask buffers in place.
@@ -78,13 +94,13 @@ def shared_visual_kv_attention(query, key_pages, value_pages, visual_slot_ids, l
     return _shared_visual_kv_attention(
         query, key_pages, value_pages, visual_slot_ids, local_key, local_value,
         local_visibility=local_visibility, scale=scale, out=out, active_widths=active_widths,
-        visual_logit_bias=visual_logit_bias,
+        visual_logit_bias=visual_logit_bias, visual_query=visual_query, return_components=return_components,
     )
 
 
 def _shared_visual_kv_attention(query, key_pages, value_pages, visual_slot_ids, local_key, local_value, *,
                                 local_visibility=None, scale=None, out=None, active_widths=None,
-                                visual_logit_bias=0., resolved_slots=False):
+                                visual_logit_bias=0., visual_query=None, return_components=False, resolved_slots=False):
     q, pk, pv, slots, lk, lv = query, key_pages, value_pages, visual_slot_ids, local_key, local_value
     if q.ndim != 4 or pk.ndim != 4 or lk.ndim != 4 or pk.shape != pv.shape or lk.shape != lv.shape:
         raise ValueError("expected rank-four query and matching pairs of paged and local K/V")
@@ -100,6 +116,10 @@ def _shared_visual_kv_attention(query, key_pages, value_pages, visual_slot_ids, 
                                          or local_visibility.shape != (batch, nq, nlocal)):
         raise ValueError("local_visibility must be Boolean [B,Q,L]")
     inputs = (q, pk, pv, lk, lv, slots) + ((local_visibility,) if local_visibility is not None else ())
+    if visual_query is not None:
+        if visual_query.shape != q.shape or visual_query.dtype != q.dtype:
+            raise ValueError("visual_query must match the query's shape and dtype")
+        inputs += (visual_query,)
     if active_widths is not None:
         if (not q.is_cuda or active_widths.shape != (2,) or active_widths.dtype != torch.int32
                 or not active_widths.is_contiguous()):
@@ -142,16 +162,24 @@ def _shared_visual_kv_attention(query, key_pages, value_pages, visual_slot_ids, 
                 capturing = torch.cuda.is_current_stream_capturing()
         if not capturing and not bool(valid.all()):
             raise ValueError("visual slot IDs must be unique, in range or -1 padding and active widths must fit capacity")
+    visual_out = torch.empty_like(out) if return_components else None
     if not out.numel():
-        return out
+        return (out, visual_out) if return_components else out
     if q.is_cuda:
         from ._shared_visual_kv_triton import paged_forward
 
         paged_forward(q, pk, pv, slots, lk, lv, local_visibility, valid, float(scale), out, active_widths,
-                      float(visual_logit_bias))
+                      float(visual_logit_bias), visual_query=visual_query, visual_out=visual_out)
     else:
-        out.copy_(_reference(q, pk, pv, slots, lk, lv, local_visibility, float(scale), float(visual_logit_bias)))
-    return out
+        reference = _reference(q, pk, pv, slots, lk, lv, local_visibility, float(scale), float(visual_logit_bias),
+                               visual_query=visual_query, return_components=return_components)
+        if return_components:
+            local, visual = reference
+            out.copy_(local)
+            visual_out.copy_(visual)
+        else:
+            out.copy_(reference)
+    return (out, visual_out) if return_components else out
 
 
 # Only request binders and their graph staging buffers supply resolved slots.

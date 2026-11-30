@@ -58,6 +58,7 @@ from ..adapters.qwen3_vl import qwen3_vl_visual_token_mask
 from ..serving.proposal_tree import ProposalTree, ProposalTreeConfig, build_proposal_tree
 from .chunked_attention import AttentionRuntimeStats, npu_fusion_chunked_attention, sdpa_chunked_attention
 from .mask import DFlashMaskSpec, VisualShardSpec
+from .post_attention_value_bridge import PostAttentionValueBridge, pavb_query_rope
 from .tri_attention import TriAttentionSpec, tri_attention, tri_attention_backend
 from .visual_sharded_attention import visual_sharded_attention
 
@@ -385,9 +386,25 @@ class Qwen3DFlashAttention(nn.Module):
         )
         self.q_norm = Qwen3RMSNorm(self.head_dim, eps=config.rms_norm_eps)
         self.k_norm = Qwen3RMSNorm(self.head_dim, eps=config.rms_norm_eps)
+        self.pavb = self.pavb_query = self.pavb_query_norm = None
+        pavb_settings = (getattr(config, "dflash_config", None) or {}).get("pavb")
+        if pavb_settings is not None:
+            self._install_pavb(pavb_settings)
         self.sliding_window = None
         self.last_attention_backend_info: dict | None = None
         self.attention_runtime_stats = AttentionRuntimeStats()
+
+    def _install_pavb(self, settings):
+        config = self.config
+        weight = self.q_proj.weight
+        self.pavb = PostAttentionValueBridge(
+            settings["mode"], config.num_attention_heads, self.head_dim, config.hidden_size,
+        ).to(weight)
+        if settings["separate_query"]:
+            self.pavb_query = nn.Linear(
+                config.hidden_size, config.num_attention_heads * self.head_dim, bias=config.attention_bias,
+            ).to(weight)
+            self.pavb_query_norm = Qwen3RMSNorm(self.head_dim, eps=config.rms_norm_eps).to(weight)
 
     def forward(
         self,
@@ -400,6 +417,8 @@ class Qwen3DFlashAttention(nn.Module):
         past_key_values: Optional[Cache] = None,
         cache_position: Optional[torch.LongTensor] = None,
         borrowed_visual_kv=None,
+        visual_contributions=None,
+        pavb_reference_partition=None,
         **kwargs,
     ) -> Tuple[torch.Tensor, Optional[torch.Tensor]]:
         """Attend from draft tokens to target context and the draft block.
@@ -464,14 +483,46 @@ class Qwen3DFlashAttention(nn.Module):
         if past_key_values is not None:
             cache_kwargs = {"sin": sin, "cos": cos, "cache_position": cache_position}
             k, v = past_key_values.update(k, v, self.layer_idx, cache_kwargs)
+        if pavb_reference_partition is not None:
+            from ..serving.shared_visual_kv import _reference
+
+            visual_rows, local_rows = pavb_reference_partition
+            local, visual = _reference(
+                q, k.index_select(2, visual_rows).transpose(1, 2),
+                v.index_select(2, visual_rows).transpose(1, 2),
+                torch.arange(visual_rows.numel(), device=q.device)[None],
+                k.index_select(2, local_rows), v.index_select(2, local_rows),
+                attention_mask[:, 0].index_select(-1, local_rows), self.scaling, 0.,
+                visual_visibility=attention_mask[:, 0].index_select(-1, visual_rows), return_components=True,
+            )
+            visual_contributions.append(F.linear(visual.transpose(1, 2).flatten(2), self.o_proj.weight))
+            return self.o_proj((local + visual).transpose(1, 2).flatten(2)), None
         if borrowed_visual_kv is not None:
-            attn_output = borrowed_visual_kv.attend(self.layer_idx, q, k, v, self.scaling).transpose(1, 2).contiguous()
             attn_weights = None
             backend_info = {"requested_backend": "hf_shared_visual_kv",
                             "effective_backend": ("frozen_visual_shard" if getattr(borrowed_visual_kv, "frozen_prefix", None) is not None else
                                                   "gathered_sdpa" if borrowed_visual_kv.materialize_reference else
                                                   "shared_visual_triton" if q.is_cuda else "shared_visual_cpu"),
                             "chunks": 0, "activation_checkpointing": False, "fallback_reason": None}
+            if self.pavb is not None:
+                if borrowed_visual_kv.materialize_reference and borrowed_visual_kv.frozen_prefix is None:
+                    backend_info["effective_backend"] = "pavb_reference"
+                visual_q = None
+                if self.pavb_query is not None:
+                    if borrowed_visual_kv.visual_query_rope is None:
+                        raise ValueError("PAVB visual queries require verifier MRoPE positions.")
+                    visual_q = self.pavb_query(hidden_states).view(bsz, q_len, self.config.num_attention_heads, self.head_dim)
+                    visual_q = self.pavb_query_norm(visual_q).transpose(1, 2)
+                    visual_q, _ = apply_rotary_pos_emb(visual_q, visual_q, *borrowed_visual_kv.visual_query_rope)
+                local, visual = borrowed_visual_kv.attend_components(
+                    self.layer_idx, q, k, v, self.scaling, visual_query=visual_q,
+                )
+                self.last_attention_backend_info = backend_info
+                self.attention_runtime_stats.record(backend_info)
+                if visual_contributions is not None:
+                    visual_contributions.append(self.pavb.visual_contribution(visual, self.o_proj))
+                return self.pavb.combine(local, visual, self.o_proj), attn_weights
+            attn_output = borrowed_visual_kv.attend(self.layer_idx, q, k, v, self.scaling).transpose(1, 2).contiguous()
         elif isinstance(attention_mask, VisualShardSpec):
             visual_rows = attention_mask.visual_positions.numel()
             attn_output = visual_sharded_attention(
@@ -1559,6 +1610,9 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
             statistics.
         """
         self.eval()
+        pavb_settings = self.config.dflash_config.get("pavb")
+        if pavb_settings is not None and borrowed_visual_layers is None:
+            borrowed_visual_layers = tuple(pavb_settings["target_layer_ids"])
         borrow_visual = borrowed_visual_layers is not None
         if visual_verification_policy is not None and (visual_round_config is None or verification_policy is not None):
             raise ValueError("visual_verification_policy requires visual_round_config and is the only width policy")
@@ -1837,7 +1891,7 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
         else:
             target_hidden = extract_context_feature(prompt_features, self.target_layer_ids)
         draft_multimodal_position_ids = None
-        if self.spatial_rope_enabled:
+        if self.spatial_rope_enabled or (pavb_settings is not None and pavb_settings["separate_query"]):
             if not target_is_vlm:
                 raise ValueError("Spatial-rope DFlash requires a target that exposes 3D position construction.")
             if tree_positions is not None:
@@ -2176,8 +2230,11 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
                     self, target, past_key_values_target, borrowed_visual_layers, seq=start, device=input_ids.device
                 )
                 slots = visual_signal.slots if use_live_visual_route else visual_slots
+                visual_rope = pavb_query_rope(
+                    self, target, draft_multimodal_position_ids[..., start:start + block_size],
+                ) if pavb_settings is not None and pavb_settings["separate_query"] else None
                 draft_round_kwargs["borrowed_visual_kv"] = _BorrowedVisualRound(
-                    pages, slots, borrowed_visual_reference, borrowed_visual_logit_biases
+                    pages, slots, borrowed_visual_reference, borrowed_visual_logit_biases, visual_query_rope=visual_rope,
                 )
             if prompt_context_rows is not None:
                 if start == num_input_tokens:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from functools import partial
 from importlib.metadata import version
@@ -13,11 +14,18 @@ import torch
 
 from ._sglang_compact_verify_graph import COMPACT_GRAPH_ENV, CompactGraphConfig
 from ._sglang_decode_replay import DECODE_REPLAY_ENV, NativeDecodeReplay, decode_replay_requested
+from ._sglang_pavb import PAVB_ARCH, validate_pavb_config
 from ._sglang_proposal_graph import ProposalGraph, ProposalGraphConfig, attend_packed_local, page_storage_signature
-from ._sglang_verify_budget import (
-    VERIFY_CALIBRATION_ENV, VERIFY_WIDTH_ENV, NativeVerifyBudget, accept_verified_prefix, verification_policy,
+from ._sglang_text_kv_pool import (
+    TEXT_KV_POOL_ENV, TextKVPool, copy_text_chunks, install_text_kv_pool_sizing, parse_text_kv_pool_tokens,
 )
-from ._sglang_visual_route import BACKEND_ENV, FUSED_ROUTE_ENV, ROUTE_ENV, NativeVisualRouter, VisualRoute
+from ._sglang_verify_budget import (
+    VERIFY_CALIBRATION_ENV, VERIFY_ROOFLINE_ENTROPY_ENV, VERIFY_ROOFLINE_ENV, VERIFY_WIDTH_ENV,
+    NativeVerifyBudget, accept_verified_prefix, verification_policy,
+)
+from ._sglang_visual_route import (
+    BACKEND_ENV, FUSED_ROUTE_ENV, ROUTE_ENV, NativeVisualRouter, PageRouteState, VisualRoute,
+)
 from .native_visual_kv import NativeVisualRound, borrow_sglang_visual_round
 
 SGLANG_PIN = "0.5.23"
@@ -38,6 +46,13 @@ def _layer_mapping(value):
     return layers
 
 
+def _roofline_visual_entropy_enabled():
+    value = os.environ.get(VERIFY_ROOFLINE_ENTROPY_ENV, "0")
+    if value not in ("0", "1"):
+        raise ValueError(f"{VERIFY_ROOFLINE_ENTROPY_ENV} expects 0 or 1.")
+    return value == "1"
+
+
 @dataclass
 class _RequestText:
     visual_positions: tuple[int, ...]
@@ -47,6 +62,7 @@ class _RequestText:
     chunks: list[torch.Tensor] = field(default_factory=list)
     route_query: torch.Tensor | None = None
     route_positions: torch.Tensor | None = None
+    page_route: PageRouteState | None = None
 
     @classmethod
     def from_request(cls, request):
@@ -95,7 +111,7 @@ class _ProposalRound:
     text_width: int
     block_size: int
 
-    def attend(self, layer_index, q, k, v, attention):
+    def attend(self, layer_index, q, k, v, attention, *, visual_query=None, return_components=False):
         batch_size = len(self.requests)
         block_size = self.block_size
         local = k.new_zeros(
@@ -114,22 +130,28 @@ class _ProposalRound:
             v.reshape_as(local[:, 1, self.text_width :])
         )
         for row, request in enumerate(self.requests):
-            if request.chunks:
-                torch.cat(
-                    [chunk[layer_index] for chunk in request.chunks],
-                    dim=1,
-                    out=local[row, :, : request.text_tokens],
-                )
-        return attend_packed_local(self.borrowed, layer_index, q, local, attention)
+            copy_text_chunks(request.chunks, local[row, :, :request.text_tokens], layer_index=layer_index)
+        return attend_packed_local(
+            self.borrowed, layer_index, q, local, attention,
+            visual_query=visual_query, return_components=return_components,
+        )
 
 
 class _AcceptedTextKV:
-    """Request-owned text chunks, with exact-size persistent K/V allocation."""
+    """Request-owned ordered text chunks, optionally leased from a shared pool."""
 
-    def __init__(self, draft_model):
+    def __init__(self, draft_model, *, use_target_rope=True, pool_capacity=None):
         self.draft = draft_model
+        self.use_target_rope = use_target_rope
         self.requests = WeakKeyDictionary()
         self._request_pools = WeakSet()
+        self.pool = None
+        if pool_capacity is not None:
+            attention = draft_model.layers[0].self_attn
+            self.pool = TextKVPool(
+                pool_capacity, layers=len(draft_model.layers), heads=attention.num_kv_heads,
+                head_dim=attention.head_dim,
+            )
 
     def attach_request_pool(self, pool):
         if pool in self._request_pools:
@@ -167,6 +189,7 @@ class _AcceptedTextKV:
                 for entry in entries
                 for chunk in entry.chunks
             ),
+            **(self.pool.stats() if self.pool is not None else {}),
         }
 
     @torch.inference_mode()
@@ -200,7 +223,7 @@ class _AcceptedTextKV:
                 visual = torch.tensor(entry.visual_positions, dtype=torch.long)
                 original = original[~torch.isin(original, visual)]
             media = request.multimodal_inputs
-            if media is None:
+            if media is None or not self.use_target_rope:
                 rope = original
             else:
                 all_rope = media.mrope_positions
@@ -247,10 +270,11 @@ class _AcceptedTextKV:
                     entry,
                     start + count,
                     ids + row * block_size,
-                    ids + start + entry.rope_delta,
+                    ids + start + (entry.rope_delta if self.use_target_rope else 0),
                 )
             )
         self._append(hidden, pending)
+        return counts
 
     def _append(self, hidden, pending):
         live = [part for part in pending if part.feature_rows.numel()]
@@ -260,35 +284,32 @@ class _AcceptedTextKV:
                 [part.rope_positions.to(hidden.device) for part in live]
             )
             context = self.draft.project_target_hidden(hidden.index_select(0, indices))
-            first_attention = self.draft.layers[0].self_attn
             counts = [part.feature_rows.numel() for part in live]
-            # Independent, exact-sized allocations let finished requests release
-            # their bytes even when other rows of the original batch are live.
-            chunks = [
-                context.new_empty(
-                    (
-                        len(self.draft.layers),
-                        2,
-                        count,
-                        first_attention.num_kv_heads,
-                        first_attention.head_dim,
-                    )
-                )
-                for count in counts
-            ]
-            for index, layer in enumerate(self.draft.layers):
-                attn = layer.self_attn
-                features = self.draft.prepare_context_hidden_for_kv(layer, context)
-                key, value = attn.kv_proj_only(features)
-                key = attn.apply_k_rope(positions, attn.apply_k_norm(key))
-                shape = (-1, attn.num_kv_heads, attn.head_dim)
-                keys = key.reshape(shape).split(counts)
-                values = value.reshape(shape).split(counts)
-                for chunk, part_key, part_value in zip(chunks, keys, values):
-                    chunk[index, 0].copy_(part_key)
-                    chunk[index, 1].copy_(part_value)
-            for part, count, chunk in zip(live, counts, chunks):
-                part.request.chunks.append(chunk)
+            if self.pool is None:
+                first_attention = self.draft.layers[0].self_attn
+                allocations = nullcontext([
+                    [context.new_empty((len(self.draft.layers), 2, count,
+                                        first_attention.num_kv_heads, first_attention.head_dim))]
+                    for count in counts
+                ])
+            else:
+                allocations = self.pool.allocations(counts, like=context)
+            with allocations as per_request:
+                chunks = [chunk for group in per_request for chunk in group]
+                widths = [chunk.size(2) for chunk in chunks]
+                for index, layer in enumerate(self.draft.layers):
+                    attn = layer.self_attn
+                    features = self.draft.prepare_context_hidden_for_kv(layer, context)
+                    key, value = attn.kv_proj_only(features)
+                    key = attn.apply_k_rope(positions, attn.apply_k_norm(key))
+                    shape = (-1, attn.num_kv_heads, attn.head_dim)
+                    keys = key.reshape(shape).split(widths)
+                    values = value.reshape(shape).split(widths)
+                    for chunk, part_key, part_value in zip(chunks, keys, values, strict=True):
+                        chunk[index, 0].copy_(part_key)
+                        chunk[index, 1].copy_(part_value)
+            for part, count, group in zip(live, counts, per_request, strict=True):
+                part.request.chunks.extend(group)
                 part.request.text_tokens += count
         for part in pending:
             part.request.prefix_len = part.end
@@ -309,6 +330,9 @@ class _AcceptedTextKV:
             raise ValueError(
                 "VelaServe requires the full visual prompt before its first proposal."
             )
+        if self.pool is not None and self.pool.spill_tokens and self.pool.available_tokens:
+            for request in requests:
+                self.pool.recover(request.chunks)
         text_width = max(request.text_tokens for request in requests)
         device = batch.seq_lens.device
         if route is None:
@@ -454,12 +478,22 @@ class _VelaWorker:
             or not target.is_mrope_enabled
         ):
             raise ValueError("VelaServe requires a dense Qwen3-VL target using MRoPE.")
+        draft_config = getattr(target_runner.spec_aux_config, "draft_model_config", None)
+        draft_hf_config = getattr(draft_config, "hf_config", None)
+        draft_class = DFlashDraftModel
+        if PAVB_ARCH in (getattr(draft_hf_config, "architectures", None) or ()):
+            from ._sglang_pavb_model import register_sglang_pavb
+
+            draft_class = register_sglang_pavb()
         super().__init__(server_args, gpu_id, nccl_port, target_worker)
 
         model, draft_runner = self.draft_model, self.draft_model_runner
         options = getattr(model.config, "dflash_config", None) or {}
+        pavb = options.get("pavb")
+        if pavb is not None and draft_class is DFlashDraftModel:
+            raise ValueError(f"Convert the PAVB checkpoint to the {PAVB_ARCH} architecture before serving.")
         if (
-            type(model) is not DFlashDraftModel
+            type(model) is not draft_class
             or self.selector is not None
             or self.lilicorr is not None
             or model.is_nemotron_35_draft
@@ -496,6 +530,8 @@ class _VelaWorker:
             raise ValueError(
                 f"{_LAYER_ENV} must match the converted draft's visual target layers."
             )
+        if pavb is not None:
+            validate_pavb_config(pavb, layers)
         for draft_layer, target_id in zip(model.layers, layers):
             draft_attn, target_attn = (
                 draft_layer.self_attn,
@@ -514,10 +550,27 @@ class _VelaWorker:
                 raise ValueError(
                     "VelaServe requires matching draft/target rotary coordinates and compatible GQA heads."
                 )
+            if pavb is not None and pavb["separate_query"]:
+                if (
+                    draft_attn.num_heads != target_attn.num_heads
+                    or target_attn.qkv_proj.bias is not None
+                    or draft_attn.pavb_query_norm.variance_epsilon != target_attn.q_norm.variance_epsilon
+                ):
+                    raise ValueError("SGLang PAVB requires matching verifier query geometry and RMSNorm.")
+                draft_attn.pavb_visual_rotary = target_rope.__call__
         _wire_qwen3_vl_capture(
             target, target_runner.spec_aux_config.dflash_target_layer_ids
         )
         self._vela_configure(layers)
+        if self._vela_text.pool is not None:
+            from sglang.srt.constants import GPU_MEMORY_TYPE_KV_CACHE
+            from sglang.srt.utils.torch_memory_saver_adapter import TorchMemorySaverAdapter
+
+            memory_saver = TorchMemorySaverAdapter.create(enable=get_exec().features.enable_memory_saver)
+            install_text_kv_pool_sizing(
+                target_runner, self._vela_text.pool, device=torch.device("cuda", gpu_id), dtype=draft_runner.dtype,
+                allocation_region=partial(memory_saver.region, GPU_MEMORY_TYPE_KV_CACHE),
+            )
         if self._vela_decode_replay is not None:
             graph = get_exec().graph.cuda_graph_config
             if (not get_exec().deterministic.enable_deterministic_inference
@@ -543,15 +596,16 @@ class _VelaWorker:
         if (self._vela_verify_budget is not None and self._vela_verify_budget.capture_features
                 and (route is None or route.mode != "attention" or self._vela_route_backend != "triton")):
             raise ValueError("Native calibrated verification requires live Triton attention routing.")
-        if route is not None and route.mode == "attention":
+        if route is not None and route.uses_query:
             graph = get_exec().graph.cuda_graph_config
             if graph.decode.backend not in ("disabled", "full") or graph.prefill.backend != "disabled":
-                raise ValueError("Native attention routing requires eager target prefill and eager or full-graph verification.")
+                raise ValueError("Native query routing requires eager target prefill and eager or full-graph verification.")
             layer_id = layers[-1] if route.layer is None else route.layer
             if layer_id >= len(target.model.layers):
                 raise ValueError("Native visual routing layer is outside the target decoder.")
             self._vela_router = NativeVisualRouter(
                 route, layer_id, self._vela_route_backend, fused=self._vela_fused_route,
+                measure_entropy=self._vela_verify_budget is not None and self._vela_verify_budget.visual_entropy,
             )
             self._vela_router.install(
                 target.model.layers[layer_id].self_attn,
@@ -565,15 +619,21 @@ class _VelaWorker:
 
     def _vela_configure(self, layers):
         self._vela_layers = layers
-        widths = verification_policy(os.environ.get(VERIFY_WIDTH_ENV), os.environ.get(VERIFY_CALIBRATION_ENV))
+        entropy = _roofline_visual_entropy_enabled()
+        widths = verification_policy(
+            os.environ.get(VERIFY_WIDTH_ENV), os.environ.get(VERIFY_CALIBRATION_ENV), os.environ.get(VERIFY_ROOFLINE_ENV),
+            visual_entropy=entropy,
+        )
         compact_graph = CompactGraphConfig.parse(os.environ.get(COMPACT_GRAPH_ENV))
         if compact_graph is not None and widths is None:
-            raise ValueError(f"{COMPACT_GRAPH_ENV} requires a static or graph-aware calibrated width policy.")
+            raise ValueError(f"{COMPACT_GRAPH_ENV} requires a native verification-width policy.")
         self._vela_decode_replay = NativeDecodeReplay() if decode_replay_requested() else None
         self._vela_verify_budget = None if widths is None else NativeVerifyBudget(
             widths, compact_graph, decode_replay=self._vela_decode_replay is not None,
         )
         self._vela_route = VisualRoute.parse(os.environ.get(ROUTE_ENV))
+        if entropy and (self._vela_route is None or self._vela_route.summary is None):
+            raise ValueError("Roofline visual entropy requires page-summary routing.")
         self._vela_route_backend = os.environ.get(BACKEND_ENV, "torch")
         if (self._vela_route_backend not in ("torch", "triton")
                 or (self._vela_route_backend == "triton"
@@ -584,7 +644,13 @@ class _VelaWorker:
             raise ValueError(f"{FUSED_ROUTE_ENV} expects 0 or 1 and requires the Triton backend when enabled.")
         self._vela_fused_route = fused_route == "1"
         self._vela_router = None
-        self._vela_text = _AcceptedTextKV(self.draft_model)
+        options = getattr(getattr(self.draft_model, "config", None), "dflash_config", None) or {}
+        self._vela_pavb = options.get("pavb")
+        self._vela_text = _AcceptedTextKV(
+            self.draft_model,
+            use_target_rope=self._vela_pavb is None or bool(options.get("spatial_rope_enabled")),
+            pool_capacity=parse_text_kv_pool_tokens(os.environ.get(TEXT_KV_POOL_ENV)),
+        )
         self._vela_batch = None
         self._vela_round = None
         self._vela_proposals = 0
@@ -600,9 +666,12 @@ class _VelaWorker:
         self._vela_graph_eager = 0
         self.draft_model_runner.forward = self._vela_forward
         for idx, layer in enumerate(self.draft_model.layers):
-            layer.self_attn.attn.forward = partial(
-                self._vela_attention, idx, layer.self_attn
-            )
+            attention = layer.self_attn
+            forward = partial(self._vela_attention, idx, attention)
+            if self._vela_pavb is None:
+                attention.attn.forward = forward
+            else:
+                attention.borrowed_attention = forward
 
     def alloc_memory_pool(
         self,
@@ -670,7 +739,7 @@ class _VelaWorker:
 
     @property
     def vela_cache_usage(self):
-        return {**self._vela_text.usage(), "stock_draft_kv_pool_bytes": 0}
+        return {**self._vela_text.usage(), "stock_draft_kv_pool_bytes": 0, "draft_visual_kv_bytes": 0}
 
     @property
     def vela_runtime_stats(self):
@@ -678,6 +747,7 @@ class _VelaWorker:
         peak_visual = self._vela_peak_visual
         return {
             **self.vela_cache_usage,
+            "pavb": self._vela_pavb,
             "live_requests": len(self._vela_text.requests),
             "proposal_calls": self._vela_proposals,
             "max_proposal_batch": self._vela_max_batch,
@@ -698,6 +768,8 @@ class _VelaWorker:
                 "target_query_graph_forwards": 0 if self._vela_router is None else self._vela_router.graph_forwards,
                 "target_query_padded_graph_forwards": 0 if self._vela_router is None else self._vela_router.graph_padded_forwards,
                 "target_query_captured_rows": [] if self._vela_router is None else sorted(self._vela_router.captured_query_rows),
+                **(self._vela_router.page_summary_stats()
+                   if self._vela_router is not None and self._vela_route.summary is not None else {}),
             },
             "proposal_graph": {
                 "captures": self._vela_graph_captures,
@@ -788,18 +860,26 @@ class _VelaWorker:
         extend_lens=None,
     ):
         batch = self._vela_batch
+        counts = None
         if commit_lens is None:
             self._vela_text.prefill(batch, target_hidden, cache_loc.numel())
         else:
-            self._vela_text.commit(
+            counts = self._vela_text.commit(
                 batch.reqs, target_hidden, commit_lens, self.block_size
             )
-        if self._vela_router is not None:
+        router = self._vela_router
+        if router is not None:
             packed = None if self._vela_verify_budget is None else self._vela_verify_budget.layout
-            queries = self._vela_router.take(commit_lens, self.block_size, len(batch.reqs), packed=packed)
-            for request, query in zip(batch.reqs, queries):
-                entry = self._vela_text.requests[request]
-                entry.route_query = query if entry.visual_positions else None
+            queries = router.take(commit_lens, self.block_size, len(batch.reqs), packed=packed)
+            entries = [self._vela_text.requests[request] for request in batch.reqs]
+            if router.route.summary is not None:
+                if counts is None:
+                    router.prefill_page_summaries(self.model_runner, batch, entries, queries)
+                else:
+                    router.commit_page_queries(entries, queries, counts)
+            else:
+                for entry, query in zip(entries, queries):
+                    entry.route_query = query if entry.visual_positions else None
 
     def _vela_forward(self, forward_batch):
         batch = self._vela_batch
@@ -826,9 +906,14 @@ class _VelaWorker:
         round_ = self._vela_text.proposal(
             self.model_runner, batch, self._vela_layers, block_size, self._vela_route, self._vela_router,
         )
-        positions = (
-            forward_batch.positions.reshape(-1, block_size) + round_.rope_deltas
-        ).flatten()
+        positions = forward_batch.positions.flatten()
+        separate_query = self._vela_pavb is not None and self._vela_pavb["separate_query"]
+        if self._vela_text.use_target_rope or separate_query:
+            target_positions = (positions.reshape(-1, block_size) + round_.rope_deltas).flatten()
+            if self._vela_text.use_target_rope:
+                positions = target_positions
+            if separate_query:
+                positions = torch.stack((positions, target_positions))
         logits_output = self._vela_propose(round_, forward_batch, positions)
         text_count = sum(request.text_tokens for request in round_.requests)
         self._vela_proposals += 1
@@ -886,8 +971,14 @@ class _VelaWorker:
             input_embeds=forward_batch.input_embeds,
         )
 
-    def _vela_attention(self, layer_index, attention, q, k, v, forward_batch):
-        return self._vela_round.attend(layer_index, q, k, v, attention)
+    def _vela_attention(
+        self, layer_index, attention, q, k, v, forward_batch=None, *,
+        visual_query=None, return_components=False,
+    ):
+        return self._vela_round.attend(
+            layer_index, q, k, v, attention,
+            visual_query=visual_query, return_components=return_components,
+        )
 
 
 class _Qwen3VLCaptureOnly:
@@ -951,6 +1042,11 @@ def register_sglang_worker():
     capture_only = os.environ.get(_CAPTURE_ENV) == "1"
     if decode_replay_requested() and not borrowed:
         raise ValueError(f"{DECODE_REPLAY_ENV} requires borrowed DFlash.")
+    if _roofline_visual_entropy_enabled() and not borrowed:
+        raise ValueError(f"{VERIFY_ROOFLINE_ENTROPY_ENV} requires borrowed DFlash.")
+    for option in (TEXT_KV_POOL_ENV, VERIFY_ROOFLINE_ENV):
+        if option in os.environ and not borrowed:
+            raise ValueError(f"{option} requires borrowed DFlash.")
     if not borrowed and not capture_only:
         return
     if borrowed and capture_only:

@@ -86,7 +86,13 @@ def _coverage_summary(ids, eligible_ids):
 def _scaled_options(args, eligible_count):
     fields = ("grad_accumulation_steps", "anchors", "epochs", "gpu_hour_budget", "reference_prefill_cache",
               "quality_target", "common_preparation_receipt")
-    if not (getattr(args, "scaled", False) or getattr(args, "routed_topk", False)
+    pavb_mode, pavb_init = getattr(args, "pavb_mode", None), getattr(args, "pavb_init", None)
+    kl_weight = getattr(args, "reference_kl_weight", 0.)
+    if pavb_init is not None and pavb_mode is None:
+        raise ValueError("--pavb-init requires --pavb-mode.")
+    if not math.isfinite(kl_weight) or kl_weight < 0:
+        raise ValueError("Reference KL weight must be finite and nonnegative.")
+    if not (getattr(args, "scaled", False) or getattr(args, "routed_topk", False) or pavb_mode or kl_weight
             or any(getattr(args, name, None) is not None for name in fields)):
         return None
     if args.steps is not None:
@@ -111,6 +117,8 @@ def _scaled_options(args, eligible_count):
             "grad_accumulation_steps": accumulation, "anchors": anchors, "epochs": epochs,
             "reference_prefill_cache": str(cache_dir.resolve()) if cache_dir else None,
             "routed_topk": getattr(args, "routed_topk", False),
+            "pavb_mode": pavb_mode, "pavb_init": (pavb_init or "draft") if pavb_mode else None,
+            "reference_kl_weight": kl_weight,
             "quality_target": quality_target,
             "milestones": {str(pct): budget * (pct / 100) for pct in MILESTONES} if budget is not None else {}}
 
@@ -125,9 +133,13 @@ def _scaled_commands(config, train_root, work, args, options, validation):
              "--steps", str(options["steps"])]
     if options["reference_prefill_cache"]:
         train.extend(["--reference-prefill-cache", options["reference_prefill_cache"]])
+        if options["reference_kl_weight"]:
+            train.append("--reference-cache-final-hidden")
         commands["prepare-reference-cache"] = [*train, "--run-dir", str(work / "cache-preparation"),
             "--borrowed-visual-layers", *DEEP_LAYERS, "--borrowed-visual-budget", "0", "--visual-selection", "full",
             "--borrowed-anchor-execution", "packed", "--prepare-reference-prefill-cache"]
+    if options["reference_kl_weight"]:
+        train.extend(["--reference-kl-weight", str(options["reference_kl_weight"])])
     eval_stages = {}
     for arm, (key, selection, borrowed) in SCALED_ARMS.items():
         budget = str(args.visual_budget) if selection == "topk_attn" else "0"
@@ -137,8 +149,13 @@ def _scaled_commands(config, train_root, work, args, options, validation):
                              "--borrowed-visual-budget", budget])
         elif selection == "topk_attn":
             controls.extend(["--projected-visual-budget", budget])
-        if options["routed_topk"] and selection == "topk_attn":
-            controls.append("--borrowed-frozen-visual-backward" if borrowed else "--projected-topk-vela-attn")
+        routed_topk = options["routed_topk"] and selection == "topk_attn"
+        if borrowed and (routed_topk or options["pavb_mode"]):
+            controls.append("--borrowed-frozen-visual-backward")
+        if not borrowed and routed_topk:
+            controls.append("--projected-topk-vela-attn")
+        if borrowed and options["pavb_mode"]:
+            controls.extend(["--pavb-mode", options["pavb_mode"], "--pavb-init", options["pavb_init"]])
         commands[f"train-{arm}"] = [*train, "--run-dir", str(work / arm), "--save-every", "500", *controls]
         for panel, panel_plan in validation.items():
             for milestone in (*options["milestones"], "final"):
@@ -219,6 +236,15 @@ def prepare(args):
         commands, eval_stages = _scaled_commands(config, train_root, work, args, scaled, validation)
         plan.update(scaled, commands=commands, evaluation_stages=eval_stages, eligible_train_ids=eligible_ids)
         plan["source_sha256"].update({path: digest(ROOT / path) for path in SCALED_SOURCES})
+        if scaled["pavb_mode"]:
+            from vlm_dflash.dflash.train_opd import _source_digest
+
+            plan["training_dataset_sha256"] = _source_digest(rows_path, meta, rows, media)
+            plan["source_sha256"].update({path: digest(ROOT / path) for path in (
+                "vlm_dflash/dflash/post_attention_value_bridge.py", "vlm_dflash/dflash/draft_model.py",
+                "vlm_dflash/dflash/visual_sharded_attention.py", "vlm_dflash/dflash/_visual_sharded_triton.py",
+                "vlm_dflash/serving/shared_visual_kv.py",
+            )})
         common_receipt = getattr(args, "common_preparation_receipt", None)
         if common_receipt is not None:
             receipt = common_receipt.resolve()
@@ -236,6 +262,13 @@ def _assert_plan_inputs(plan):
             or any(sha256_file(plan[f"train_{kind}_path"]) != plan[f"train_{kind}_sha256"] for kind in ("rows", "meta"))
             or any(sha256_file(ROOT / path) != digest for path, digest in plan["source_sha256"].items())):
         raise ValueError("The planned training manifest or source changed.")
+    if expected := plan.get("training_dataset_sha256"):
+        from vlm_dflash.dflash.train_opd import _source_digest
+
+        rows_path, meta_path = Path(plan["train_rows_path"]), Path(plan["train_meta_path"])
+        rows, media = load_sharegpt(rows_path, meta_path=meta_path)
+        if _source_digest(rows_path, meta_path, rows, media) != expected:
+            raise ValueError("The planned training image bytes changed.")
 
 
 def _assert_panel_inputs(plan, panel):
@@ -488,14 +521,21 @@ def _verify_scaled_checkpoint(work, plan, arm, path, step):
                         or borrowed_options["anchor_execution"] != "packed") if borrowed else borrowed_options is not None
     expected_projected = plan["visual_budget"] if not borrowed and selection == "topk_attn" else None
     routed_topk = bool(plan.get("routed_topk")) and selection == "topk_attn"
-    routed = bool(options.get("projected_topk_vela_attn")) or bool((borrowed_options or {}).get("frozen_visual_backward"))
+    mode = plan.get("pavb_mode") if borrowed else None
+    expected_pavb = ({"mode": mode, "initialization": plan["pavb_init"], "trainable": "all", "distill": False} if mode else None)
+    frozen_backward = bool((borrowed_options or {}).get("frozen_visual_backward"))
     expected_cache = sha256_file(Path(plan["reference_prefill_cache"]) / "manifest.json") if plan["reference_prefill_cache"] else None
     if (parent["initialization"] != plan["initialization"] or parent["sha256"] != sha256_file(work / "random-init.pt")
             or options["initial_step"] != 0 or checkpoint["step"] != step
             or checkpoint["objective_profile"] != "reference_ce" or options["steps"] != plan["steps"]
             or options["anchors"] != plan["anchors"] or options["references_per_update"] != plan["grad_accumulation_steps"]
             or options.get("visual_selection") != selection or options.get("projected_visual_budget") != expected_projected
-            or routed != routed_topk
+            or bool(options.get("projected_topk_vela_attn")) != (not borrowed and routed_topk)
+            or frozen_backward != (borrowed and (routed_topk or mode is not None))
+            or options.get("pavb") != expected_pavb
+            or options.get("reference_kl_weight", 0.) != plan.get("reference_kl_weight", 0.)
+            or (plan.get("training_dataset_sha256") is not None
+                and checkpoint["feature_source_digest"] != plan["training_dataset_sha256"])
             or invalid_borrowed
             or options.get("reference_prefill_cache_sha256") != expected_cache):
         raise ValueError(f"The {arm} weights do not match their planned training settings and initialization.")
@@ -559,7 +599,8 @@ def _scaled_eval(work, plan, arm, panel, milestone, checkpoint):
             or _panel_fingerprint([(row, row["images"]) for row in report["samples"]]) != panel_plan["fingerprint"]):
         raise ValueError(f"P0 evaluation controls differ for {arm}/{panel}/{milestone}.")
     signature, result = [], []
-    backends = ["gathered_sdpa" if borrowed else "sdpa"] * 3
+    backend = ("pavb_reference" if plan.get("pavb_mode") else "gathered_sdpa") if borrowed else "sdpa"
+    backends = [backend] * 3
     for sample in report["samples"]:
         pair, = sample["pairs"]
         rollout = pair[key]
@@ -572,6 +613,11 @@ def _scaled_eval(work, plan, arm, panel, milestone, checkpoint):
         result.append((rollout["new_tokens"], rollout["verify_steps"]))
     counts = {"new_tokens": sum(item[0] for item in result), "verify_steps": sum(item[1] for item in result)}
     counts["mean_al"] = _progress(result)
+    if selection == "topk_attn" and plan.get("pavb_mode"):
+        route = [sample.get("selected_visual_positions_sha256") for sample in report["samples"]]
+        if any(not value for value in route) or report.get("visual_route_layers") != list(map(int, DEEP_LAYERS)):
+            raise ValueError(f"P0 evaluation did not seal the planned Top-K route for {arm}/{panel}/{milestone}.")
+        counts["selected_visual_route_sha256"] = sha256_json(route)
     receipt = read_json(receipt_path)
     ttq.gpu_seconds(receipt, artifact=path)
     counts["evaluation_gpu_hours"] = ttq.gpu_seconds(receipt) / 3600
@@ -611,7 +657,7 @@ def _summarize_scaled(work, plan):
     report.update(shared_preparation_wall_seconds=prep["wall_seconds"], shared_preparation_gpu_hours=prep["gpu_seconds"] / 3600)
     thresholds = _time_thresholds(work, plan)
     scalars, expected_checkpoint, expected_workload = {}, None, None
-    signatures = {}
+    signatures, route_digests = {}, {}
     init_sha = sha256_file(work / "random-init.pt") if (work / "random-init.pt").is_file() else None
     report["initial_checkpoint_sha256"] = init_sha
     for arm in SCALED_ARMS:
@@ -656,6 +702,9 @@ def _summarize_scaled(work, plan):
                 if panel in signatures and signature != signatures[panel]:
                     raise ValueError(f"P0 samples used different prompts or target outputs for {panel}.")
                 signatures[panel] = signature
+                route_digest = counts.get("selected_visual_route_sha256")
+                if route_digest is not None and route_digests.setdefault(panel, route_digest) != route_digest:
+                    raise ValueError(f"P0 Top-K arms used different visual positions for {panel}.")
                 point["panels"][panel] = counts
                 scalars.setdefault(milestone, {}).setdefault(arm, {})[panel] = paired_rows
             if len(point["panels"]) == len(PANELS):
@@ -759,6 +808,10 @@ def main():
     create.add_argument("--visual-budget", type=int, default=128)
     create.add_argument("--routed-topk", action="store_true",
                         help="Use atomic Routed VelaAttn and frozen visual backward for the corresponding Top-K arms.")
+    create.add_argument("--pavb-mode", choices=("per_head", "cross_head"),
+                        help="Equip both scaled borrowed arms with the selected value bridge.")
+    create.add_argument("--pavb-init", choices=("draft", "target"), help="Donor of the initial bridge projections.")
+    create.add_argument("--reference-kl-weight", type=float, default=0., help="Use the same CE/KL objective in all scaled arms.")
     create.add_argument("--panel-size", type=int, default=MIN_PANEL)
     create.add_argument("--seed", type=int, default=42)
     execute = sub.add_parser("run")

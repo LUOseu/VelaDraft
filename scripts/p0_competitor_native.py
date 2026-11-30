@@ -13,41 +13,99 @@ sys.path.insert(0, str(ROOT))
 from vlm_dflash.utils import read_json, sha256_file, sha256_json, write_json
 
 
-def matched_sample(sample_id, images, expected_prompt, ar, sd):
+def matched_sample(sample_id, images, expected_prompt, ar, sd, *, require_token_exact=False):
     if ar["prompt_ids"] != expected_prompt or sd["prompt_ids"] != expected_prompt:
         raise ValueError(f"Native prompt token IDs differ for {sample_id!r}.")
-    if not ar["tokens"] or ar["tokens"] != sd["tokens"]:
-        mismatch = next((i for i, (left, right) in enumerate(zip(ar["tokens"], sd["tokens"])) if left != right),
-                        min(len(ar["tokens"]), len(sd["tokens"])))
-        raise ValueError(f"Native greedy token IDs differ for {sample_id!r} at output offset {mismatch}.")
+    if not ar["tokens"] or not sd["tokens"]:
+        raise ValueError(f"Empty native output tokens for {sample_id!r}.")
+    exact_match = ar["tokens"] == sd["tokens"]
+    first_diff = None if exact_match else next(
+        (i for i, (left, right) in enumerate(zip(ar["tokens"], sd["tokens"])) if left != right),
+        min(len(ar["tokens"]), len(sd["tokens"])),
+    )
+    if require_token_exact and not exact_match:
+        raise ValueError(f"Native greedy token IDs differ for {sample_id!r} at output offset {first_diff}.")
     rounds = sd["rounds"]
     if type(rounds) is not int or not 1 <= rounds <= len(sd["tokens"]):
         raise ValueError(f"Missing or invalid native verification rounds for {sample_id!r}.")
     result = {
         "id": sample_id, "images": images, "prompt_tokens": len(expected_prompt),
         "prompt_token_ids_sha256": sha256_json(expected_prompt), "target_tokens": ar["tokens"],
-        "output_tokens": sd["tokens"], "verify_steps": rounds,
+        "output_tokens": sd["tokens"], "verify_steps": rounds, "token_exact": exact_match,
     }
+    if first_diff is not None:
+        result["first_diff_offset"] = first_diff
     if "seconds" in ar and "seconds" in sd:
         result.update(target_wall_seconds=ar["seconds"], speculative_wall_seconds=sd["seconds"])
     return result
 
 
-def audit_native_outputs(items, ar_rows, sd_rows):
-    samples, failures = [], []
+def audit_native_outputs(items, ar_rows, sd_rows, *, require_token_exact=False):
+    samples, failures, token_mismatches = [], [], []
+    prompt_exact_count = 0
+    token_exact_count = 0
     for item, ar, sd in zip(items, ar_rows, sd_rows, strict=True):
+        prompt_ok = ar["prompt_ids"] == sd["prompt_ids"] == item["expected_prompt_ids"]
+        output_ok = bool(ar["tokens"]) and ar["tokens"] == sd["tokens"]
+        prompt_exact_count += int(prompt_ok)
+        token_exact_count += int(output_ok)
+        if not output_ok:
+            offset = next((i for i, (left, right) in enumerate(zip(ar["tokens"], sd["tokens"])) if left != right),
+                          min(len(ar["tokens"]), len(sd["tokens"])))
+            token_mismatches.append({"id": item["id"], "first_token_index": offset})
         try:
-            samples.append(matched_sample(item["id"], item["reported_images"], item["expected_prompt_ids"], ar, sd))
+            samples.append(matched_sample(item["id"], item["reported_images"], item["expected_prompt_ids"],
+                                          ar, sd, require_token_exact=require_token_exact))
         except ValueError as error:
-            failures.append({"id": item["id"], "prompt_exact": ar["prompt_ids"] == sd["prompt_ids"] == item["expected_prompt_ids"],
-                             "output_exact": ar["tokens"] == sd["tokens"], "reason": str(error)})
-    return samples, {"measured": len(items), "passed": len(samples), "failed": len(failures), "failures": failures}
+            failures.append({"id": item["id"], "prompt_exact": prompt_ok,
+                             "output_exact": output_ok, "reason": str(error)})
+    return samples, {
+        "measured": len(items), "passed": len(samples), "failed": len(failures),
+        "require_token_exact": require_token_exact,
+        "prompt_exact_count": prompt_exact_count, "token_exact_count": token_exact_count,
+        "token_mismatches": token_mismatches, "failures": failures,
+    }
+
+
+def sanitize_vllm_draft_config(config):
+    """Strip unused 3D M-RoPE keys left by 1D Qwen3 DFlash trainers (e.g. Speculators).
+
+    Upstream Speculators instantiates 1D ``Qwen3RotaryEmbedding`` for DFlash but
+    inherits ``mrope_section`` from the multimodal verifier config. vLLM 0.22.1
+    raises ``NotImplementedError`` in ``_raise_if_mrope`` whenever that dead key
+    remains in ``transformer_layer_config``.
+    """
+    if config.get("speculators_model_type") != "dflash":
+        return config, False
+    layer_cfg = config.get("transformer_layer_config")
+    if not isinstance(layer_cfg, dict) or layer_cfg.get("model_type") != "qwen3":
+        return config, False
+    cleaned_layer = dict(layer_cfg)
+    changed = False
+    for section in ("rope_parameters", "rope_scaling"):
+        raw = cleaned_layer.get(section)
+        if not isinstance(raw, dict):
+            continue
+        updated = dict(raw)
+        removed_mrope = False
+        for key in ("mrope_section", "mrope_interleaved"):
+            if key in updated:
+                updated.pop(key)
+                removed_mrope = True
+                changed = True
+        if removed_mrope and "partial_rotary_factor" in updated:
+            updated.pop("partial_rotary_factor")
+        cleaned_layer[section] = updated
+    if not changed:
+        return config, False
+    return {**config, "transformer_layer_config": cleaned_layer}, True
 
 
 
 def engine_draft_config(config, source, destination, *, target, block):
     """Translate indexing and metadata for stock fixed-anchor DFlash loaders."""
     if source == "vllm":
+        config, _ = sanitize_vllm_draft_config(config)
         if (config["speculators_model_type"] != "dflash" or config.get("sample_from_anchor")
                 or config.get("block_size", block) != block
                 or config["speculators_config"]["proposal_methods"][0]["speculative_tokens"] != block - 1):

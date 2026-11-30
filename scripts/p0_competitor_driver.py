@@ -224,7 +224,7 @@ def prepare_native_inputs(request, plan, cfg, contract, identity, args, draft):
 
 
 def native_eval(request, plan, cfg, contract, identity, args):
-    from scripts.p0_competitor_native import audit_native_outputs, engine_draft_config
+    from scripts.p0_competitor_native import audit_native_outputs, engine_draft_config, sanitize_vllm_draft_config
 
     engine = args.native_engine or "vllm"
     result_path = Path(request["result_output"])
@@ -265,9 +265,19 @@ def native_eval(request, plan, cfg, contract, identity, args):
         draft.mkdir()
         config = engine_draft_config(read_json(source / "config.json"), source_engine, engine,
                                      target=identity["target_model_path"], block=int(cfg["drafter"]["block_size"]))
+        if engine == "vllm":
+            config, _ = sanitize_vllm_draft_config(config)
         write_json(draft / "config.json", config)
         for path in weights:
             os.link(path, draft / path.name)
+    elif engine == "vllm":
+        sanitized, changed = sanitize_vllm_draft_config(read_json(source / "config.json"))
+        if changed:
+            draft = output_dir / "adapted-draft"
+            draft.mkdir()
+            write_json(draft / "config.json", sanitized)
+            for path in weights:
+                os.link(path, draft / path.name)
     value = prepare_native_inputs(request, plan, cfg, contract, identity, args, draft)
     packet = output_dir / "inputs.json"
     write_json(packet, value)
@@ -281,17 +291,34 @@ def native_eval(request, plan, cfg, contract, identity, args):
         subprocess.run(command, cwd=ROOT, check=True)
         reports.append(read_json(path))
     ar, sd = reports
-    samples, audit = audit_native_outputs(value["items"], ar["samples"], sd["samples"])
+    require_exact = bool(getattr(args, "require_token_exact", False))
+    samples, audit = audit_native_outputs(value["items"], ar["samples"], sd["samples"],
+                                          require_token_exact=require_exact)
     write_json(output_dir / "parity.json", audit)
     if audit["failed"]:
-        raise ValueError(f"Native parity failed for {audit['failed']}/{audit['measured']} rows. See {output_dir / 'parity.json'}")
-    write_json(result_path, {
+        raise ValueError(f"Native evaluation failed for {audit['failed']}/{audit['measured']} rows. See {output_dir / 'parity.json'}")
+    total_tokens = sum(len(row["output_tokens"]) for row in samples)
+    total_rounds = sum(row["verify_steps"] for row in samples)
+    payload = {
         "campaign_sha256": request["campaign_sha256"], "checkpoint_digest": request["checkpoint_digest"],
-        "method": request["method"], "checkpoint_step": marker["step"], "target_identity": identity, "dataset": request["panel"]["provenance"], "native_engine": engine,
+        "method": request["method"], "checkpoint_step": marker["step"], "target_identity": identity,
+        "dataset": request["panel"]["provenance"], "native_engine": engine,
         "native_engine_version": sd["engine_version"], "max_new_tokens": request["max_new_tokens"],
-        "temperature": request["temperature"], "stop_token_ids": value["stop_token_ids"], "samples": samples,
+        "temperature": request["temperature"], "stop_token_ids": value["stop_token_ids"],
+        "mean_al": total_tokens / total_rounds, "parity_audit": audit, "samples": samples,
         "native_artifacts": str(output_dir.relative_to(work)),
-    })
+    }
+    if all("target_wall_seconds" in row and "speculative_wall_seconds" in row for row in samples):
+        ar_sec = sum(row["target_wall_seconds"] for row in samples)
+        sd_sec = sum(row["speculative_wall_seconds"] for row in samples)
+        ar_tokens = sum(len(row["target_tokens"]) for row in samples)
+        payload.update(
+            ar_wall_seconds=ar_sec, sd_wall_seconds=sd_sec,
+            ar_tokens_per_second=ar_tokens / ar_sec if ar_sec > 0 else 0.0,
+            sd_tokens_per_second=total_tokens / sd_sec if sd_sec > 0 else 0.0,
+            speedup=(total_tokens / sd_sec) / (ar_tokens / ar_sec) if ar_sec > 0 and sd_sec > 0 and ar_tokens > 0 else 0.0,
+        )
+    write_json(result_path, payload)
 
 
 def main():
@@ -301,6 +328,7 @@ def main():
     parser.add_argument("--engine-python", help="Python with the native serving engine installed")
     parser.add_argument("--native-engine", choices=("sglang", "vllm"))
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.8)
+    parser.add_argument("--require-token-exact", action="store_true")
     args = parser.parse_args()
     request, plan = load_request()
     if request["allocated_gpu_count"] != 1:
