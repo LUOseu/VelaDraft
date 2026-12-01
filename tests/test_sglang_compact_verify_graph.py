@@ -23,30 +23,42 @@ def test_compact_bucket_reuses_row_capacity_for_mixed_widths():
         CompactGraphConfig.parse("2,2")
 
 
-def test_stage_compact_rows_clears_stale_indices_and_gives_padding_unique_sink_slots():
+def test_stage_compact_rows_clears_stale_indices_and_gives_padding_unique_sink_slots(monkeypatch):
     captured = NS(
         input_ids=torch.full((8,), 999), positions=torch.full((8,), 999),
         mrope_positions=torch.full((3, 8), 999), out_cache_loc=torch.full((8,), 999),
         req_pool_indices=torch.full((2,), 999), seq_lens=torch.full((2,), 999),
     )
-    previous = torch.arange(7, dtype=torch.long)
+    previous = torch.arange(8, dtype=torch.long)
+    exact_indptr = torch.tensor([0, 3, 8], dtype=torch.int32)
     runtime = NS(
         input_ids=previous + 100, positions=previous + 40,
-        mrope_positions=(previous + 12).expand(3, 7),
+        mrope_positions=(previous + 12).expand(3, 8),
         out_cache_loc=previous + 50, req_pool_indices=torch.tensor([8, 3]), seq_lens=torch.tensor([31, 19]),
+        spec_info=NS(ragged_verify_layout=NS(qo_indptr_device=exact_indptr)),
     )
     offsets = torch.zeros(3, dtype=torch.int32)
-    stage_compact_rows(captured, runtime, (3, 4), offsets, 16)
+    new_tensor = torch.Tensor.new_tensor
+
+    def no_host_offsets(tensor, *args, **kwargs):
+        assert tensor is not offsets, "graph staging must reuse the current batch's offsets"
+        return new_tensor(tensor, *args, **kwargs)
+
+    monkeypatch.setattr(torch.Tensor, "new_tensor", no_host_offsets)
+    stage_compact_rows(captured, runtime, (3, 5), offsets, 16)
     assert offsets.tolist() == [0, 3, 8]
-    assert captured.out_cache_loc.tolist() == [50, 51, 52, 53, 54, 55, 56, 0]
+    assert captured.out_cache_loc.tolist() == [50, 51, 52, 53, 54, 55, 56, 57]
+    padded_indptr = torch.tensor([0, 2, 5], dtype=torch.int32)
     runtime = NS(
         input_ids=torch.tensor([1, 2, 3, 4, 5]), positions=torch.tensor([70, 71, 72, 33, 34]),
         mrope_positions=torch.ones((3, 5), dtype=torch.long),
         out_cache_loc=torch.tensor([70, 72, 83, 98, 99]),
         req_pool_indices=torch.tensor([3, 8]), seq_lens=torch.tensor([70, 33]),
+        spec_info=NS(ragged_verify_layout=NS(qo_indptr_device=padded_indptr)),
     )
     stage_compact_rows(captured, runtime, (2, 3), offsets, 16)
     assert offsets.tolist() == [0, 2, 8]
+    assert padded_indptr.tolist() == [0, 2, 5]
     assert captured.out_cache_loc.tolist() == [70, 72, 83, 98, 99, 0, 1, 2]
     assert captured.input_ids.tolist() == [1, 2, 3, 4, 5, 0, 0, 0]
     assert captured.mrope_positions[:, 5:].count_nonzero().item() == 0
@@ -208,7 +220,9 @@ def test_exact_target_graph_rebinds_requests_slots_and_prefix_offsets(first, sec
         seq_lens = tuple(p + w for p, w in zip(prefix_lengths, widths, strict=True))
         kv_indices = tensor(range(offset + 1000, offset + 1005))
         backend.forward_metadata = Metadata(tensor((0, 4, 8)), tensor((0, prefix_lengths[0], 5)), kv_indices)
-        batch = Batch(rows, positions, mrope, cache_loc, tensor(request_ids), tensor(seq_lens), Spec(rows, positions))
+        ragged = NS(qo_indptr_device=torch.tensor((0, widths[0], sum(widths)), dtype=torch.int32, device="cuda"))
+        batch = Batch(rows, positions, mrope, cache_loc, tensor(request_ids), tensor(seq_lens),
+                      Spec(rows, positions, ragged_verify_layout=ragged))
         output = graphs.run(runner, forward, batch, layout, prefix_lengths, None)
         owners = tensor([0] * widths[0] + [1] * widths[1])
         expected = torch.stack((rows, positions, *mrope, cache_loc, tensor(request_ids)[owners],

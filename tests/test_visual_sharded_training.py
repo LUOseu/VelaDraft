@@ -12,6 +12,43 @@ from vlm_dflash.dflash.draft_model import Qwen3DFlashDraftModel
 from vlm_dflash.dflash.trainer_core import DFlashTrainerModule
 
 
+def test_layer_grad_reducer_packs_into_one_fp32_output(monkeypatch):
+    from vlm_dflash.dflash import visual_sharded_training as training
+
+    drafts = tuple(torch.nn.Parameter(torch.zeros(2, 3, dtype=torch.bfloat16)) for _ in range(2))
+    masters = tuple(torch.nn.Parameter(torch.zeros(2, 3)) for _ in drafts)
+    for i, draft in enumerate(drafts):
+        draft.grad = (torch.arange(6, dtype=draft.dtype) + i).view(3, 2).T
+    reference = tuple(draft.grad.float() for draft in drafts)
+    cat = torch.cat
+    inputs = []
+
+    def track_cat(tensors, *, out=None):
+        inputs.append((tuple(t.dtype for t in tensors), out))
+        return cat(tensors, out=out)
+
+    class CompletedWork:
+        def wait(self):
+            pass
+
+    reduced = []
+
+    def reduce(tensor, *, async_op):
+        assert async_op
+        reduced.append(tensor)
+        return CompletedWork()
+
+    monkeypatch.setattr(torch, "cat", track_cat)
+    monkeypatch.setattr(training, "_reduce_parameter_bucket", reduce)
+    result = training._LayerGradReducer(drafts, masters, 64).finish()
+    assert result.calls == 1 and result.max_pack_bytes == 48
+    [(dtypes, packed)] = inputs
+    assert dtypes == (torch.bfloat16,) * 2
+    assert packed is reduced[0] and packed.dtype == torch.float32
+    for master, expected in zip(masters, reference, strict=True):
+        torch.testing.assert_close(master.grad, expected, rtol=0, atol=0)
+
+
 def test_frozen_visual_shard_preserves_forward_and_only_stops_visual_kv_grad(monkeypatch):
     from scripts.train_visual_sharded import _synthetic_shard
     from types import SimpleNamespace
