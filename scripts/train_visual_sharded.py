@@ -9,6 +9,9 @@ import math
 import os
 import sys
 import time
+from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 
 import torch
@@ -91,7 +94,7 @@ def _candidate_anchors(mask, block_size):
 def _eligible_schedule(data, block_size, bucket_window):
     eligible, lengths = [], []
     for index in range(len(data)):
-        record = data[index]
+        record = data.metadata(index) if hasattr(data, "metadata") else data[index]
         if _candidate_anchors(record["loss_mask"], block_size).numel():
             eligible.append(index)
             if bucket_window:
@@ -133,11 +136,74 @@ def _capture_record_shard(record, *, visual_token_ids, capture_layers, draft_lay
     )
 
 
-def _offline_inputs(args, device, dtype):
+def _native_record_shard(record, *, capture_layers, draft_layers, borrowed_layers, anchor_count,
+                         block_size, seed, rank, world, device, dtype, non_blocking=False):
+    ids, mask = record["input_ids"], record["loss_mask"]
+    candidates = _candidate_anchors(mask, block_size)
+    order = torch.randperm(len(candidates), generator=torch.Generator().manual_seed(seed))
+    anchors = candidates[order[:anchor_count]].sort().values
+    start, stop = _rank_interval(anchors.numel(), rank, world)
+
+    def move(tensor, cast=None):
+        if non_blocking and not tensor.is_pinned():
+            tensor = tensor.pin_memory()
+        return tensor.to(device=device, dtype=cast, non_blocking=non_blocking)
+
+    hidden = select_capture_layers(record["text_hidden"], capture_layers, draft_layers)
+    native = tuple(tuple(move(t, dtype) for t in record["visual_kv"][layer]) for layer in borrowed_layers)
+    return VisualShardedBatch(
+        move(ids, torch.long), move(mask, torch.float32), move(anchors[start:stop]),
+        move(record["visual_positions"], torch.long), None,
+        move(record["text_positions"], torch.long), move(hidden, dtype), move(record["position3"], torch.long),
+        native_visual_kv=native,
+    )
+
+
+class _NativeKVPrefetch:
+    """One pinned host read and CUDA copy in flight, ready before the next update."""
+
+    def __init__(self, data, build, device):
+        self.data, self.build, self.device = data, build, device
+        self.stream = torch.cuda.Stream(device=device)
+        self.worker = ThreadPoolExecutor(max_workers=1)
+        self.future = None
+
+    def _read(self, index, seed):
+        host = self.data.load(index, pin_memory=True)
+        with torch.cuda.device(self.device), torch.cuda.stream(self.stream):
+            batch = self.build(host, seed=seed, non_blocking=True)
+            ready = self.stream.record_event()
+        return host, batch, ready
+
+    def stage(self, index, seed):
+        if self.future is not None:
+            raise RuntimeError("Consume the current native visual prefetch before scheduling the next.")
+        self.future = self.worker.submit(self._read, index, seed)
+
+    def take(self):
+        host, batch, ready = self.future.result()
+        self.future = None
+        # Wait only for this copy. The host tensors stay live through the wait;
+        # the following reference can overlap the current training computation.
+        ready.synchronize()
+        return host, batch
+
+    def close(self):
+        self.worker.shutdown(wait=True, cancel_futures=True)
+        self.stream.synchronize()
+
+
+def _offline_inputs(args, device, dtype, *, context_rank=0, context_size=1):
     contract = json.loads(args.contract.read_text())
-    data = FeatureDataset(args.features, mmap=True)
+    if getattr(args, "native_borrowed_kv", False):
+        from vlm_dflash.dflash.borrowed_features import BorrowedFeatureDataset
+        data = BorrowedFeatureDataset(args.features, rank=context_rank, world_size=context_size)
+        manifest = data.manifest
+    else:
+        data = FeatureDataset(args.features, mmap=True)
+        manifest = data.store.manifest
     identity = identity_from_contract(contract)
-    assert_source_identity(identity, data.store.manifest["identity"], "visual-sharded features")
+    assert_source_identity(identity, manifest["identity"], "visual-sharded features")
     draft, meta = load_checkpoint(args.checkpoint)
     assert_identity(identity, meta["identity"], "visual-sharded checkpoint")
     if meta.get("algorithm", "dflash") != "dflash":
@@ -153,14 +219,16 @@ def _offline_inputs(args, device, dtype):
     head.weight = embed.weight if weights is None else nn.Parameter(
         weights.to(device=device, dtype=dtype), requires_grad=False
     )
-    capture_layers, _ = capture_layer_layout(data.store.manifest, contract["text"]["hidden_size"])
-    visual_ids = tuple(sorted({int(contract["tokens"]["image_token_id"]), *data.visual_token_ids, *args.visual_token_id}))
+    capture_layers, _ = capture_layer_layout(manifest, contract["text"]["hidden_size"])
+    visual_ids = tuple(sorted({int(contract["tokens"]["image_token_id"]),
+                               *manifest.get("visual_token_ids", ()), *args.visual_token_id}))
     return (draft, embed, head), data, meta, capture_layers, visual_ids
 
 
 def _visual_sharded_checkpoint(meta, weights, *, steps, anchors, loss_decay_gamma, capture_layers,
                                head_mode, feature_digest, checkpoint_sha256, context_parallel_size,
-                               data_parallel_size=1, draft_dtype="float32", length_bucket_steps=0):
+                               data_parallel_size=1, draft_dtype="float32", length_bucket_steps=0,
+                               visual_exchange="query", frozen_visual_kv=False):
     inference_fields = (
         "format", "algorithm", "draft_config", "identity", "attention_backend",
         "target_layer_ids", "block_size", "mask_token_id",
@@ -179,14 +247,30 @@ def _visual_sharded_checkpoint(meta, weights, *, steps, anchors, loss_decay_gamm
         "feature_backend": "feature_store",
         "feature_store_digest": feature_digest,
         "capture_layer_ids": list(capture_layers),
-        "training_attention_backend": "visual_sharded",
+        "training_attention_backend": "visual_kv_exchange" if visual_exchange == "kv" else "visual_sharded",
         "draft_dtype": draft_dtype,
         "weights_dtype": "float32",
         "visual_context_parallel_size": context_parallel_size,
         "visual_data_parallel_size": data_parallel_size,
         **({"length_bucket_steps": length_bucket_steps} if length_bucket_steps else {}),
+        **({"frozen_visual_kv": True} if frozen_visual_kv else {}),
         "source_checkpoint": {"sha256": checkpoint_sha256, **parent},
     }
+
+
+@contextmanager
+def _update_cuda_trace(path, device):
+    if path is None:
+        yield
+        return
+    from torch.profiler import ProfilerActivity, profile, record_function
+
+    runtime.synchronize(device)
+    with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]) as trace:
+        with record_function("vela.visual_sharded_update"):
+            yield
+            runtime.synchronize(device)
+    trace.export_chrome_trace(str(path))
 
 
 def _profile_rank_update(batch, step, block_size, device, sample_id, started, train_started, finished):
@@ -195,6 +279,8 @@ def _profile_rank_update(batch, step, block_size, device, sample_id, started, tr
     sequence_tokens = batch.input_ids.numel()
     labels = batch.anchors[:, None] + torch.arange(1, block_size, device=device)
     valid = (labels < sequence_tokens) & (batch.loss_mask[labels.clamp(max=sequence_tokens - 1)] > 0)
+    hidden_bytes = sum(t.nbytes for t in (batch.packed_hidden, batch.visual_hidden, batch.text_hidden) if t is not None)
+    native_bytes = sum(t.nbytes for pair in (batch.native_visual_kv or ()) for t in pair)
     return {
         "sample_id": sample_id,
         "sequence_tokens": sequence_tokens,
@@ -205,11 +291,15 @@ def _profile_rank_update(batch, step, block_size, device, sample_id, started, tr
         "gradient_all_reduce_calls": step.gradient_sync.calls,
         "gradient_input_bytes": step.gradient_sync.input_bytes,
         "gradient_max_pack_bytes": step.gradient_sync.max_pack_bytes,
+        "gradient_overlapped_calls": step.gradient_sync.overlapped_calls,
+        "gradient_readiness_calls": step.gradient_sync.readiness_calls,
         "input_seconds": train_started - started,
         "train_step_seconds": finished - train_started,
         "update_seconds": finished - started,
         "peak_allocated_bytes": peak_allocated,
         "peak_reserved_bytes": peak_reserved,
+        "input_hidden_tensor_bytes": hidden_bytes,
+        "input_native_visual_kv_tensor_bytes": native_bytes,
     }
 
 
@@ -220,8 +310,10 @@ def _summarize_update_profiles(rank_profiles, context_size=None, first_step=1):
         samples = []
         for start in range(0, len(ranks), context_size):
             fields = {key: ranks[start][key] for key in ("sample_id", "sequence_tokens")}
-            if any(r[key] != value for r in ranks[start:start + context_size] for key, value in fields.items()):
+            group = ranks[start:start + context_size]
+            if any(r[key] != value for r in group for key, value in fields.items()):
                 raise RuntimeError("Context ranks did not load the same reference.")
+            fields["visual_rows"] = sum(rank["visual_rows"] for rank in group)
             samples.append(fields)
         update = {"step": step_number, "loss_weight": ranks[0]["loss_weight"]}
         update.update(samples[0] if len(samples) == 1 else {"samples": samples})
@@ -231,8 +323,10 @@ def _summarize_update_profiles(rank_profiles, context_size=None, first_step=1):
             update[key] = max(rank[key] for rank in ranks)
         for key in ("peak_allocated_bytes", "peak_reserved_bytes"):
             update[f"{key}_per_rank"] = [rank[key] for rank in ranks]
-        for key in ("gradient_all_reduce_calls", "gradient_input_bytes", "gradient_max_pack_bytes"):
-            update[f"{key}_per_rank"] = [rank[key] for rank in ranks]
+        for key in ("gradient_all_reduce_calls", "gradient_input_bytes", "gradient_max_pack_bytes",
+                    "gradient_overlapped_calls", "gradient_readiness_calls", "input_hidden_tensor_bytes",
+                    "input_native_visual_kv_tensor_bytes"):
+            update[f"{key}_per_rank"] = [rank.get(key, 0) for rank in ranks]
         updates.append(update)
     return {
         "timing_scope": "Maximum per-rank device-synchronized wall time for each phase. "
@@ -276,6 +370,16 @@ def main(argv=None):
     parser.add_argument("--steps", type=int, default=2)
     parser.add_argument("--visual-chunk-rows", type=int, default=256)
     parser.add_argument("--fused-visual", action="store_true", help="Use the Triton visual prefix state on NVIDIA CUDA")
+    parser.add_argument("--visual-exchange", choices=("query", "kv"), default="query",
+                        help="Exchange queries or all-gather visual K/V before dense SDPA")
+    parser.add_argument("--frozen-visual-kv", action="store_true",
+                        help="Stop gradients at visual K/V while keeping projected forward values")
+    parser.add_argument("--overlap-gradients", action="store_true",
+                        help="Launch ready gradient buckets at full-world decoder backward boundaries")
+    parser.add_argument("--native-borrowed-kv", action="store_true",
+                        help="Read frozen target K/V shards and project only text and noise rows")
+    parser.add_argument("--prefetch-native-kv", action="store_true",
+                        help="Read and stage the next native shard from pinned memory on a CUDA stream")
     parser.add_argument("--ce-chunk-rows", type=int, default=128)
     parser.add_argument("--seed", type=int, default=419)
     parser.add_argument("--features", type=Path, help="captured offline feature store")
@@ -287,6 +391,7 @@ def main(argv=None):
     parser.add_argument("--out", type=Path, help="fresh output directory for the summary and warm-start weights")
     parser.add_argument("--profile-phases", action="store_true",
                         help="record device-synchronized input, training, and allocator peaks for each update")
+    parser.add_argument("--cuda-trace-step", type=int, help="Export a per-rank Kineto trace of this NCCL training update")
     parser.add_argument("--no-save-weights", action="store_true",
                         help="report the run and its input fingerprints without serializing updated weights")
     parser.add_argument("--save-state-every", type=int, default=0,
@@ -310,7 +415,19 @@ def main(argv=None):
         parser.error("launch this script with torchrun --standalone --nproc-per-node=2")
     if args.save_state_every and args.out is None:
         parser.error("--save-state-every requires --out")
+    if args.overlap_gradients and not args.grad_bucket_mib:
+        parser.error("--overlap-gradients requires --grad-bucket-mib greater than zero")
+    if args.cuda_trace_step is not None and (
+        args.backend != "nccl" or args.out is None or not 1 <= args.cuda_trace_step <= args.steps
+    ):
+        parser.error("--cuda-trace-step requires NCCL, --out and an update in the requested step range")
+    if args.visual_exchange == "kv" and args.fused_visual:
+        parser.error("--fused-visual requires --visual-exchange query")
     offline = args.features is not None
+    if args.native_borrowed_kv and (not offline or args.visual_exchange != "query"):
+        parser.error("--native-borrowed-kv requires offline features and Query-Exchange")
+    if args.prefetch_native_kv and (not args.native_borrowed_kv or args.backend != "nccl"):
+        parser.error("--prefetch-native-kv requires native borrowed K/V and NCCL/CUDA")
     if args.length_bucket_steps and not offline:
         parser.error("--length-bucket-steps requires captured offline features")
     if any(p is not None for p in (args.features, args.contract, args.checkpoint)) and not all(
@@ -334,6 +451,7 @@ def main(argv=None):
         device = torch.device("cpu")
 
     dist.init_process_group(args.backend)
+    prefetcher = None
     try:
         rank, world = dist.get_rank(), dist.get_world_size()
         context_size = args.context_parallel_size or world
@@ -341,6 +459,8 @@ def main(argv=None):
             raise ValueError(f"Context size {context_size} must divide the training world size {world}.")
         context_rank, data_rank = rank % context_size, rank // context_size
         data_size = world // context_size
+        if args.native_borrowed_kv and data_size != 1:
+            raise ValueError("Native borrowed feature training uses one full-world context group.")
         if args.length_bucket_steps and data_size < 2:
             raise ValueError("--length-bucket-steps requires at least two data-parallel groups.")
         context_group = _context_group(rank, world, context_size)
@@ -369,15 +489,20 @@ def main(argv=None):
         )
         config._attn_implementation = "sdpa"
         if offline:
-            (draft, embed, head), data, meta, capture_layers, visual_ids = _offline_inputs(args, device, dtype)
+            (draft, embed, head), data, meta, capture_layers, visual_ids = _offline_inputs(
+                args, device, dtype, context_rank=context_rank, context_size=context_size,
+            )
             if not len(data):
                 raise ValueError("offline capture is empty")
-            if data_size > 1:
+            if data_size > 1 or args.native_borrowed_kv:
                 eligible, bucket_order = run_on_rank_zero(
                     lambda: _eligible_schedule(data, draft.block_size, args.length_bucket_steps * data_size)
                 )
                 if len(eligible) < data_size:
-                    raise ValueError("The feature store needs one eligible record per data-parallel group.")
+                    raise ValueError(
+                        f"The feature store contains {len(eligible)} eligible references. "
+                        f"This mesh requires at least {data_size} eligible references, one per data-parallel group."
+                    )
         else:
             draft = Qwen3DFlashDraftModel(config)
             embed = nn.Embedding(config.vocab_size, config.hidden_size, device=device).to(dtype).requires_grad_(False)
@@ -406,13 +531,22 @@ def main(argv=None):
             execution["length_bucket_steps"] = args.length_bucket_steps
         if args.fused_visual:
             execution["fused_visual"] = True
+        if args.visual_exchange != "query":
+            execution["visual_exchange"] = args.visual_exchange
+        if args.frozen_visual_kv:
+            execution["frozen_visual_kv"] = True
+        if args.overlap_gradients:
+            execution["overlap_gradients"] = True
+        if args.native_borrowed_kv:
+            execution.update(native_borrowed_kv=True, borrowed_layer_ids=data.manifest["borrowed_layer_ids"],
+                             prefetch_native_kv=args.prefetch_native_kv)
         input_digests = {}
         state_plan = None
         track_state = bool(args.resume_state or args.save_state_every)
         if track_state:
             if offline:
                 input_digests = run_on_rank_zero(lambda: {
-                    "feature_digest": offline_feature_digest(args.features),
+                    "feature_digest": data.digest if args.native_borrowed_kv else offline_feature_digest(args.features),
                     "initial_checkpoint_sha256": sha256_file(args.checkpoint),
                 })
             state_plan = {
@@ -453,13 +587,33 @@ def main(argv=None):
 
         if args.profile_phases:
             dist.barrier(device_ids=[device.index] if device.type == "cuda" else None)
+        if args.cuda_trace_step is not None and args.cuda_trace_step <= resumed_from:
+            raise ValueError("Choose a CUDA trace step after the restored checkpoint.")
+        synchronize_profile = partial(runtime.synchronize, device)
+        if args.native_borrowed_kv:
+            build_native = partial(_native_record_shard, capture_layers=capture_layers,
+                                   draft_layers=draft.target_layer_ids, borrowed_layers=data.manifest["borrowed_layer_ids"],
+                                   anchor_count=args.anchors, block_size=draft.block_size, rank=context_rank,
+                                   world=context_size, device=device, dtype=dtype)
+            if args.prefetch_native_kv and resumed_from < args.steps:
+                prefetcher = _NativeKVPrefetch(data, build_native, device)
+                prefetcher.stage(eligible[cursor % len(eligible)], args.seed + cursor)
+                synchronize_profile = torch.cuda.current_stream(device).synchronize
         for update in range(resumed_from, args.steps):
             if args.profile_phases:
-                runtime.synchronize(device)
+                synchronize_profile()
                 if device.type == "cuda":
                     torch.cuda.reset_peak_memory_stats(device)
                 started = time.perf_counter()
-            if offline:
+            if args.native_borrowed_kv:
+                if prefetcher is None:
+                    record = data[eligible[cursor % len(eligible)]]
+                    batch = build_native(record, seed=args.seed + cursor)
+                else:
+                    record, batch = prefetcher.take()
+                records.append(record["sample_id"])
+                cursor += 1
+            elif offline:
                 if data_size > 1:
                     cursor = update * data_size + data_rank
                     occurrence, slot = divmod(cursor, len(eligible))
@@ -485,24 +639,32 @@ def main(argv=None):
                 if batch is None:
                     raise ValueError("offline capture has no reference with eligible supervised anchors")
             if args.profile_phases:
-                runtime.synchronize(device)
+                synchronize_profile()
                 train_started = time.perf_counter()
-            step = visual_sharded_train_step(
-                draft,
-                batch,
-                optimizer,
-                embed_tokens=embed,
-                lm_head=head,
-                visual_chunk_rows=args.visual_chunk_rows,
-                ce_chunk_rows=args.ce_chunk_rows,
-                loss_decay_gamma=loss_decay_gamma,
-                context_group=context_group,
-                grad_bucket_bytes=args.grad_bucket_mib << 20,
-                master_parameters=masters,
-                fused_visual=args.fused_visual,
-            )
+            trace_path = (args.out / f"cuda-step{update + 1:04d}-rank{rank:02d}.json"
+                          if update + 1 == args.cuda_trace_step else None)
+            with _update_cuda_trace(trace_path, device):
+                if prefetcher is not None and update + 1 < args.steps:
+                    prefetcher.stage(eligible[cursor % len(eligible)], args.seed + cursor)
+                step = visual_sharded_train_step(
+                    draft,
+                    batch,
+                    optimizer,
+                    embed_tokens=embed,
+                    lm_head=head,
+                    visual_chunk_rows=args.visual_chunk_rows,
+                    ce_chunk_rows=args.ce_chunk_rows,
+                    loss_decay_gamma=loss_decay_gamma,
+                    context_group=context_group,
+                    grad_bucket_bytes=args.grad_bucket_mib << 20,
+                    master_parameters=masters,
+                    fused_visual=args.fused_visual,
+                    visual_exchange=args.visual_exchange,
+                    frozen_visual_kv=args.frozen_visual_kv,
+                    overlap_gradients=args.overlap_gradients,
+                )
             if args.profile_phases:
-                runtime.synchronize(device)
+                synchronize_profile()
                 rank_profile.append(_profile_rank_update(
                     batch, step, draft.block_size, device,
                     records[-1] if offline else (f"synthetic-{data_rank}" if data_size > 1 else None),
@@ -553,12 +715,22 @@ def main(argv=None):
             }
             if data_size > 1 and offline:
                 summary["sample_ids_per_data_group"] = rank_records[::context_size]
+            if args.visual_exchange != "query":
+                summary["visual_exchange"] = args.visual_exchange
+            if args.frozen_visual_kv:
+                summary["frozen_visual_kv"] = True
+            if args.native_borrowed_kv:
+                summary.update(native_borrowed_kv=True, borrowed_layer_ids=data.manifest["borrowed_layer_ids"],
+                               prefetch_native_kv=args.prefetch_native_kv)
             if args.length_bucket_steps:
                 summary["length_bucket_steps"] = args.length_bucket_steps
             if track_state:
                 summary["resumed_from_step"] = resumed_from
                 summary["steps_completed"] = len(losses)
                 summary["checkpoint_writes"] = saved_updates
+            if args.cuda_trace_step is not None:
+                summary["cuda_trace_step"] = args.cuda_trace_step
+                summary["cuda_trace_scope"] = "Profiled forward, backward, gradient reduction and optimizer. Use other steps for throughput."
             if args.profile_phases:
                 summary["profile"] = _summarize_update_profiles(rank_profiles, context_size, first_step=resumed_from + 1)
                 summary["profile"]["execution"] = {**execution, "steps": args.steps}
@@ -567,7 +739,7 @@ def main(argv=None):
                 if track_state:
                     summary.update(input_digests)
                 elif args.out is not None or args.no_save_weights:
-                    summary["feature_digest"] = offline_feature_digest(args.features)
+                    summary["feature_digest"] = data.digest if args.native_borrowed_kv else offline_feature_digest(args.features)
                     summary["initial_checkpoint_sha256"] = sha256_file(args.checkpoint)
             if args.out is not None:
                 if offline and not args.no_save_weights:
@@ -580,13 +752,16 @@ def main(argv=None):
                         head_mode="tied_embedding" if head.weight is embed.weight else "target_lm_head",
                         feature_digest=summary["feature_digest"], checkpoint_sha256=summary["initial_checkpoint_sha256"],
                         context_parallel_size=context_size, data_parallel_size=data_size, draft_dtype=args.draft_dtype,
-                        length_bucket_steps=args.length_bucket_steps,
+                        length_bucket_steps=args.length_bucket_steps, visual_exchange=args.visual_exchange,
+                        frozen_visual_kv=args.frozen_visual_kv,
                     )
                     torch.save(checkpoint, temp)
                     temp.replace(final)
                 write_json(args.out / "train_summary.json", summary)
             print(json.dumps(summary), flush=True)
     finally:
+        if prefetcher is not None:
+            prefetcher.close()
         dist.destroy_process_group()
 
 

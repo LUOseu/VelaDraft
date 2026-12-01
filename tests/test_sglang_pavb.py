@@ -98,8 +98,8 @@ def native_model(monkeypatch):
         sys.modules.pop(name, None)
 
 
-def _make_model(native_model, mode, separate):
-    settings = {"mode": mode, "target_layer_ids": [2], "separate_query": separate}
+def _make_model(native_model, mode, separate, **score_extensions):
+    settings = {"mode": mode, "target_layer_ids": [2], "separate_query": separate, **score_extensions}
     config = SimpleNamespace(
         dflash_config={"pavb": settings},
         vela_serve={"visual_target_layer_ids": [2]},
@@ -131,10 +131,14 @@ def test_native_loader_requires_trained_bridge_and_query_weights(native_model):
         model.load_weights(weights.items())
 
 
-@pytest.mark.parametrize("mode,separate", [("per_head", False), ("cross_head", True)])
+@pytest.mark.parametrize("mode,separate,score_extensions", [
+    ("per_head", False, {}), ("cross_head", True, {}),
+    ("per_head", False, {"key_bridge": True}), ("cross_head", True, {"visual_lse_bias": True}),
+    ("cross_head", True, {"key_bridge": True, "visual_lse_bias": True}),
+])
 @torch.inference_mode()
-def test_native_eager_and_graph_staging_use_joint_softmax(native_model, mode, separate):
-    model = _make_model(native_model, mode, separate)
+def test_native_eager_and_graph_staging_use_joint_softmax(native_model, mode, separate, score_extensions):
+    model = _make_model(native_model, mode, separate, **score_extensions)
     attn = model.layers[0].self_attn
     generator = torch.Generator().manual_seed(34)
 
@@ -177,8 +181,17 @@ def test_native_eager_and_graph_staging_use_joint_softmax(native_model, mode, se
         visual_k = key.flatten(0, 1)[selected, 0]
         visual_v = value.flatten(0, 1)[selected, 0]
         local_logits = torch.einsum("qhd,ld->qhl", q[block].view(2, 2, 4), local_k)
-        visual_logits = torch.einsum("qhd,vd->qhv", visual_q[block].view(2, 2, 4), visual_k)
-        weights = torch.cat((local_logits, visual_logits), -1).mul(0.5).softmax(-1)
+        if score_extensions.get("key_bridge"):
+            real, imaginary = attn.pavb.key_bridge.unbind(-1)
+            x, y = visual_k[:, None].chunk(2, dim=-1)
+            visual_keys = torch.cat((real * x - imaginary * y, imaginary * x + real * y), dim=-1)
+            visual_logits = torch.einsum("qhd,vhd->qhv", visual_q[block].view(2, 2, 4), visual_keys)
+        else:
+            visual_logits = torch.einsum("qhd,vd->qhv", visual_q[block].view(2, 2, 4), visual_k)
+        visual_logits = visual_logits * 0.5
+        if score_extensions.get("visual_lse_bias"):
+            visual_logits = visual_logits + attn.pavb.visual_lse_bias[:, None]
+        weights = torch.cat((local_logits * 0.5, visual_logits), -1).softmax(-1)
         local = weights[..., :3] @ local_v
         visual = weights[..., 3:] @ visual_v
         if mode == "per_head":

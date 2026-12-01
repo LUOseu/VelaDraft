@@ -47,6 +47,7 @@ class NativeVisualRound:
         *,
         local_visibility=None,
         visual_query=None,
+        visual_lse_bias=None,
         return_components=False,
     ):
         """Implement DFlash's existing ``borrowed_visual_kv`` attention hook."""
@@ -65,6 +66,7 @@ class NativeVisualRound:
             scale=scale,
             active_widths=self.active_widths,
             visual_query=visual_query,
+            visual_lse_bias=visual_lse_bias,
             return_components=return_components,
         )
 

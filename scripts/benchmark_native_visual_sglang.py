@@ -31,7 +31,8 @@ from vlm_dflash.serving._sglang_compact_verify_graph import COMPACT_GRAPH_ENV
 from vlm_dflash.serving._sglang_decode_replay import DECODE_REPLAY_ENV
 from vlm_dflash.serving._sglang_text_kv_pool import TEXT_KV_POOL_ENV
 from vlm_dflash.serving._sglang_verify_budget import (
-    VERIFY_CALIBRATION_ENV, VERIFY_ROOFLINE_ENTROPY_ENV, VERIFY_ROOFLINE_ENV, VERIFY_WIDTH_ENV, VerificationWidths,
+    VERIFY_CALIBRATION_ENV, VERIFY_ROOFLINE_AR_ENV, VERIFY_ROOFLINE_ENTROPY_ENV, VERIFY_ROOFLINE_ENV,
+    VERIFY_ROOFLINE_MIXED_EMA_ENV, VERIFY_WIDTH_ENV, VerificationWidths,
 )
 from vlm_dflash.serving._sglang_visual_route import BACKEND_ENV, ROUTE_ENV, VisualRoute
 
@@ -123,7 +124,8 @@ def engine_configuration(args):
                 raise ValueError("Borrowed target layers differ from the local draft config")
             layers = ",".join(map(str, selected))
     visual_route = getattr(args, "visual_route", None)
-    if visual_route is not None and VisualRoute.parse(visual_route).uses_query:
+    if (getattr(args, "verify_roofline_ar_fallback", False) or getattr(args, "verify_roofline_mixed_ema", False)
+            or (visual_route is not None and VisualRoute.parse(visual_route).uses_query)):
         options["disable_prefill_cuda_graph"] = True
     if args.engine_options is not None:
         overrides = json.loads(args.engine_options.read_text())
@@ -151,7 +153,9 @@ def engine_configuration(args):
         VERIFY_WIDTH_ENV: getattr(args, "verify_width_by_visual", None),
         VERIFY_CALIBRATION_ENV: str(args.verify_calibrated_policy.resolve()) if getattr(args, "verify_calibrated_policy", None) else None,
         VERIFY_ROOFLINE_ENV: str(ridge) if ridge is not None else None,
+        VERIFY_ROOFLINE_AR_ENV: "1" if getattr(args, "verify_roofline_ar_fallback", False) else None,
         VERIFY_ROOFLINE_ENTROPY_ENV: "1" if getattr(args, "verify_roofline_visual_entropy", False) else None,
+        VERIFY_ROOFLINE_MIXED_EMA_ENV: "1" if getattr(args, "verify_roofline_mixed_ema", False) else None,
         DECODE_REPLAY_ENV: "1" if getattr(args, "verify_decode_replay", False) else None,
         COMPACT_GRAPH_ENV: ",".join(map(str, args.compact_target_graph_batches))
         if getattr(args, "compact_target_graph_batches", None) else None,
@@ -637,6 +641,10 @@ def parse_args(argv=None):
     verify.add_argument("--verify-calibrated-policy", type=Path, help="Native compact verification calibration and measured profiles.")
     verify.add_argument("--verify-roofline-ridge-rows", type=int,
                         help="Measured target verifier row ridge for full/short verification buckets.")
+    parser.add_argument("--verify-roofline-ar-fallback", action="store_true",
+                        help="Use native one-token AR when the shortest speculative bucket exceeds the row ridge.")
+    parser.add_argument("--verify-roofline-mixed-ema", action="store_true",
+                        help="Allocate zero, three or five draft slots per request above the row ridge using online acceptance.")
     parser.add_argument("--verify-roofline-visual-entropy", action="store_true",
                         help="Assign spare Roofline rows by page-score entropy with page-summary routing.")
     parser.add_argument("--verify-decode-replay", action="store_true",
@@ -724,9 +732,15 @@ def parse_args(argv=None):
         if args.arm != "borrowed" or args.target_graph:
             parser.error("--verify-width-by-visual requires borrowed DFlash with SGLang target graphs disabled")
     if args.verify_roofline_ridge_rows is not None and (
-        args.verify_roofline_ridge_rows < 1 or args.arm != "borrowed" or args.target_graph
+        args.verify_roofline_ridge_rows < 1 or args.arm != "borrowed"
+        or (args.target_graph and not (args.verify_roofline_ar_fallback or args.verify_roofline_mixed_ema))
     ):
-        parser.error("--verify-roofline-ridge-rows requires a positive row count, borrowed DFlash and disabled built-in graphs")
+        parser.error("--verify-roofline-ridge-rows requires a positive row count and borrowed DFlash. "
+                     "Built-in target graphs require --verify-roofline-ar-fallback or --verify-roofline-mixed-ema.")
+    if args.verify_roofline_ar_fallback and args.verify_roofline_ridge_rows is None:
+        parser.error("--verify-roofline-ar-fallback requires --verify-roofline-ridge-rows")
+    if args.verify_roofline_mixed_ema and args.verify_roofline_ridge_rows is None:
+        parser.error("--verify-roofline-mixed-ema requires --verify-roofline-ridge-rows")
     if args.verify_roofline_visual_entropy and (
         args.verify_roofline_ridge_rows is None or route is None or route.summary is None
     ):

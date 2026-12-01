@@ -17,6 +17,7 @@ class _PavbAttention(DFlashAttention):
         settings = config.dflash_config["pavb"]
         self.pavb = PostAttentionValueBridge(
             settings["mode"], self.num_heads, self.head_dim, self.hidden_size,
+            visual_lse_bias=settings.get("visual_lse_bias", False), key_bridge=settings.get("key_bridge", False),
         )
         self.pavb_query = None
         if settings["separate_query"]:
@@ -63,6 +64,11 @@ class _PavbAttention(DFlashAttention):
             q, k = self.rotary_emb(positions, q, k)
         if self.v_scale is not None:
             v = v * self.v_scale
+        if self.pavb.key_bridge is not None:
+            visual_query = q if visual_query is None else visual_query
+            visual_query = self.pavb.transform_visual_query(
+                visual_query.unflatten(-1, (self.num_heads, self.head_dim)),
+            ).flatten(-2)
         local, visual = self.borrowed_attention(
             q, k, v, visual_query=visual_query, return_components=True,
         )

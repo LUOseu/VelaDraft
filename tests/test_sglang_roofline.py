@@ -26,6 +26,20 @@ def test_roofline_policy_is_explicit_and_exclusive():
             verify.verification_policy(static, calibrated, "153")
 
 
+
+@pytest.mark.parametrize("batch,block,expected", [(10, 8, False), (11, 8, True), (15, 2, False), (16, 2, True)])
+def test_roofline_ar_fallback_requires_smallest_offer_to_exceed_ridge(batch, block, expected):
+    static = verify.NativeVerifyBudget(verify.verification_policy(None, None, "30"))
+    adaptive = verify.NativeVerifyBudget(verify.verification_policy(None, None, "30", ar_fallback=True))
+    assert not static.use_exact_ar(batch, block)
+    assert adaptive.use_exact_ar(batch, block) is expected
+
+
+def test_roofline_ar_fallback_requires_roofline_row_budget():
+    with pytest.raises(ValueError, match="Roofline"):
+        verify.verification_policy(None, None, ar_fallback=True)
+
+
 def test_graph_roofline_prefers_exact_rows_and_falls_back_to_full_width():
     config = CompactGraphConfig.parse("17,48,64")
     budget = verify.NativeVerifyBudget(verify.verification_policy(None, None, "128"), config)
@@ -63,13 +77,19 @@ def test_entropy_assigns_spare_rows_to_scored_requests_and_reuses_the_graph_shap
 
 
 @pytest.mark.parametrize(("graph_mode", "mode"),
-                         [(False, "short"), (True, "short"), (False, "entropy"), (True, "entropy"), (True, "full")])
+                         [(False, "short"), (True, "short"), (False, "entropy"), (True, "entropy"), (True, "full"),
+                          (False, "mixed_ema"), (True, "mixed_ema")])
 def test_roofline_worker_packs_real_rows_and_accepts_only_verified_prefix(monkeypatch, graph_mode, mode):
     config = CompactGraphConfig.parse("32") if graph_mode else None
-    ridge = {"short": "153", "entropy": "103", "full": "256"}[mode]
-    policy = verify.verification_policy(None, None, ridge, visual_entropy=mode == "entropy")
+    ridge = {"short": "153", "entropy": "103", "full": "256", "mixed_ema": "120"}[mode]
+    policy = verify.verification_policy(
+        None, None, ridge, visual_entropy=mode == "entropy", mixed_ema=mode == "mixed_ema",
+    )
     budget = verify.NativeVerifyBudget(policy, config)
-    widths = {"short": (4,) * 32, "entropy": (3,) * 25 + (4,) * 7, "full": (8,) * 32}[mode]
+    widths = {"short": (4,) * 32, "entropy": (3,) * 25 + (4,) * 7, "full": (8,) * 32,
+              "mixed_ema": (6, 4, 1) * 10 + (6, 4)}[mode]
+    if mode == "mixed_ema":
+        budget.planned_widths = widths
     processor = NS(defer_verify_gather=True, is_deferred_shard=lambda _: False, deferred_argmax=lambda _: None)
     requests = [object() for _ in range(32)]
     schedule = NS(return_hidden_states=False, sampling_info=None, reqs=requests)
@@ -189,7 +209,179 @@ def test_roofline_worker_packs_real_rows_and_accepts_only_verified_prefix(monkey
     assert torch.equal(output.logits_output.hidden_states.flatten().index_select(0, rows), rows)
     stats = budget.stats()
     assert stats["target_rows"] == sum(widths) and stats["rectangular_rows"] == 256
-    assert stats["draft_width_histogram"] == {"short": {3: 32}, "entropy": {2: 25, 3: 7}, "full": {7: 32}}[mode]
+    assert stats["draft_width_histogram"] == {
+        "short": {3: 32}, "entropy": {2: 25, 3: 7}, "full": {7: 32}, "mixed_ema": {5: 11, 3: 11, 0: 10},
+    }[mode]
     assert stats["compacted_batches"] == int(mode != "full")
     assert stats["graph_budget_modes"] == ({"capture": 1} if graph_mode else {})
     assert output.can_run_graph == graph_mode
+
+
+def test_exact_ar_uses_native_single_token_decode_and_preserves_spec_resume(monkeypatch):
+    from vlm_dflash.serving.sglang_worker import _VelaWorker, _AcceptedTextKV, _RequestText
+    from vlm_dflash.serving._sglang_visual_route import NativeVisualRouter, VisualRoute
+
+    capture_full = object()
+    decode = NS(is_decode=lambda: True, is_extend=lambda: False, is_idle=lambda: False,
+                is_target_verify=lambda: False)
+    no_spec = object()
+
+    class DraftInput:
+        def __init__(self, bonus_tokens, new_seq_lens):
+            self.bonus_tokens = bonus_tokens
+            self.new_seq_lens = new_seq_lens
+
+    for path, attrs in {
+        "sglang.srt.model_executor.forward_batch_info": {"CaptureHiddenMode": NS(FULL=capture_full)},
+        "sglang.srt.speculative.dflash_info_v2": {"DFlashDraftInputV2": DraftInput},
+        "sglang.srt.speculative.spec_info": {"SpeculativeAlgorithm": NS(NONE=no_spec)},
+    }.items():
+        module = ModuleType(path)
+        vars(module).update(attrs)
+        monkeypatch.setitem(sys.modules, path, module)
+
+    class Request:
+        pass
+
+    requests = [Request(), Request()]
+    for index, request in enumerate(requests):
+        request.kv = NS(req_pool_idx=index + 1)
+    projected = []
+
+    def project(hidden):
+        projected.append(hidden[:, 0].tolist())
+        return hidden
+
+    attention = NS(kv_proj_only=lambda x: (x, x), apply_k_norm=lambda x: x,
+                   apply_k_rope=lambda pos, k: k + pos[:, None], num_kv_heads=1, head_dim=1)
+    draft = NS(layers=[NS(self_attn=attention)], project_target_hidden=project,
+               prepare_context_hidden_for_kv=lambda _, x: x)
+    text_cache = _AcceptedTextKV(draft)
+    text_cache.requests[requests[0]] = _RequestText((1,), -2, prefix_len=4)
+    text_cache.requests[requests[1]] = _RequestText((), 0, prefix_len=6)
+    router = NativeVisualRouter(VisualRoute.parse("attention:2"), layer=1)
+    router.head_dim = 1
+    table = torch.arange(32, dtype=torch.int32).reshape(4, 8)
+    logprobs = torch.tensor([-0.125, -0.25])
+    stock_calls = []
+    target_calls = []
+    graph_hidden = torch.tensor([[7.], [8.]])
+
+    def native_target(batch, *, pp_proxy_tensors, capture_hidden_mode):
+        assert batch.forward_mode is decode and batch.spec_info is None and batch.spec_algorithm is no_spec
+        assert capture_hidden_mode is capture_full and pp_proxy_tensors is None
+        assert batch.input_ids.tolist() == [10, 20]
+        assert batch.seq_lens.tolist() == batch.seq_lens_cpu.tolist() == [5, 7]
+        assert batch.orig_seq_lens.tolist() == [5, 7] and batch.seq_lens_sum == 12
+        assert batch.out_cache_loc.dtype == torch.int64
+        assert batch.out_cache_loc.tolist() == [12, 22]
+        query = torch.tensor([[91.], [92.]])
+        router._capture(None, (query, None, None, batch))
+        target_calls.append(batch)
+        return NS(next_token_ids=batch.input_ids + 1, can_run_cuda_graph=False,
+                  logits_output=NS(next_token_logprobs=logprobs, hidden_states=graph_hidden))
+
+    class Stock:
+        def forward_batch_generation(self, batch, **kwargs):
+            stock_calls.append(batch)
+            assert batch is resume
+            assert batch.spec_info.bonus_tokens.tolist() == [11]
+            assert batch.seq_lens.tolist() == [5]
+            assert text_cache.requests[requests[0]].prefix_len == 5
+            assert projected == [[7.0]]
+            assert text_cache.requests[requests[0]].chunks[0][0, 0, 0, 0, 0].item() == 9.
+            return "resumed draft"
+
+        def _make_next_draft_input_decode(self, *, bonus_tokens, new_seq_lens):
+            return DraftInput(bonus_tokens, new_seq_lens)
+
+    class Worker(_VelaWorker, Stock):
+        pass
+
+    worker = object.__new__(Worker)
+    worker.block_size = 8
+    verify_policy = verify.verification_policy(None, None, "5", ar_fallback=True)
+    worker._vela_verify_budget = verify.NativeVerifyBudget(verify_policy, CompactGraphConfig.parse("1,2"))
+    worker._vela_router = router
+    worker._vela_text = text_cache
+    worker._vela_decode_replay = None
+    worker._target_worker = NS(forward_batch_generation=native_target)
+    worker.model_runner = NS(req_to_token_pool=NS(req_to_token=table))
+    spec = object()
+    prefix = torch.tensor([4, 6])
+    batch = NS(reqs=requests, seq_lens=prefix, seq_lens_cpu=prefix, seq_lens_sum=10, orig_seq_lens=prefix - 2,
+               req_pool_indices=torch.tensor([1, 2]), spec_info=DraftInput(torch.tensor([10, 20]), prefix),
+               forward_mode=decode, spec_algorithm=spec, input_ids=None, out_cache_loc=None,
+               is_extend_in_batch=False, return_logprob=True, return_hidden_states=False,
+               sampling_info=NS(is_all_greedy=True), can_run_decode_cuda_graph=True)
+    published = []
+    result = worker.forward_batch_generation(batch, on_publish=published.append)
+
+    assert len(target_calls) == 1 and stock_calls == []
+    assert batch.input_ids is None and batch.out_cache_loc is None and batch.spec_algorithm is spec
+    assert batch.seq_lens is prefix and batch.spec_info.bonus_tokens.tolist() == [10, 20]
+    assert result.next_token_ids.tolist() == [11, 21]
+    assert result.accept_lens.tolist() == result.cap_lens.tolist() == [1, 1]
+    assert result.speculative_output_stride == 1 and result.speculative_num_draft_tokens == 1
+    assert result.new_seq_lens.tolist() == published[0].tolist() == [5, 7]
+    assert result.logits_output.hidden_states is None
+    torch.testing.assert_close(result.logits_output.next_token_logprobs, logprobs[:, None])
+    assert projected == []
+    graph_hidden.zero_()
+    assert text_cache.requests[requests[0]].route_query.tolist() == [[91.]]
+    assert text_cache.requests[requests[1]].route_query is None
+    assert [entry.prefix_len for entry in text_cache.requests.values()] == [5, 7]
+    assert all(not entry.chunks for entry in text_cache.requests.values())
+    assert worker._vela_round is worker._vela_batch is router.pending is None
+    stats = worker._vela_verify_budget.stats()
+    assert stats["target_rows"] == 2 and stats["draft_width_histogram"] == {0: 2}
+    assert stats["roofline"]["decisions"]["exact_ar"] == 1
+    assert stats["roofline"]["exact_ar_execution"] == {"eager": 1}
+
+    one_request = result.next_draft_input.bonus_tokens[:1]
+    one_length = result.new_seq_lens[:1]
+    resume = NS(reqs=requests[:1], seq_lens=one_length, is_extend_in_batch=False, forward_mode=decode,
+                spec_info=DraftInput(one_request, one_length))
+    assert worker.forward_batch_generation(resume) == "resumed draft"
+    assert stock_calls == [resume] and len(target_calls) == 1
+
+
+def test_native_ar_graph_captures_decode_and_restores_spec_algorithm(monkeypatch):
+    from vlm_dflash.serving.sglang_worker import _install_exact_ar_graph
+
+    no_spec, spec, full = object(), object(), object()
+    captured = []
+
+    class StockGraph:
+        def __init__(self, runner):
+            captured.append((runner.spec_algorithm, runner.get_aux_hidden_states_width(), self.get_spec_info(48),
+                             self.capture_hidden_mode))
+
+        def can_run_graph(self, batch):
+            return True
+
+    for path, attrs in {
+        "sglang.srt.model_executor.forward_batch_info": {"CaptureHiddenMode": NS(FULL=full)},
+        "sglang.srt.speculative.spec_info": {"SpeculativeAlgorithm": NS(NONE=no_spec)},
+    }.items():
+        module = ModuleType(path)
+        vars(module).update(attrs)
+        monkeypatch.setitem(sys.modules, path, module)
+
+    class TargetRunner:
+        spec_algorithm = spec
+
+        def get_aux_hidden_states_width(self):
+            return 12 if self.spec_algorithm is spec else 0
+
+        def _decode_cuda_graph_runner_cls(self):
+            return StockGraph
+
+    runner = TargetRunner()
+    _install_exact_ar_graph(runner)
+    graph = runner._decode_cuda_graph_runner_cls()(runner)
+    assert captured == [(no_spec, 12, None, full)]
+    assert runner.spec_algorithm is spec and runner.get_aux_hidden_states_width() == 12
+    assert "get_aux_hidden_states_width" not in vars(runner)
+    assert graph.can_run_graph(NS(forward_mode=NS(is_decode=lambda: True)))
+    assert not graph.can_run_graph(NS(forward_mode=NS(is_decode=lambda: False)))

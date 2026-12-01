@@ -14,6 +14,9 @@ BACKEND_ENV = "VELA_SGLANG_VISUAL_ROUTE_BACKEND"
 FUSED_ROUTE_ENV = "VELA_SGLANG_VISUAL_ROUTE_FUSED"
 _ROUTE_LOGIT_LIMIT = 8 * 1024 * 1024
 _PREFILL_VISUAL_CHUNK = 4096
+_COOLDOWN_MIN_ROUNDS = 8
+_COOLDOWN_MAX_ROUNDS = 16
+_COOLDOWN_EMA_ALPHA = 0.25
 
 
 @dataclass(frozen=True)
@@ -23,6 +26,7 @@ class VisualRoute:
     layer: int | None = None
     summary: PageSummaryRoute | None = None
     refresh_on_acceptance: bool = True
+    hysteretic_cooldown: bool = False
 
     @classmethod
     def parse(cls, value):
@@ -34,7 +38,8 @@ class VisualRoute:
             if mode not in ("stride", "attention", "page-summary") or stride < 1:
                 raise ValueError
             interval_only = mode == "page-summary" and options[-1:] == ["interval"]
-            if interval_only:
+            cooldown = mode == "page-summary" and options[-1:] == ["cooldown"]
+            if interval_only or cooldown:
                 options.pop()
             max_options = {"stride": 0, "attention": 1, "page-summary": 4}[mode]
             if len(options) > max_options:
@@ -47,13 +52,18 @@ class VisualRoute:
                 summary = PageSummaryRoute(*(cast(raw) for cast, raw in zip((int, int, float), options[1:])))
                 if interval_only and summary.cosine_threshold != -1:
                     raise ValueError
+                if cooldown and (len(options) != max_options or summary.refresh_rounds != _COOLDOWN_MIN_ROUNDS
+                                 or summary.cosine_threshold == -1):
+                    raise ValueError
         except ValueError as error:
             raise ValueError(
                 f"{ROUTE_ENV} expects stride:N, attention:N[:layer], or "
                 "page-summary:N[:layer[:page_size[:refresh_rounds[:cosine]]]], with N > 0. "
-                "Append :interval after an explicit cosine of -1 for interval-only refresh."
+                "Append :interval after an explicit cosine of -1 for interval-only refresh. "
+                "For hysteretic refresh use page-summary:N:layer:page_size:8:cosine:cooldown with cosine > -1."
             ) from error
-        return cls(mode, stride, layer, summary, refresh_on_acceptance=not interval_only)
+        return cls(mode, stride, layer, summary, refresh_on_acceptance=not (interval_only or cooldown),
+                   hysteretic_cooldown=cooldown)
 
     @property
     def uses_query(self):
@@ -70,6 +80,8 @@ class PageRouteState:
     reference_query: torch.Tensor | None
     rounds_since_refresh: int = 0
     entropy: float | None = None
+    pending_ar_query: torch.Tensor | None = None
+    ema_query: torch.Tensor | None = None
 
 
 def committed_query_rows(lengths, block_size):
@@ -183,7 +195,7 @@ class NativeVisualRouter:
         self._capturing_rows = None
         self._captured_query = False
 
-    def install(self, attention, *, target_runner=None, block_size=None):
+    def install(self, attention, *, target_runner=None, block_size=None, exact_ar_graph=False):
         self.scale = attention.attn.scaling
         self.head_dim = attention.attn.head_dim
         attention.attn.register_forward_pre_hook(self._capture)
@@ -191,6 +203,7 @@ class NativeVisualRouter:
             return
         self.num_heads = attention.attn.tp_q_head_num
         self.block_size = block_size
+        self.exact_ar_graph = exact_ar_graph
         target_runner.capture_head_hooks.append(self._graph_capture_head)
         target_runner.capture_tail_hooks.append(self._graph_capture_tail)
         original = target_runner.forward
@@ -198,25 +211,29 @@ class NativeVisualRouter:
         def forward(forward_batch, *args, **kwargs):
             self.pending = None
             output = original(forward_batch, *args, **kwargs)
-            if forward_batch.forward_mode.is_target_verify() and output.can_run_graph:
+            if self._uses_native_graph(forward_batch) and output.can_run_graph:
                 self._publish_graph_query(target_runner.decode_cuda_graph_runner, forward_batch.batch_size)
             return output
 
         target_runner.forward = forward
 
+    def _uses_native_graph(self, batch):
+        mode = batch.forward_mode
+        return mode.is_decode() if self.exact_ar_graph else mode.is_target_verify()
+
     def _graph_capture_head(self, runner, batch):
-        if (not batch.forward_mode.is_target_verify() or runner.ragged_verify_mode
-                or runner.enable_two_batch_overlap or runner.enable_pdmux
-                or runner.captured_req_width != self.block_size):
-            raise ValueError("Native visual routing requires dense target verification graphs on one stream.")
+        width = 1 if self.exact_ar_graph else self.block_size
+        if (not self._uses_native_graph(batch) or runner.ragged_verify_mode
+                or runner.enable_two_batch_overlap or runner.enable_pdmux or runner.captured_req_width != width):
+            raise ValueError("Native visual routing requires dense target graphs on one stream.")
         if self.graph_queries is None:
             # SGLang invokes this hook during its uncaptured warm-up before the
             # first capture. Keep this pointer fixed for every physical shape.
             self.graph_queries = torch.empty(
-                (runner.max_bs * self.block_size, self.num_heads, self.head_dim),
+                (runner.max_bs * width, self.num_heads, self.head_dim),
                 device=runner.model_runner.device, dtype=runner.model_runner.dtype,
             )
-        self._capturing_rows = batch.batch_size * self.block_size
+        self._capturing_rows = batch.batch_size * width
         self._captured_query = False
 
     def _graph_capture_tail(self, _runner, _output, _batch, num_tokens):
@@ -226,8 +243,8 @@ class NativeVisualRouter:
         self._capturing_rows = None
 
     def _publish_graph_query(self, runner, batch_size):
-        active_rows = batch_size * self.block_size
-        padded_rows = runner.bs * self.block_size
+        active_rows = batch_size * runner.captured_req_width
+        padded_rows = runner.bs * runner.captured_req_width
         if (padded_rows not in self.captured_query_rows or runner.raw_num_token != active_rows
                 or not 0 < active_rows <= padded_rows):
             raise RuntimeError("Missing or misaligned captured target verifier query rows.")
@@ -238,18 +255,21 @@ class NativeVisualRouter:
     def _capture(self, _module, args):
         query, _, _, batch = args[:4]
         verify = batch.forward_mode.is_target_verify()
-        if not verify and not batch.forward_mode.is_extend():
+        # Exact AR in the borrowed worker commits one continuation row per
+        # request, so its decode queries use the regular commit handoff.
+        decode = getattr(batch.forward_mode, "is_decode", lambda: False)()
+        if not verify and not decode and not batch.forward_mode.is_extend():
             return
         queries = query.reshape(query.size(0), -1, self.head_dim)
         if self._capturing_rows is not None:
-            if (not verify or queries.size(0) != self._capturing_rows
+            if (not self._uses_native_graph(batch) or queries.size(0) != self._capturing_rows
                     or queries.size(0) > self.graph_queries.size(0)
                     or self._captured_query):
                 raise RuntimeError("Invalid target verifier query capture shape.")
             self.graph_queries[:self._capturing_rows].copy_(queries)
             self._captured_query = True
             return
-        self.pending = (verify, queries.clone() if verify else queries.index_select(
+        self.pending = (verify or decode, queries.clone() if verify or decode else queries.index_select(
             0, committed_query_rows(batch.extend_seq_lens, None),
         ))
 
@@ -302,6 +322,8 @@ class NativeVisualRouter:
             if (not request.visual_positions or request.page_route is not None
                     or request.prefix_len < len(source.origin_input_ids)):
                 continue
+            if query is None:
+                raise RuntimeError("A visual page summary requires the captured target query.")
             if pages is None:
                 pages = self._pages(runner)
             physical_page_size = runner.token_to_kv_pool.page_size
@@ -329,28 +351,60 @@ class NativeVisualRouter:
             self.calls += int(scored)
         self._store_page_entropies(entropy_updates)
 
+    def defer_page_queries(self, requests, queries):
+        # The native decode graph reuses its output buffer on the next round.
+        # Keep the current query without performing any visual scoring in AR.
+        cooldown = self.route.hysteretic_cooldown
+        if cooldown and all(request.page_route is not None or not request.visual_positions for request in requests):
+            return
+        for request, query in zip(requests, queries.clone(), strict=True):
+            state = request.page_route
+            if state is None and request.visual_positions:
+                request.route_query = query
+            elif state is not None and state.reference_query is not None and not cooldown:
+                state.pending_ar_query = query
+
     @torch.no_grad()
     def commit_page_queries(self, requests, queries, counts):
         config = self.route.summary
-        refresh, compare = [], []
+        cooldown = self.route.hysteretic_cooldown
+        refresh, compare, ema_rows = [], [], []
         for row, (request, count) in enumerate(zip(requests, counts, strict=True)):
             state = request.page_route
             if state is None or state.reference_query is None:
                 continue
             state.rounds_since_refresh += 1
-            # SGLang's commit lengths include the anchor/bonus position. A
-            # length of one means no proposed continuation was accepted.
-            if self.route.refresh_on_acceptance and count == 1:
+            if cooldown:
+                if state.rounds_since_refresh >= _COOLDOWN_MAX_ROUNDS:
+                    refresh.append((row, "interval"))
+                else:
+                    ema_rows.append(row)
+                    if state.rounds_since_refresh >= config.refresh_rounds:
+                        compare.append(row)
+            elif self.route.refresh_on_acceptance and count == 1:
+                # A commit length of one counts only the anchor/bonus position.
                 refresh.append((row, "acceptance"))
             elif state.rounds_since_refresh >= config.refresh_rounds:
                 refresh.append((row, "interval"))
             elif config.cosine_threshold > -1:
                 compare.append(row)
+        if ema_rows:
+            ema = []
+            for row in ema_rows:
+                state = requests[row].page_route
+                if state.ema_query is None:
+                    state.ema_query = state.reference_query.to(dtype=torch.float32, copy=True)
+                ema.append(state.ema_query)
+            committed = queries if len(ema_rows) == len(requests) else queries[ema_rows]
+            torch._foreach_lerp_(ema, committed.float().unbind(), _COOLDOWN_EMA_ALPHA)
         if compare:
-            # Compare the accepted target query with the one that selected the
-            # cached route. A single readback covers all eligible requests.
-            compared = queries if len(compare) == len(requests) else queries[compare]
-            current = compared.flatten(1).float()
+            # Read back drift decisions once for the eligible requests, after
+            # target verification has returned from eager execution or replay.
+            if cooldown:
+                current = torch.stack([requests[row].page_route.ema_query for row in compare]).flatten(1)
+            else:
+                compared = queries if len(compare) == len(requests) else queries[compare]
+                current = compared.flatten(1).float()
             reference = torch.stack([requests[row].page_route.reference_query for row in compare]).flatten(1).float()
             cosine = F.cosine_similarity(current, reference, dim=1).clamp_(-1.0, 1.0)
             both_zero = current.eq(0).all(1) & reference.eq(0).all(1)
@@ -363,13 +417,14 @@ class NativeVisualRouter:
             self._select_page_route(state, query, entropy_updates)
             state.reference_query = query.clone()
             state.rounds_since_refresh = 0
+            state.ema_query = None
             self.calls += 1
             self.summary_refreshes[reason] += 1
         self._store_page_entropies(entropy_updates)
 
     def page_summary_stats(self):
         config = self.route.summary
-        return {
+        stats = {
             "summary_page_size": config.page_size,
             "summary_sink_tokens": config.sink_tokens,
             "refresh_rounds": config.refresh_rounds,
@@ -380,6 +435,10 @@ class NativeVisualRouter:
             "summary_pages": self.summary_pages,
             "refreshes": dict(self.summary_refreshes),
         }
+        if self.route.hysteretic_cooldown:
+            stats.update(cooldown_min_rounds=config.refresh_rounds, cooldown_max_rounds=_COOLDOWN_MAX_ROUNDS,
+                         cooldown_ema_alpha=_COOLDOWN_EMA_ALPHA)
+        return stats
 
     def select(self, runner, batch, row, request):
         if self.route.summary is not None:
@@ -409,6 +468,23 @@ class NativeVisualRouter:
 
     def select_batch(self, runner, batch, requests):
         if self.route.summary is not None:
+            if any(request.visual_positions and request.page_route is None for request in requests):
+                self.prefill_page_summaries(runner, batch, requests, (request.route_query for request in requests))
+                for request in requests:
+                    if request.page_route is not None:
+                        request.route_query = None
+            entropy_updates = []
+            for request in requests:
+                state = request.page_route
+                if state is None or state.pending_ar_query is None:
+                    continue
+                self._select_page_route(state, state.pending_ar_query, entropy_updates)
+                state.reference_query = state.pending_ar_query
+                state.pending_ar_query = None
+                state.rounds_since_refresh = 0
+                self.calls += 1
+                self.summary_refreshes["resume"] = self.summary_refreshes.get("resume", 0) + 1
+            self._store_page_entropies(entropy_updates)
             selected = [self.select(runner, batch, row, request) for row, request in enumerate(requests)]
             if not any(rows.numel() for rows in selected):
                 return batch.seq_lens.new_full((len(requests), 1), -1, dtype=torch.long)

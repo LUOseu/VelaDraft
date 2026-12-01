@@ -287,6 +287,9 @@ class VisualShardSpec:
     chunk_rows: int = 256
     group: torch.distributed.ProcessGroup | None = None
     fused_visual: bool = False
+    exchange: str = "query"
+    frozen_visual_kv: bool = False
+    native_visual_kv: tuple[tuple[torch.Tensor, torch.Tensor], ...] | None = None
 
 
 @dataclass(frozen=True)

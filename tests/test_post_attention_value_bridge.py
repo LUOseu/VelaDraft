@@ -93,30 +93,35 @@ def test_split_paged_pavb_graph_replays_updated_visual_queries(
     )[..., None]
     with torch.inference_mode():
         inputs = (q, key, value, slots, local_key, local_value)
-        settings = dict(visual_query=q_vis, return_components=True, local_visibility=mask, visual_logit_bias=0.65)
+        head_bias = make(heads).float()
+        settings = dict(visual_query=q_vis, return_components=True, local_visibility=mask,
+                        visual_logit_bias=0.65, visual_lse_bias=head_bias)
         shared_visual_kv_attention(*inputs, **settings)
         torch.cuda.synchronize()
         graph = torch.cuda.CUDAGraph()
         with torch.cuda.graph(graph):
             captured = shared_visual_kv_attention(*inputs, **settings)
         q_vis.add_(make(*q_vis.shape))
+        head_bias.mul_(-0.85)
         slots[1, :64] = -1
         graph.replay()
         cpu = shared_visual_kv_attention(
             *(tensor.cpu() for tensor in inputs), visual_query=q_vis.cpu(), local_visibility=mask.cpu(),
-            return_components=True, visual_logit_bias=0.65,
+            return_components=True, visual_logit_bias=0.65, visual_lse_bias=head_bias.cpu(),
         )
         torch.testing.assert_close(tuple(t.cpu() for t in captured), cpu, rtol=rtol, atol=atol)
 
 
-@pytest.mark.parametrize("mode", ["per_head", "cross_head"])
-def test_pavb_hf_borrowing_is_trainable_and_checkpointable(mode):
+@pytest.mark.parametrize("mode,score_extensions", [
+    ("per_head", False), ("cross_head", False), ("per_head", True), ("cross_head", True),
+])
+def test_pavb_hf_borrowing_is_trainable_and_checkpointable(mode, score_extensions):
     from transformers.models.qwen3.configuration_qwen3 import Qwen3Config
 
     from tests.test_branch_scoring import _tiny_model, _two_image_trunk
     from tests.test_shared_visual_proposer import tiny_draft
     from vlm_dflash.dflash.draft_model import Qwen3DFlashDraftModel
-    from vlm_dflash.dflash.post_attention_value_bridge import configure_pavb
+    from vlm_dflash.dflash.post_attention_value_bridge import configure_pavb, enable_pavb_score_extensions
     from vlm_dflash.dflash.train_opd import _borrowed_anchor_states
     from vlm_dflash.serving.shared_visual_proposer import draft_with_borrowed_visual_kv
     from vlm_dflash.target.branch_scoring import prefill_branch_teacher
@@ -125,6 +130,12 @@ def test_pavb_hf_borrowing_is_trainable_and_checkpointable(mode):
     mapping = (2, 1)
     donor = target if mode == "cross_head" else None
     configure_pavb(draft, mode, mapping, target=donor)
+    if score_extensions:
+        enable_pavb_score_extensions(draft, visual_lse_bias=True, key_bridge=True)
+        with torch.no_grad():
+            for layer in draft.layers:
+                layer.self_attn.pavb.visual_lse_bias.add_(0.8)
+                layer.self_attn.pavb.key_bridge[..., 1].add_(0.4)
     state = prefill_branch_teacher(target, request)
     ids = request["input_ids"]
     anchor = 8
@@ -193,7 +204,8 @@ def test_target_initialized_pavb_greedy_rollout_keeps_text_only_cache(spatial_dr
         ] * len(draft.layers)
 
 
-def test_pavb_cli_distills_visual_output_then_unfreezes_backbone(tmp_path):
+@pytest.mark.parametrize("score_during_distillation", [False, True])
+def test_pavb_cli_distills_visual_output_then_unfreezes_backbone(tmp_path, score_during_distillation):
     from transformers import Qwen3VLForConditionalGeneration
 
     from tests.test_branch_scoring import _tiny_model
@@ -207,9 +219,10 @@ def test_pavb_cli_distills_visual_output_then_unfreezes_backbone(tmp_path):
     args = _write_opd_inputs(tmp_path, Qwen3VLForConditionalGeneration(config).eval(),
                             dtype="float32", draft_layers=2)
     source = torch.load(args[args.index("--checkpoint") + 1], weights_only=True)
+    mapping = [2, 4]
     base = args + [
         "--objective", "reference_ce", "--set", "drafter.attention_backend=sdpa",
-        "--teacher-hidden-capture", "selected", "--borrowed-visual-layers", "2", "4",
+        "--teacher-hidden-capture", "selected", "--borrowed-visual-layers", *map(str, mapping),
         "--borrowed-visual-budget", "2", "--borrowed-anchor-execution", "packed",
         "--save-weights-only",
         "--reference-prefill-cache", str(tmp_path / "reference-cache"), "--reference-cache-final-hidden",
@@ -217,24 +230,37 @@ def test_pavb_cli_distills_visual_output_then_unfreezes_backbone(tmp_path):
     ]
     assert main(base + ["--run-dir", str(tmp_path / "extract"), "--prepare-reference-prefill-cache"]) == 0
     distill = tmp_path / "bridge-distill"
-    assert main(base + ["--run-dir", str(distill), "--pavb-mode", "per_head",
-                        "--pavb-trainable", "bridge", "--pavb-distill"]) == 0
+    mode = "cross_head" if score_during_distillation else "per_head"
+    score_flags = ["--pavb-visual-lse-bias", "--pavb-key-bridge"]
+    assert main(base + ["--run-dir", str(distill), "--pavb-mode", mode,
+                        "--pavb-trainable", "bridge", "--pavb-distill"] + (score_flags if score_during_distillation else [])) == 0
     checkpoint = distill / "train" / "ckpt_final.pt"
     payload = torch.load(checkpoint, weights_only=True)
-    assert payload["draft_config"]["dflash_config"]["pavb"]["target_layer_ids"] == [2, 4]
+    assert payload["draft_config"]["dflash_config"]["pavb"]["target_layer_ids"] == mapping
     assert payload["on_policy_training"]["pavb"]["distill"]
     for name, weight in source["model"].items():
         torch.testing.assert_close(payload["model"][name], weight, rtol=0, atol=0)
-    assert any(not torch.equal(weight, torch.eye(weight.size(-1)).expand_as(weight))
-               for name, weight in payload["model"].items() if name.endswith(".pavb.head_matrix"))
+    if score_during_distillation:
+        prefix = "layers.1.self_attn.pavb."
+        assert {name[len(prefix):] for name in payload["model"] if name.startswith(prefix)} == {
+            "output_projection.weight", "visual_lse_bias", "key_bridge",
+        }
+        assert torch.count_nonzero(payload["model"][prefix + "visual_lse_bias"]) > 0
+        assert torch.count_nonzero(payload["model"][prefix + "key_bridge"][..., 1]) > 0
+    else:
+        assert any(not torch.equal(weight, torch.eye(weight.size(-1)).expand_as(weight))
+                   for name, weight in payload["model"].items() if name.endswith(".pavb.head_matrix"))
     journal = read_jsonl(distill / "train" / "train_log.jsonl")
     assert all(row["pavb_visual_mse"] > 0 for update in journal for row in update["micro_batches"])
 
     finetune = tmp_path / "bridge-ce"
     base[base.index("--checkpoint") + 1] = str(checkpoint)
-    assert main(base + ["--run-dir", str(finetune), "--reference-kl-weight", "0.3"]) == 0
+    assert main(base + ["--run-dir", str(finetune), "--reference-kl-weight", "0.3"]
+                + ([] if score_during_distillation else score_flags)) == 0
     final = torch.load(finetune / "train" / "ckpt_final.pt", weights_only=True)
     assert final["on_policy_training"]["pavb"]["trainable"] == "all"
+    assert final["draft_config"]["dflash_config"]["pavb"]["visual_lse_bias"]
+    assert final["draft_config"]["dflash_config"]["pavb"]["key_bridge"]
     assert final["on_policy_training"]["reference_kl_weight"] == 0.3
     assert any(not torch.equal(final["model"][name], payload["model"][name]) for name in source["model"])
 

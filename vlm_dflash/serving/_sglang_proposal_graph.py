@@ -59,9 +59,11 @@ def attend_packed_local(
     query = q.reshape(query_shape).transpose(1, 2)
     if visual_query is not None:
         visual_query = visual_query.reshape(query_shape).transpose(1, 2)
+    pavb = getattr(attention, "pavb", None)
     attended = borrowed.attend(
         layer_index, query, local[:, 0].transpose(1, 2), local[:, 1].transpose(1, 2), attention.scaling,
         visual_query=visual_query,
+        visual_lse_bias=None if pavb is None else pavb.visual_lse_bias,
         return_components=return_components,
     )
     if return_components:

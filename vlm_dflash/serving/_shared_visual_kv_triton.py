@@ -22,16 +22,16 @@ def _add_tile(q, k, v, visible, scale, maximum, mass, acc):
 
 @triton.jit(do_not_specialize=("PAGES", "NQ", "NV", "NL", "ROWS", "visual_logit_bias"),
             do_not_specialize_on_alignment=("PAGES", "NQ", "NV", "NL", "ROWS"))
-def _paged_visual_local(Q, QVis, PK, PV, Slots, LK, LV, Mask, Valid, Widths,
+def _paged_visual_local(Q, QVis, VisHeadBias, PK, PV, Slots, LK, LV, Mask, Valid, Widths,
                         Out, VisualOut, Parts, VisualParts, Stats, scale, visual_logit_bias,
                         QB, QH, QT, QD: tl.constexpr,
-                        VQB, VQH, VQT, VQD: tl.constexpr,
+                        VQB, VQH, VQT, VQD: tl.constexpr, VHB: tl.constexpr,
                         KP, KS, KH, KD: tl.constexpr, VP, VS, VH, VD: tl.constexpr,
                         IB, IT, KB, KLH, KT, KLD: tl.constexpr, VB, VLH, VT, VLD: tl.constexpr,
                         MB, MQ, MK, PAGES, NQ, NV, NL, ROWS,
                         PS: tl.constexpr, H: tl.constexpr, HV: tl.constexpr, HL: tl.constexpr,
                         G: tl.constexpr, D: tl.constexpr, HAS_MASK: tl.constexpr, HAS_WIDTHS: tl.constexpr,
-                        HAS_VISUAL_BIAS: tl.constexpr, HAS_VALID: tl.constexpr,
+                        HAS_VISUAL_BIAS: tl.constexpr, HAS_VISUAL_HEAD_BIAS: tl.constexpr, HAS_VALID: tl.constexpr,
                         SEPARATE_QUERY: tl.constexpr, SPLIT_OUTPUT: tl.constexpr,
                         SPLITS: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr, BD: tl.constexpr):
     worker = tl.program_id(1).to(tl.int64)
@@ -97,6 +97,8 @@ def _paged_visual_local(Q, QVis, PK, PV, Slots, LK, LV, Mask, Valid, Widths,
             # Shift the visual partition once. Its mass and accumulator are
             # already measured relative to the visual maximum.
             maximum = maximum + visual_logit_bias
+        if HAS_VISUAL_HEAD_BIAS:
+            maximum = maximum + tl.load(VisHeadBias + h * VHB).to(tl.float32)
         if SPLIT_OUTPUT:
             # Only the value numerator splits. Keep the common running softmax
             # mass, then rescale the saved visual numerator by the final peak.
@@ -169,7 +171,7 @@ def _configured_launch():
 
 
 def paged_forward(q, pk, pv, slots, lk, lv, visibility, valid, scale, out, active_widths, visual_logit_bias, *,
-                  visual_query=None, visual_out=None):
+                  visual_query=None, visual_lse_bias=None, visual_out=None):
     batch, heads, nq, dim = q.shape
     pages, page_size, visual_heads, _ = pk.shape
     _, local_heads, nlocal, _ = lk.shape
@@ -187,16 +189,18 @@ def paged_forward(q, pk, pv, slots, lk, lv, visibility, valid, scale, out, activ
     mask_strides = (0, 0, 0) if visibility is None else visibility.stride()
     bd = max(16, triton.next_power_of_2(dim))
     visual_query_strides = (0, 0, 0, 0) if visual_query is None else visual_query.stride()
+    visual_lse_bias_stride = 0 if visual_lse_bias is None else visual_lse_bias.stride(0)
     with torch.cuda.device(q.device):
-        _paged_visual_local[grid](q, visual_query, pk, pv, slots, lk, lv, mask, valid, active_widths,
+        _paged_visual_local[grid](q, visual_query, visual_lse_bias, pk, pv, slots, lk, lv, mask, valid, active_widths,
                                   out, visual_out, parts, visual_parts, stats,
                                   scale, visual_logit_bias,
-                                  *q.stride(), *visual_query_strides, *pk.stride(), *pv.stride(),
+                                  *q.stride(), *visual_query_strides, visual_lse_bias_stride, *pk.stride(), *pv.stride(),
                                   *slots.stride(), *lk.stride(), *lv.stride(),
                                   *mask_strides, pages, nq, slots.size(1), nlocal, rows, PS=page_size, H=heads,
                                   HV=visual_heads, HL=local_heads, G=group, D=dim, HAS_MASK=visibility is not None,
                                   HAS_WIDTHS=active_widths is not None,
-                                  HAS_VISUAL_BIAS=visual_logit_bias != 0., HAS_VALID=valid is not None,
+                                  HAS_VISUAL_BIAS=visual_logit_bias != 0., HAS_VISUAL_HEAD_BIAS=visual_lse_bias is not None,
+                                  HAS_VALID=valid is not None,
                                   SEPARATE_QUERY=visual_query is not None, SPLIT_OUTPUT=visual_out is not None,
                                   SPLITS=splits, BM=bm, BN=bn, BD=bd, num_warps=4, num_stages=stages)
         if splits > 1:

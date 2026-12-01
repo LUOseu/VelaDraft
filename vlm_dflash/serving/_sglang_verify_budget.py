@@ -26,9 +26,15 @@ from .calibrated_verification import (
 VERIFY_WIDTH_ENV = "VELA_SGLANG_VERIFY_WIDTH_BY_VISUAL"
 VERIFY_CALIBRATION_ENV = "VELA_SGLANG_VERIFY_CALIBRATED_POLICY"
 VERIFY_ROOFLINE_ENV = "VELA_SGLANG_VERIFY_ROOFLINE_RIDGE_ROWS"
+VERIFY_ROOFLINE_AR_ENV = "VELA_SGLANG_VERIFY_ROOFLINE_AR_FALLBACK"
 VERIFY_ROOFLINE_ENTROPY_ENV = "VELA_SGLANG_VERIFY_ROOFLINE_VISUAL_ENTROPY"
+VERIFY_ROOFLINE_MIXED_EMA_ENV = "VELA_SGLANG_VERIFY_ROOFLINE_MIXED_EMA"
 REPLAY_POLICY_FORMAT = "sglang-native-width-policy-v3"
 REPLAY_GRAPH_POLICY_FORMAT = "sglang-native-width-policy-v4"
+
+_SHORT_DRAFTS = 3
+_LONG_DRAFTS = 5
+_PROBE_AFTER_ROUNDS = 8
 
 
 def replay_context_bucket(lengths, granularity):
@@ -68,16 +74,18 @@ class VerificationWidths:
 class RooflineVerification:
     ridge_rows: int
     visual_entropy: bool = False
+    ar_fallback: bool = False
+    mixed_ema: bool = False
 
     @classmethod
-    def parse(cls, value, *, visual_entropy=False):
+    def parse(cls, value, *, visual_entropy=False, ar_fallback=False, mixed_ema=False):
         try:
             ridge = int(value)
             if ridge < 1:
                 raise ValueError
         except ValueError as error:
             raise ValueError(f"{VERIFY_ROOFLINE_ENV} requires a positive measured verifier row count.") from error
-        return cls(ridge, visual_entropy)
+        return cls(ridge, visual_entropy, ar_fallback, mixed_ema)
 
     def compact_widths(self, batch, block):
         if batch * block <= self.ridge_rows:
@@ -86,6 +94,23 @@ class RooflineVerification:
         # shapes, the smaller bucket still reduces work relative to full width.
         preferences = (4, 3) if batch * 4 <= self.ridge_rows else (3, 4)
         return tuple(width for width in preferences if width < block)
+
+
+@dataclass
+class OnlineAcceptance:
+    ema: float | None = None
+    idle_rounds: int = 0
+
+    def observe(self, *, offered, accepted):
+        if offered == 0:
+            self.idle_rounds += 1
+            return
+        # Score the shared short prefix so cutting a wide offer to K=3
+        # does not artificially improve its acceptance estimate.
+        compared = min(offered, _SHORT_DRAFTS)
+        sample = min(accepted, compared) / compared
+        self.ema = sample if self.ema is None else 0.75 * self.ema + 0.25 * sample
+        self.idle_rounds = 0
 
 
 @dataclass(frozen=True)
@@ -311,13 +336,20 @@ class NativeCalibratedWidths:
         return self.feature_invariant_widths(profile) == (self.block_size,) * profile.batch_size
 
 
-def verification_policy(widths, policy_path, roofline_ridge=None, *, visual_entropy=False):
+def verification_policy(widths, policy_path, roofline_ridge=None, *, visual_entropy=False,
+                        ar_fallback=False, mixed_ema=False):
     if sum(value is not None for value in (widths, policy_path, roofline_ridge)) > 1:
         raise ValueError("Select one native verification-width policy.")
     if visual_entropy and roofline_ridge is None:
         raise ValueError("Visual entropy requires a Roofline verification row budget.")
+    if ar_fallback and roofline_ridge is None:
+        raise ValueError("Exact AR fallback requires a Roofline verification row budget.")
+    if mixed_ema and roofline_ridge is None:
+        raise ValueError("Mixed acceptance EMA requires a Roofline verification row budget.")
     if roofline_ridge is not None:
-        return RooflineVerification.parse(roofline_ridge, visual_entropy=visual_entropy)
+        return RooflineVerification.parse(
+            roofline_ridge, visual_entropy=visual_entropy, ar_fallback=ar_fallback, mixed_ema=mixed_ema,
+        )
     if policy_path is not None:
         return NativeCalibratedWidths.from_payload(json.loads(Path(policy_path).read_text()))
     return VerificationWidths.parse(widths)
@@ -387,6 +419,8 @@ class NativeVerifyBudget:
         self.capture_features = isinstance(policy, NativeCalibratedWidths)
         self.roofline = isinstance(policy, RooflineVerification)
         self.visual_entropy = self.roofline and policy.visual_entropy
+        self.mixed_ema = self.roofline and policy.mixed_ema
+        self.native_ar_fallback = self.roofline and (policy.ar_fallback or policy.mixed_ema)
         if self.capture_features and policy.uses_decode_replay != decode_replay:
             raise ValueError("Compact verifier execution differs from the native width policy.")
         if self.capture_features and graph_config is not None and policy.graph_config != graph_config:
@@ -399,6 +433,10 @@ class NativeVerifyBudget:
         self.profile_histogram = Counter()
         self.graph_budget_modes = Counter()
         self.roofline_decisions = Counter()
+        self.exact_ar_execution = Counter()
+        self.exact_ar_rows_by_batch = Counter()
+        self.mixed_ema_stats = Counter(skipped_requests=0, forwarded_requests=0, probes=0, mixed_batches=0)
+        self.mixed_ema_cohorts = Counter()
         self._graph_invariant_widths = {}
         self.clear()
         self.compacted_batches = self.mixed_batches = self.fallback_batches = 0
@@ -430,6 +468,7 @@ class NativeVerifyBudget:
         self.fixed_widths = None
         self.active_features = False
         self.first_slot_margins = None
+        self.planned_widths = None
 
     def verify_block_size(self, block):
         if isinstance(self.policy, NativeCalibratedWidths):
@@ -482,10 +521,65 @@ class NativeVerifyBudget:
         key = self.graphs.key_for_rows(batch, rows, block, pool.page_size)
         return self.graphs.availability(pool, key) is not None
 
+    def use_exact_ar(self, batch, block):
+        if self.mixed_ema:
+            return block > 1 and self.planned_widths == (1,) * batch
+        # The shortest Roofline verification bucket has three rows per request
+        # including the anchor, or the whole block for a smaller configured draft.
+        return self.roofline and self.policy.ar_fallback and min(3, block) * batch > self.policy.ridge_rows
+
+    def plan_mixed_batch(self, worker, requests):
+        batch, block = len(requests), worker.block_size
+        ridge = self.policy.ridge_rows
+        if batch * block <= ridge or block == 1:
+            self.planned_widths = (block,) * batch
+            return
+        short, long = min(_SHORT_DRAFTS, block - 1), min(_LONG_DRAFTS, block - 1)
+        spare = max(0, ridge - batch)
+        eligible = []
+        for row, request in enumerate(requests):
+            state = worker._vela_text.requests[request].acceptance
+            score = 0.5 if state.ema is None else state.ema
+            probe = state.idle_rounds >= _PROBE_AFTER_ROUNDS
+            if probe or score >= 0.25:
+                eligible.append((probe, state.idle_rounds, score, row))
+        # Give due probes a chance even if stronger requests keep the ridge full.
+        eligible.sort(key=lambda candidate: candidate[:3], reverse=True)
+        widths = [1] * batch
+        for _, _, score, row in eligible:
+            if spare < short:
+                break
+            offer = long if score >= 0.75 and spare >= long else short
+            widths[row] += offer
+            spare -= offer
+        self.planned_widths = tuple(widths)
+
+    def record_mixed_acceptance(self, worker, requests, commit_lens):
+        widths = self.planned_widths
+        if widths is None:
+            return
+        for request, width, committed in zip(requests, widths, commit_lens, strict=True):
+            state = worker._vela_text.requests[request].acceptance
+            self.mixed_ema_stats["skipped_requests"] += int(width == 1)
+            self.mixed_ema_stats["probes"] += int(width > 1 and state.idle_rounds >= _PROBE_AFTER_ROUNDS)
+            state.observe(offered=width - 1, accepted=committed - 1)
+        distinct = sorted({width - 1 for width in widths})
+        self.mixed_ema_stats["mixed_batches"] += int(len(distinct) > 1)
+        cohort = f"{len(widths)}:" + ",".join(map(str, distinct))
+        self.mixed_ema_cohorts[cohort] += 1
+
+    def record_exact_ar(self, batch, block, *, can_run_graph):
+        self.roofline_decisions["exact_ar"] += 1
+        self.exact_ar_execution["graph" if can_run_graph else "eager"] += 1
+        self.exact_ar_rows_by_batch[batch] += batch
+        self._record((1,) * batch, block)
+
     def widths_for_batch(self, worker, requests, *, pool=None):
         block = worker.block_size
         if self.roofline:
             batch = len(requests)
+            if self.mixed_ema:
+                return (block,) * batch if self.planned_widths is None else self.planned_widths
             widths = self.policy.compact_widths(batch, block)
             spare_rows = self.policy.ridge_rows - 3 * batch
             if (self.visual_entropy and block >= 4 and 0 < spare_rows < batch
@@ -551,7 +645,13 @@ class NativeVerifyBudget:
             "compact_target_graph": None if self.graphs is None else self.graphs.stats(),
             **({"roofline": {"hardware": self.hardware, "ridge_rows": self.policy.ridge_rows,
                             "visual_entropy": self.visual_entropy,
-                            "decisions": dict(self.roofline_decisions)}} if self.roofline else {}),
+                            "decisions": dict(self.roofline_decisions),
+                            **({"ar_fallback": self.policy.ar_fallback,
+                                "exact_ar_execution": dict(self.exact_ar_execution),
+                                "exact_ar_rows_by_batch": dict(self.exact_ar_rows_by_batch)}
+                               if self.native_ar_fallback else {}),
+                            **({"mixed_ema": {**self.mixed_ema_stats, "cohorts": dict(self.mixed_ema_cohorts)}}
+                               if self.mixed_ema else {})}} if self.roofline else {}),
         }
 
     def _record(self, widths, block):

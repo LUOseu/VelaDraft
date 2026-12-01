@@ -983,6 +983,10 @@ def build_parser() -> argparse.ArgumentParser:
                      help="Train the full drafter, shared Q only, or just the new bridge parameters")
     opd.add_argument("--pavb-distill", action="store_true",
                      help="Fit bridge-only visual outputs to projected KV at the same supervised anchors")
+    opd.add_argument("--pavb-visual-lse-bias", action="store_true",
+                     help="Train a zero-initialized per-query-head visual softmax bias")
+    opd.add_argument("--pavb-key-bridge", action="store_true",
+                     help="Train an identity-initialized rotary-compatible visual key bridge on queries")
     opd.add_argument("--set", action="append", default=[])
     opd.set_defaults(func=cmd_train_opd)
 

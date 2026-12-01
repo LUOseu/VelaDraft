@@ -25,7 +25,8 @@ class _BorrowedVisualRound:
     frozen_prefix: tuple[torch.Tensor, torch.Tensor] | None = None
     visual_query_rope: tuple[torch.Tensor, torch.Tensor] | None = None
 
-    def _frozen_attention(self, index, q, local_k, local_v, *, visual_query=None, return_components=False):
+    def _frozen_attention(self, index, q, local_k, local_v, *, visual_query=None, visual_lse_bias=None,
+                          return_components=False):
         from ..dflash.visual_sharded_attention import visual_sharded_attention
 
         cutoffs, positions = self.frozen_prefix
@@ -35,23 +36,24 @@ class _BorrowedVisualRound:
         output = visual_sharded_attention(
             q[0], cutoffs, keys, values, positions, local_k[0], local_v[0], self.visibility,
             fused_visual=True, visual_query=None if visual_query is None else visual_query[0],
-            return_components=return_components,
+            visual_lse_bias=visual_lse_bias, return_components=return_components,
         )
         return tuple(t.unsqueeze(0) for t in output) if return_components else output.unsqueeze(0)
 
-    def attend_components(self, index, q, local_k, local_v, scale, *, visual_query=None):
+    def attend_components(self, index, q, local_k, local_v, scale, *, visual_query=None, visual_lse_bias=None):
         pk, pv = self.pages[index]
         bias = self.visual_logit_biases[index] if self.visual_logit_biases is not None else 0.
         if self.frozen_prefix is not None:
             return self._frozen_attention(
-                index, q, local_k, local_v, visual_query=visual_query, return_components=True,
+                index, q, local_k, local_v, visual_query=visual_query, visual_lse_bias=visual_lse_bias,
+                return_components=True,
             )
         if not self.materialize_reference:
             if self.visibility is not None:
                 raise ValueError("Per-query borrowed visibility requires materialized attention.")
             return _resolved_visual_kv_attention(
                 q, pk, pv, self.slots, local_k, local_v, scale=scale, visual_logit_bias=bias,
-                visual_query=visual_query, return_components=True,
+                visual_query=visual_query, visual_lse_bias=visual_lse_bias, return_components=True,
             )
         visual_mask, local_mask = None, None
         if self.visibility is not None:
@@ -60,7 +62,8 @@ class _BorrowedVisualRound:
             )
         return _reference(
             q, pk.detach(), pv.detach(), self.slots, local_k, local_v, local_mask, scale, bias,
-            visual_query=visual_query, visual_visibility=visual_mask, return_components=True,
+            visual_query=visual_query, visual_visibility=visual_mask, visual_lse_bias=visual_lse_bias,
+            return_components=True,
         )
 
     def attend(self, index, q, local_k, local_v, scale):

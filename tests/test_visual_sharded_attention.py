@@ -271,3 +271,53 @@ def test_bf16_visual_shard_state_matches_fp32_output_lse_and_gradients(gradients
         assert torch.isfinite(result).all()
         relative_l2 = torch.linalg.vector_norm((result - reference).float()) / reference.float().norm()
         assert relative_l2 < 0.008
+
+
+def _kv_exchange_subgroup_case(rank, rendezvous):
+    from vlm_dflash.dflash.visual_sharded_attention import visual_sharded_attention
+
+    torch.set_num_threads(1)
+    dist.init_process_group("gloo", init_method="file://" + rendezvous, rank=rank, world_size=2,
+                            timeout=timedelta(seconds=12))
+    try:
+        group = dist.new_group([0, 1])
+        generator = torch.Generator().manual_seed(731)
+
+        def tensor(heads, rows):
+            return torch.randn(heads, rows, 8, dtype=torch.float64, generator=generator).requires_grad_()
+
+        # Rank 0 has all queries and no visual rows. Rank 1 has no queries but
+        # owns the keys and must receive the derivative from rank 0.
+        q = [tensor(4, 3), tensor(4, 0)]
+        k, v = ([tensor(2, 0), tensor(2, 3)] for _ in range(2))
+        local_k, local_v = ([tensor(2, 2), tensor(2, 2)] for _ in range(2))
+        positions = [torch.empty(0, dtype=torch.long), torch.tensor([5, 1, 3])]
+        cutoff = [torch.tensor([0, 3, 9]), torch.empty(0, dtype=torch.long)]
+        mask = [torch.tensor([[False, False], [True, False], [True, True]]), torch.empty(0, 2, dtype=torch.bool)]
+        inputs = (q, k, v, local_k, local_v)
+        expected = [_dense(q[i], torch.cat((*k, local_k[i]), 1), torch.cat((*v, local_v[i]), 1),
+                           torch.cat((torch.cat(positions)[None] < cutoff[i][:, None], mask[i]), -1))
+                    for i in range(2)]
+        actual = visual_sharded_attention(q[rank], cutoff[rank], k[rank], v[rank], positions[rank],
+                                          local_k[rank], local_v[rank], mask[rank], group=group,
+                                          exchange="kv")
+        local_inputs = [x[rank] for x in inputs]
+        reference_loss = sum(x.square().sum() for x in expected)
+        local_loss = actual.square().sum()
+        want_grads = torch.autograd.grad(reference_loss, local_inputs, retain_graph=True)
+        got_grads = torch.autograd.grad(local_loss, local_inputs, retain_graph=True)
+        torch.testing.assert_close(actual, expected[rank], atol=1e-10, rtol=1e-9)
+        torch.testing.assert_close(got_grads, want_grads, atol=1e-10, rtol=1e-9)
+        # Restrict what each rank differentiates. The rank asking only for
+        # dQ must still send the visual gradient to the KV owner's backward.
+        one_input = local_inputs[rank]
+        got, = torch.autograd.grad(local_loss, one_input)
+        want, = torch.autograd.grad(reference_loss, one_input)
+        torch.testing.assert_close(got, want, atol=1e-10, rtol=1e-9)
+    finally:
+        dist.destroy_process_group()
+
+
+@pytest.mark.skipif(not dist.is_gloo_available(), reason="Requires Gloo")
+def test_kv_exchange_retains_remote_gradients_on_idle_query_rank(tmp_path):
+    mp.spawn(_kv_exchange_subgroup_case, args=(str(tmp_path / "gloo"),), nprocs=2, join=True)

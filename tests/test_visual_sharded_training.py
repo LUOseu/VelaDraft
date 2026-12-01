@@ -12,7 +12,65 @@ from vlm_dflash.dflash.draft_model import Qwen3DFlashDraftModel
 from vlm_dflash.dflash.trainer_core import DFlashTrainerModule
 
 
-def _two_rank_training(rank, rendezvous):
+def test_frozen_visual_shard_preserves_forward_and_only_stops_visual_kv_grad(monkeypatch):
+    from scripts.train_visual_sharded import _synthetic_shard
+    from types import SimpleNamespace
+    from vlm_dflash.dflash.visual_sharded_training import _sharded_forward
+
+    config = Qwen3Config(vocab_size=65, hidden_size=32, intermediate_size=48, num_hidden_layers=1,
+                         num_attention_heads=4, num_key_value_heads=2, head_dim=8, num_target_layers=1,
+                         block_size=4, dflash_config={"mask_token_id": 64, "target_layer_ids": [0]})
+    config._attn_implementation = "sdpa"
+    draft = Qwen3DFlashDraftModel(config).train()
+    embed = torch.nn.Embedding(65, 32).requires_grad_(False)
+    batch = _synthetic_shard(SimpleNamespace(visual_rows=9, anchors=2, seed=419), draft, 0, 1, torch.device("cpu"))
+    positions = batch.anchors[:, None] + torch.arange(draft.block_size)
+    observed = []
+
+    def attention(q, cutoffs, vk, vv, visual_pos, lk, lv, visibility, **kwargs):
+        observed.append((q, vk, vv, lk, lv))
+        return q + (vk.sum() + vv.sum() + lk.sum() + lv.sum()) * .001
+
+    monkeypatch.setattr("vlm_dflash.dflash.draft_model.visual_sharded_attention", attention)
+    normal = _sharded_forward(draft, batch, embed, positions, 8)
+    frozen = _sharded_forward(draft, batch, embed, positions, 8, frozen_visual_kv=True)
+    torch.testing.assert_close(frozen, normal, rtol=0, atol=0)
+    assert all(tensor.requires_grad for tensor in observed[0])
+    assert [tensor.requires_grad for tensor in observed[1]] == [True, False, False, True, True]
+
+
+def test_native_visual_shard_bypasses_context_projection_and_passes_frozen_donor(monkeypatch):
+    from scripts.train_visual_sharded import _synthetic_shard
+    from types import SimpleNamespace
+    from vlm_dflash.dflash.visual_sharded_training import _sharded_forward, _validate_batch
+
+    config = Qwen3Config(vocab_size=65, hidden_size=32, intermediate_size=48, num_hidden_layers=1,
+                         num_attention_heads=4, num_key_value_heads=2, head_dim=8, num_target_layers=1,
+                         block_size=4, dflash_config={"mask_token_id": 64, "target_layer_ids": [0],
+                         "spatial_rope_enabled": True, "spatial_rope_sections": [2, 1, 1]})
+    config._attn_implementation = "sdpa"
+    draft = Qwen3DFlashDraftModel(config).train()
+    embed = torch.nn.Embedding(65, 32).requires_grad_(False)
+    batch = _synthetic_shard(SimpleNamespace(visual_rows=9, anchors=2, seed=419), draft, 0, 1, torch.device("cpu"))
+    donor = tuple(torch.randn(batch.visual_positions.numel(), 2, 8) for _ in range(2))
+    batch = replace(batch, visual_hidden=None, native_visual_kv=(donor,))
+    lengths = []
+    draft.layers[0].self_attn.k_proj.register_forward_pre_hook(lambda _, args: lengths.append(args[0].size(1)))
+
+    def attention(q, cutoffs, vk, vv, visual_pos, lk, lv, visibility, **kwargs):
+        for got, expected in zip((vk, vv), donor, strict=True):
+            assert got.data_ptr() == expected.data_ptr() and not got.requires_grad
+        assert lk.requires_grad and lv.requires_grad and kwargs["visual_query"].requires_grad
+        assert lk.shape[1] == batch.text_positions.numel() + batch.anchors.numel() * draft.block_size
+        return q
+
+    monkeypatch.setattr("vlm_dflash.dflash.draft_model.visual_sharded_attention", attention)
+    _validate_batch(draft, batch)
+    _sharded_forward(draft, batch, embed, batch.anchors[:, None] + torch.arange(draft.block_size), 8)
+    assert lengths == [batch.text_positions.numel(), batch.anchors.numel() * draft.block_size]
+
+
+def _two_rank_training(rank, rendezvous, exchange, overlap=False):
     from vlm_dflash.dflash.visual_sharded_training import (
         VisualShardedBatch,
         visual_sharded_train_step,
@@ -150,7 +208,12 @@ def _two_rank_training(rank, rendezvous):
                 loss_decay_gamma=gamma,
                 visual_chunk_rows=2,
                 ce_chunk_rows=2,
+                visual_exchange=exchange,
+                grad_bucket_bytes=512 if overlap else 0,
+                overlap_gradients=overlap,
             )
+            if overlap:
+                assert actual.gradient_sync.overlapped_calls > 0
             assert (
                 projected_rows
                 == [
@@ -161,7 +224,7 @@ def _two_rank_training(rank, rendezvous):
             )
             assert all(
                 layer.self_attn.last_attention_backend_info["effective_backend"]
-                == "visual_sharded"
+                == ("visual_kv_exchange" if exchange == "kv" else "visual_sharded")
                 for layer in draft.layers
             )
             torch.testing.assert_close(actual.loss, expected.loss, rtol=2e-6, atol=2e-6)
@@ -204,12 +267,13 @@ def _two_rank_training(rank, rendezvous):
 @pytest.mark.skipif(
     not dist.is_available() or not dist.is_gloo_available(), reason="Requires Gloo"
 )
+@pytest.mark.parametrize("exchange,overlap", [("query", False), ("kv", False), ("query", True)])
 def test_visual_sharded_model_gradients_and_adamw_updates_match_dense_training(
-    tmp_path,
+    tmp_path, exchange, overlap,
 ):
     mp.spawn(
         _two_rank_training,
-        args=((tmp_path / "rendezvous").as_uri(),),
+        args=((tmp_path / "rendezvous").as_uri(), exchange, overlap),
         nprocs=2,
         join=True,
     )
@@ -289,7 +353,7 @@ def test_independent_context_groups_use_global_token_weighted_adamw(tmp_path):
     mp.spawn(_two_context_groups_training, args=((tmp_path / "rendezvous").as_uri(),), nprocs=4, join=True)
 
 
-def _bf16_master_training(rank, rendezvous):
+def _bf16_master_training(rank, rendezvous, overlap):
     from types import SimpleNamespace
     from unittest.mock import patch
 
@@ -333,6 +397,7 @@ def _bf16_master_training(rank, rendezvous):
                 actual = visual_sharded_train_step(
                     draft, batch, opt, embed_tokens=embed, lm_head=head, master_parameters=masters,
                     ce_chunk_rows=3, visual_chunk_rows=3, grad_bucket_bytes=4096,
+                    overlap_gradients=overlap,
                 )
             assert actual.loss.dtype == torch.float32 and torch.isfinite(actual.loss)
             assert actual.gradient_sync.input_bytes == sum(p.numel() * 4 for p in compute)
@@ -353,8 +418,9 @@ def _bf16_master_training(rank, rendezvous):
 
 
 @pytest.mark.skipif(not dist.is_available() or not dist.is_gloo_available(), reason="Requires Gloo")
-def test_bf16_sharded_training_reduces_gradients_and_updates_masters_in_fp32(tmp_path):
-    mp.spawn(_bf16_master_training, args=((tmp_path / "rendezvous").as_uri(),), nprocs=2, join=True)
+@pytest.mark.parametrize("overlap", [False, True])
+def test_bf16_sharded_training_reduces_gradients_and_updates_masters_in_fp32(tmp_path, overlap):
+    mp.spawn(_bf16_master_training, args=((tmp_path / "rendezvous").as_uri(), overlap), nprocs=2, join=True)
 
 
 def test_offline_visual_shard_selects_owned_rows_before_layer_reorder():
