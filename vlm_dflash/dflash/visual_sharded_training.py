@@ -119,8 +119,14 @@ class _LayerGradReducer:
 
     def _launch(self, index):
         bucket = self.buckets[index]
-        grads = [src.grad.reshape(-1).to(dtype=dest.dtype) for src, dest in bucket]
-        packed = grads[0] if len(grads) == 1 else torch.cat(grads)
+        grads = [src.grad.reshape(-1) for src, _ in bucket]
+        dtype = bucket[0][1].dtype
+        if len(grads) == 1:
+            packed = grads[0].to(dtype=dtype)
+        else:
+            # Concatenation casts each gradient into the collective buffer.
+            packed = grads[0].new_empty((sum(grad.numel() for grad in grads),), dtype=dtype)
+            torch.cat(grads, out=packed)
         work = _reduce_parameter_bucket(packed, async_op=True)
         self.pending[index] = packed, work
 

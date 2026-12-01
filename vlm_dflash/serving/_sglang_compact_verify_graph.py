@@ -3,7 +3,6 @@
 from collections import Counter
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
-from itertools import accumulate
 
 import torch
 
@@ -52,6 +51,7 @@ def stage_compact_rows(captured, current, widths, offsets, page_size):
     captured.mrope_positions[:, :active].copy_(current.mrope_positions)
     captured.req_pool_indices.copy_(current.req_pool_indices)
     captured.seq_lens.copy_(current.seq_lens)
+    offsets.copy_(current.spec_info.ragged_verify_layout.qo_indptr_device)
     if padding:
         # The native page allocator reserves page zero. Use one slot per
         # dummy query, and append those queries after the live causal suffix.
@@ -59,7 +59,7 @@ def stage_compact_rows(captured, current, widths, offsets, page_size):
         captured.positions[active:].zero_()
         captured.mrope_positions[:, active:].zero_()
         torch.arange(padding, out=captured.out_cache_loc[active:])
-    offsets.copy_(offsets.new_tensor([0, *accumulate(widths[:-1]), bucket]))
+        offsets[-1].fill_(bucket)
 
 
 def validate_compact_triton(backend):
