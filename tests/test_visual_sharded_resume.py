@@ -1,6 +1,8 @@
 import json
 import os
 from pathlib import Path
+import shutil
+import socket
 import subprocess
 import sys
 
@@ -38,6 +40,54 @@ def test_failed_atomic_save_preserves_previous_state(tmp_path, monkeypatch):
         _atomic_save({"step": 2}, path)
     assert torch.load(path, weights_only=True) == {"step": 1}
     assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.skipif(not dist.is_available() or not dist.is_gloo_available(), reason="Requires Gloo")
+def test_native_borrowed_capture_runs_the_two_rank_cli_with_compact_disk_dtypes(tmp_path):
+    from tests.test_multifidelity_control import _fixture, disk_control
+    from vlm_dflash.dflash.borrowed_features import BorrowedFeatureDataset, write_borrowed_feature_sample
+
+    paths, _ = disk_control.__wrapped__(tmp_path)
+    parent = torch.load(paths.checkpoint, weights_only=False)
+    cfg = _fixture()[0].draft_model.config.to_dict()
+    cfg["dflash_config"].update(spatial_rope_enabled=True, spatial_rope_mode="replace",
+                               spatial_rope_sections=[3, 3, 2], spatial_rope_interleaved=True)
+    parent.update(format="vlm-dflash-ckpt-v1", attention_backend="sdpa", draft_config=cfg)
+    torch.save(parent, paths.checkpoint)
+    manifest = json.loads((paths.features / "manifest.json").read_text())
+    sample = torch.load(paths.features / "shard_000.pt", weights_only=False)["samples"][0]
+    index = json.loads((paths.features / "index.jsonl").read_text().splitlines()[0])
+    visual = torch.arange(2, 6)
+    text = torch.arange(sample["input_ids"].numel())
+    text = text[~torch.isin(text, visual)]
+    native = tmp_path / "native"
+    native.mkdir()
+    shutil.copyfile(paths.features / "target_head.pt", native / "target_head.pt")
+    donors = list(range(cfg["num_hidden_layers"]))
+    write_borrowed_feature_sample(native, {
+        "sample_id": index["sample_id"], "input_ids": sample["input_ids"].int(), "loss_mask": sample["loss_mask"].bool(),
+        "position3": sample["position3"].int(), "prompt_len": index["prompt_len"], "answer_len": index["answer_len"],
+        "text_positions": text, "text_hidden": sample["hidden"][text].contiguous(), "visual_positions": visual,
+        "visual_kv": {layer: tuple(torch.randn(len(visual), cfg["num_key_value_heads"], cfg["head_dim"])
+                                   for _ in range(2)) for layer in donors},
+    }, {**manifest, "borrowed_layer_ids": donors, "hidden_size": json.loads(paths.contract.read_text())["text"]["hidden_size"],
+        "capture_layer_ids": manifest.get("capture_layer_ids", manifest["draft_layer_ids"])}, visual_shards=4)
+    with socket.socket() as gate:
+        gate.bind(("127.0.0.1", 0))
+        port = gate.getsockname()[1]
+    out = tmp_path / "native-output"
+    completed = subprocess.run([
+        sys.executable, "-m", "torch.distributed.run", "--master-addr", "127.0.0.1", "--master-port", str(port),
+        "--nproc-per-node", "2", "scripts/train_visual_sharded.py", "--backend", "gloo",
+        "--features", str(native), "--contract", str(paths.contract), "--checkpoint", str(paths.checkpoint),
+        "--native-borrowed-kv", "--steps", "1", "--anchors", "4", "--profile-phases", "--no-save-weights", "--out", str(out),
+    ], cwd=Path(__file__).resolve().parents[1], env={**os.environ, "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"},
+        capture_output=True, text=True, timeout=90)
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    summary = json.loads((out / "train_summary.json").read_text())
+    assert summary["feature_digest"] == BorrowedFeatureDataset(native).digest
+    assert summary["native_borrowed_kv"] and summary["updated_draft"]
+    assert summary["visual_rows_per_rank"] == [2, 2]
 
 
 def test_length_schedule_keeps_ties_and_the_partial_window():

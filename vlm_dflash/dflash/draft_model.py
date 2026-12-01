@@ -399,6 +399,7 @@ class Qwen3DFlashAttention(nn.Module):
         weight = self.q_proj.weight
         self.pavb = PostAttentionValueBridge(
             settings["mode"], config.num_attention_heads, self.head_dim, config.hidden_size,
+            visual_lse_bias=settings.get("visual_lse_bias", False), key_bridge=settings.get("key_bridge", False),
         ).to(weight)
         if settings["separate_query"]:
             self.pavb_query = nn.Linear(
@@ -514,8 +515,12 @@ class Qwen3DFlashAttention(nn.Module):
                     visual_q = self.pavb_query(hidden_states).view(bsz, q_len, self.config.num_attention_heads, self.head_dim)
                     visual_q = self.pavb_query_norm(visual_q).transpose(1, 2)
                     visual_q, _ = apply_rotary_pos_emb(visual_q, visual_q, *borrowed_visual_kv.visual_query_rope)
+                if self.pavb.key_bridge is not None:
+                    visual_q = self.pavb.transform_visual_query((q if visual_q is None else visual_q).transpose(1, 2))
+                    visual_q = visual_q.transpose(1, 2)
                 local, visual = borrowed_visual_kv.attend_components(
                     self.layer_idx, q, k, v, self.scaling, visual_query=visual_q,
+                    visual_lse_bias=self.pavb.visual_lse_bias,
                 )
                 self.last_attention_backend_info = backend_info
                 self.attention_runtime_stats.record(backend_info)
@@ -524,20 +529,38 @@ class Qwen3DFlashAttention(nn.Module):
                 return self.pavb.combine(local, visual, self.o_proj), attn_weights
             attn_output = borrowed_visual_kv.attend(self.layer_idx, q, k, v, self.scaling).transpose(1, 2).contiguous()
         elif isinstance(attention_mask, VisualShardSpec):
-            visual_rows = attention_mask.visual_positions.numel()
+            native = attention_mask.native_visual_kv
+            visual_query = None
+            if native is None:
+                visual_rows = attention_mask.visual_positions.numel()
+                visual_k, visual_v = k[0, :, :visual_rows], v[0, :, :visual_rows]
+                if attention_mask.frozen_visual_kv:
+                    # Match projected forward values and isolate visual K/V backward.
+                    visual_k, visual_v = visual_k.detach(), visual_v.detach()
+            else:
+                if multimodal_position_embeddings is None:
+                    raise ValueError("Native borrowed visual shards require spatial query coordinates.")
+                donor_k, donor_v = native[self.layer_idx]
+                visual_k, visual_v = donor_k.transpose(0, 1), donor_v.transpose(0, 1)
+                visual_rows = 0  # all projected rows are text or noise
+                visual_query = spatial_q[0]
             attn_output = visual_sharded_attention(
-                q[0], attention_mask.cutoffs, k[0, :, :visual_rows], v[0, :, :visual_rows],
+                q[0], attention_mask.cutoffs, visual_k, visual_v,
                 attention_mask.visual_positions, k[0, :, visual_rows:], v[0, :, visual_rows:],
                 attention_mask.local_visibility, group=attention_mask.group, chunk_rows=attention_mask.chunk_rows,
-                fused_visual=attention_mask.fused_visual,
+                fused_visual=attention_mask.fused_visual, exchange=attention_mask.exchange,
+                visual_query=visual_query,
             )
             attn_output = attn_output.transpose(0, 1).unsqueeze(0).contiguous()
             attn_weights = None
             backend_info = {
                 "requested_backend": "visual_sharded",
-                "effective_backend": "visual_sharded",
-                "chunks": max(1, (visual_rows + attention_mask.chunk_rows - 1) // attention_mask.chunk_rows),
-                "activation_checkpointing": torch.is_grad_enabled(),
+                "effective_backend": ("visual_sharded_native_borrowed" if native is not None else
+                                      "visual_kv_exchange" if attention_mask.exchange == "kv" else "visual_sharded"),
+                "chunks": 1 if attention_mask.exchange == "kv" else max(
+                    1, (attention_mask.visual_positions.numel() + attention_mask.chunk_rows - 1) // attention_mask.chunk_rows,
+                ),
+                "activation_checkpointing": attention_mask.exchange == "query" and torch.is_grad_enabled(),
                 "fallback_reason": None,
             }
         elif isinstance(attention_mask, TriAttentionSpec):

@@ -19,13 +19,14 @@ def _valid_requests(slots, capacity):
 
 
 def _reference(q, key_pages, value_pages, slots, local_k, local_v, visibility, scale, visual_logit_bias, *,
-               visual_query=None, visual_visibility=None, return_components=False):
+               visual_query=None, visual_visibility=None, visual_lse_bias=None, return_components=False):
     acc = torch.float64 if q.dtype == torch.float64 else torch.float32
     bsz, heads, nq, dim = q.shape
     pagelen, visual_heads = key_pages.shape[1:3]
     local_heads, nlocal = local_k.shape[1:3]
     result, visual_result = [], []
     q_visual = q if visual_query is None else visual_query
+    head_bias = None if visual_lse_bias is None else visual_lse_bias.to(acc)[:, None, None]
     for b in range(bsz):
         ids = slots[b][slots[b] >= 0].long()
         if not len(ids) and not nlocal:
@@ -39,6 +40,8 @@ def _reference(q, key_pages, value_pages, slots, local_k, local_v, visibility, s
         v_scores = torch.einsum("hgqd,khd->hgqk", vq, visual_k).reshape(heads, nq, len(ids)) * scale
         if visual_logit_bias:
             v_scores = v_scores + visual_logit_bias
+        if head_bias is not None:
+            v_scores = v_scores + head_bias
         if visual_visibility is not None:
             v_scores = v_scores.masked_fill(~visual_visibility[b], -torch.inf)
         l_scores = torch.einsum("hgqd,hkd->hgqk", lq, local_k[b].to(acc)).reshape(heads, nq, nlocal) * scale
@@ -62,7 +65,7 @@ def _reference(q, key_pages, value_pages, slots, local_k, local_v, visibility, s
 
 def shared_visual_kv_attention(query, key_pages, value_pages, visual_slot_ids, local_key, local_value, *,
                                local_visibility=None, scale=None, out=None, active_widths=None, visual_logit_bias=0.,
-                               visual_query=None, return_components=False):
+                               visual_query=None, visual_lse_bias=None, return_components=False):
     """Inference primitive returning [B,Hq,Q,D].
 
     ``key_pages`` and ``value_pages`` are the target's live [pages,page_size,Hv,D]
@@ -78,6 +81,8 @@ def shared_visual_kv_attention(query, key_pages, value_pages, visual_slot_ids, l
     block). The two segments share one softmax. A fully masked query returns zero.
     ``visual_logit_bias`` adds a finite scalar to each visible visual logit
     after attention scaling, before the joint softmax.
+    Optional ``visual_lse_bias`` is a floating-point [Hq] tensor that shifts
+    the visual segment's log-normalizer once per query head.
 
     A separate ``visual_query`` is optional and scores only the visual segment.
     With ``return_components=True``, the return value is (local, visual), each
@@ -94,13 +99,15 @@ def shared_visual_kv_attention(query, key_pages, value_pages, visual_slot_ids, l
     return _shared_visual_kv_attention(
         query, key_pages, value_pages, visual_slot_ids, local_key, local_value,
         local_visibility=local_visibility, scale=scale, out=out, active_widths=active_widths,
-        visual_logit_bias=visual_logit_bias, visual_query=visual_query, return_components=return_components,
+        visual_logit_bias=visual_logit_bias, visual_query=visual_query, visual_lse_bias=visual_lse_bias,
+        return_components=return_components,
     )
 
 
 def _shared_visual_kv_attention(query, key_pages, value_pages, visual_slot_ids, local_key, local_value, *,
                                 local_visibility=None, scale=None, out=None, active_widths=None,
-                                visual_logit_bias=0., visual_query=None, return_components=False, resolved_slots=False):
+                                visual_logit_bias=0., visual_query=None, visual_lse_bias=None,
+                                return_components=False, resolved_slots=False):
     q, pk, pv, slots, lk, lv = query, key_pages, value_pages, visual_slot_ids, local_key, local_value
     if q.ndim != 4 or pk.ndim != 4 or lk.ndim != 4 or pk.shape != pv.shape or lk.shape != lv.shape:
         raise ValueError("expected rank-four query and matching pairs of paged and local K/V")
@@ -120,6 +127,10 @@ def _shared_visual_kv_attention(query, key_pages, value_pages, visual_slot_ids, 
         if visual_query.shape != q.shape or visual_query.dtype != q.dtype:
             raise ValueError("visual_query must match the query's shape and dtype")
         inputs += (visual_query,)
+    if visual_lse_bias is not None:
+        if visual_lse_bias.shape != (heads,) or not visual_lse_bias.is_floating_point():
+            raise ValueError("visual_lse_bias must be floating point [Hq]")
+        inputs += (visual_lse_bias,)
     if active_widths is not None:
         if (not q.is_cuda or active_widths.shape != (2,) or active_widths.dtype != torch.int32
                 or not active_widths.is_contiguous()):
@@ -169,10 +180,12 @@ def _shared_visual_kv_attention(query, key_pages, value_pages, visual_slot_ids, 
         from ._shared_visual_kv_triton import paged_forward
 
         paged_forward(q, pk, pv, slots, lk, lv, local_visibility, valid, float(scale), out, active_widths,
-                      float(visual_logit_bias), visual_query=visual_query, visual_out=visual_out)
+                      float(visual_logit_bias), visual_query=visual_query, visual_lse_bias=visual_lse_bias,
+                      visual_out=visual_out)
     else:
         reference = _reference(q, pk, pv, slots, lk, lv, local_visibility, float(scale), float(visual_logit_bias),
-                               visual_query=visual_query, return_components=return_components)
+                               visual_query=visual_query, visual_lse_bias=visual_lse_bias,
+                               return_components=return_components)
         if return_components:
             local, visual = reference
             out.copy_(local)

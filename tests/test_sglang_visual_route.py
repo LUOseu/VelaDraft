@@ -4,7 +4,7 @@ import pytest
 import torch
 
 from vlm_dflash.serving._sglang_visual_route import (
-    committed_query_rows, NativeVisualRouter, select_visual_positions, VisualRoute,
+    committed_query_rows, NativeVisualRouter, PageRouteState, select_visual_positions, VisualRoute,
 )
 
 
@@ -41,7 +41,11 @@ def test_page_route_config_uses_stride_budget_and_validates_refresh_parameters()
             VisualRoute.parse(invalid)
 
 
-def test_page_route_matches_dense_summaries_across_fragmented_hnd_pages_and_request_order():
+@pytest.mark.parametrize(("route_setting", "refresh_rounds"), [
+    ("page-summary:8:0:64", 1),
+    ("page-summary:8:0:64:8:0.8:cooldown", 8),
+])
+def test_page_route_matches_dense_summaries_across_fragmented_hnd_pages_and_request_order(route_setting, refresh_rounds):
     from vlm_dflash.page_summary_route import VisualPageSummary
 
     queries = torch.Generator().manual_seed(42)
@@ -63,7 +67,7 @@ def test_page_route_matches_dense_summaries_across_fragmented_hnd_pages_and_requ
     batch.reqs = [NS(origin_input_ids=range(length)) for length in batch.seq_lens.tolist()]
     requests = [NS(visual_positions=tuple(positions.tolist()), prefix_len=length, page_route=None)
                 for positions, length in zip((short_positions, torch.empty(0), long_positions), batch.seq_lens.tolist())]
-    route = VisualRoute.parse("page-summary:8:0:64")
+    route = VisualRoute.parse(route_setting)
     router = NativeVisualRouter(route, 0)
     router.scale = 0.5
     q = torch.randn(3, 4, 4, generator=queries, dtype=torch.bfloat16)
@@ -76,7 +80,8 @@ def test_page_route_matches_dense_summaries_across_fragmented_hnd_pages_and_requ
     long_budget = route.budget(long_positions.numel())
 
     # The native scheduler can reorder entries between prefill and commits.
-    router.commit_page_queries([requests[2], requests[0]], torch.stack((-q[2], q[0])), [2, 2])
+    for _ in range(refresh_rounds):
+        router.commit_page_queries([requests[2], requests[0]], torch.stack((-q[2], q[0])), [2, 2])
     got = router.select_batch(runner, batch, requests)
     torch.testing.assert_close(got[0, :short_budget], short_summary.select(q[0], short_budget, scale=0.5))
     assert (got[0, short_budget:] == -1).all() and (got[1] == -1).all()
@@ -103,6 +108,79 @@ def test_interval_only_route_ignores_rejections_and_query_changes_until_eighth_r
     assert state.rounds_since_refresh == 0
     with pytest.raises(ValueError, match="VELA_SGLANG_VISUAL_ROUTE"):
         VisualRoute.parse("page-summary:32:33:64:8:0.4:interval")
+
+
+def test_cooldown_page_route_config_requires_eight_rounds_and_an_explicit_drift_threshold():
+    route = VisualRoute.parse("page-summary:32:33:64:8:0.8:cooldown")
+    assert route.budget(37_632) == 1_176
+    stats = NativeVisualRouter(route, 33).page_summary_stats()
+    assert not stats["refresh_on_acceptance"]
+    assert stats["cooldown_min_rounds"] == 8
+    assert stats["cooldown_max_rounds"] == 16
+    assert stats["cooldown_ema_alpha"] == 0.25
+    for invalid in (
+        "page-summary:32:cooldown", "page-summary:32:33:64:7:0.8:cooldown",
+        "page-summary:32:33:64:8:-1:cooldown", "attention:32:33:cooldown",
+        "page-summary:32:33:64:8:-1:interval:cooldown",
+    ):
+        with pytest.raises(ValueError, match="VELA_SGLANG_VISUAL_ROUTE"):
+            VisualRoute.parse(invalid)
+
+
+def test_cooldown_uses_smoothed_drift_after_eight_rounds_and_forces_at_sixteen(monkeypatch):
+    router = NativeVisualRouter(VisualRoute.parse("page-summary:32:33:64:8:0.8:cooldown"), 33)
+    steady_query = torch.tensor([[1.0, 0.0]])
+    moved_query = torch.tensor([[0.0, 1.0]])
+    stable = NS(page_route=PageRouteState(None, torch.tensor([1]), steady_query.clone()))
+    moving = NS(page_route=PageRouteState(None, torch.tensor([2]), steady_query.clone()))
+    unscored = NS(page_route=PageRouteState(None, torch.tensor([3]), None))
+    refreshed = []
+    monkeypatch.setattr(router, "_select_page_route", lambda state, query, _: refreshed.append((state, query.clone())))
+
+    for _ in range(7):
+        router.commit_page_queries([stable, moving, unscored],
+                                   torch.stack((steady_query, steady_query, moved_query)), [1, 1, 1])
+    router.commit_page_queries([moving, stable], torch.stack((moved_query, steady_query)), [1, 1])
+    assert not refreshed
+    torch.testing.assert_close(moving.page_route.ema_query, torch.tensor([[0.75, 0.25]]))
+    router.commit_page_queries([stable, moving], torch.stack((steady_query, moved_query)), [1, 1])
+    assert len(refreshed) == 1 and refreshed[0][0] is moving.page_route
+    torch.testing.assert_close(refreshed[0][1], moved_query)
+    assert moving.page_route.rounds_since_refresh == 0
+    assert unscored.page_route.rounds_since_refresh == 0
+
+    for _ in range(6):
+        router.commit_page_queries([moving, stable], torch.stack((steady_query, steady_query)), [1, 1])
+    assert len(refreshed) == 1
+    router.commit_page_queries([stable, moving], torch.stack((steady_query, steady_query)), [1, 1])
+    assert len(refreshed) == 2 and refreshed[1][0] is stable.page_route
+    assert stable.page_route.rounds_since_refresh == 0
+    router.commit_page_queries([moving], steady_query[None], [1])
+    assert len(refreshed) == 3 and refreshed[2][0] is moving.page_route
+    assert router.summary_refreshes == {"interval": 1, "acceptance": 0, "cosine": 2}
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param(
+    "cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"),
+)])
+def test_cooldown_keeps_one_round_ema_and_reference_independent_of_reused_query_buffer(monkeypatch, device):
+    router = NativeVisualRouter(VisualRoute.parse("page-summary:32:33:64:8:0.8:cooldown"), 33)
+    reference = torch.tensor([[1.0, 0.0]], dtype=torch.bfloat16, device=device)
+    state = PageRouteState(None, torch.tensor([1], device=device), reference.clone())
+    request = NS(visual_positions=(1, 2), page_route=state)
+    refreshed = []
+    monkeypatch.setattr(router, "_select_page_route", lambda *_: refreshed.append(True))
+    queries = torch.tensor([[[0.0, 1.0]]], dtype=torch.bfloat16, device=device)
+    router.commit_page_queries([request], queries, [1])
+    queries.zero_()
+    torch.testing.assert_close(state.ema_query, torch.tensor([[0.75, 0.25]], device=device))
+    torch.testing.assert_close(state.reference_query, reference)
+
+    # Exact AR does not consume a speculative round or override its cooldown.
+    for _ in range(18):
+        router.defer_page_queries([request], queries)
+    router.select_batch(None, NS(seq_lens=torch.tensor([12], device=device)), [request])
+    assert not refreshed and state.rounds_since_refresh == 1
 
 
 def test_batch_route_ranks_each_request_with_its_own_budget():
@@ -243,7 +321,7 @@ def test_triton_route_logits_match_grouped_gathered_reference(layout):
 @pytest.mark.parametrize("device", ["cpu", pytest.param(
     "cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA graph capture"),
 )])
-@pytest.mark.parametrize("route", ["attention:32:0", "page-summary:32:0"])
+@pytest.mark.parametrize("route", ["attention:32:0", "page-summary:32:0", "page-summary:32:0:64:8:0.8:cooldown"])
 def test_graph_query_buffer_discards_padding_and_rejected_rows_across_replays(device, route):
     class Attention(torch.nn.Module):
         scaling = 0.5
@@ -309,3 +387,93 @@ def test_graph_query_buffer_discards_padding_and_rejected_rows_across_replays(de
     graph.bs = 3
     with pytest.raises(RuntimeError, match="captured"):
         runner.forward(actual)
+
+
+def test_exact_ar_graph_publishes_only_live_decode_queries():
+    class Attention(torch.nn.Module):
+        scaling = 0.5
+        head_dim = 1
+        tp_q_head_num = 1
+
+        def forward(self, query, key, value, batch):
+            return query
+
+    attn = Attention()
+    router = NativeVisualRouter(VisualRoute.parse("page-summary:32:0"), 0)
+    decode = NS(is_decode=lambda: True, is_target_verify=lambda: False)
+    verify = NS(is_decode=lambda: False, is_target_verify=lambda: True)
+    graph = NS(max_bs=4, bs=4, captured_req_width=1, ragged_verify_mode=False,
+               enable_two_batch_overlap=False, enable_pdmux=False, raw_num_token=3)
+    runner = NS(dtype=torch.float32, device="cpu", capture_head_hooks=[], capture_tail_hooks=[],
+                decode_cuda_graph_runner=graph)
+    graph.model_runner = runner
+    queries = torch.arange(4.).view(-1, 1)
+
+    def replay(batch):
+        router.graph_queries.copy_(queries.unsqueeze(1))
+        return NS(can_run_graph=True)
+
+    runner.forward = replay
+    router.install(NS(attn=attn), target_runner=runner, block_size=8, exact_ar_graph=True)
+    captured = NS(forward_mode=decode, batch_size=4)
+    runner.capture_head_hooks[0](graph, captured)
+    attn(queries, None, None, captured)
+    runner.capture_tail_hooks[0](graph, None, captured, 4)
+    assert router.graph_queries.shape == (4, 1, 1)
+
+    queries.add_(100)
+    runner.forward(NS(forward_mode=decode, batch_size=3))
+    actual = router.take(torch.ones(3, dtype=torch.long), 1, 3)
+    torch.testing.assert_close(actual, queries[:3, None])
+    assert router.graph_forwards == router.graph_padded_forwards == 1
+
+    # A speculative verification graph has a separate query-capture path.
+    runner.forward(NS(forward_mode=verify, batch_size=3))
+    assert router.pending is None
+    assert router.graph_forwards == 1
+
+
+def test_ar_defers_page_selection_until_proposal_resume(monkeypatch):
+    from vlm_dflash.serving._sglang_visual_route import PageRouteState
+
+    router = NativeVisualRouter(VisualRoute.parse("page-summary:32:33:64:8:-1:interval"), 33)
+    state = PageRouteState(None, torch.tensor([1]), torch.tensor([[1.0]]))
+    request = NS(visual_positions=(1, 2), page_route=state)
+    selected = []
+    monkeypatch.setattr(router, "_select_page_route", lambda _, query, __: selected.append(query.item()))
+    graph_output = torch.tensor([[[5.0]]])
+    router.defer_page_queries([request], graph_output)
+    graph_output.fill_(7)
+    router.defer_page_queries([request], graph_output)
+    graph_output.zero_()
+    assert not selected
+    router.select_batch(None, NS(seq_lens=torch.tensor([12])), [request])
+    router.select_batch(None, NS(seq_lens=torch.tensor([12])), [request])
+    assert selected == [7.0]
+    assert state.rounds_since_refresh == 0 and router.summary_refreshes["resume"] == 1
+
+
+def test_ar_defers_initial_page_summary_until_first_proposal(monkeypatch):
+    from vlm_dflash.serving._sglang_visual_route import PageRouteState
+
+    router = NativeVisualRouter(VisualRoute.parse("page-summary:32:33:64:8:-1:interval"), 33)
+    request = NS(visual_positions=(1, 2), page_route=None, route_query=None)
+    observed = []
+
+    def build(_, __, entries, queries):
+        entry, = entries
+        query, = queries
+        observed.append(query.item())
+        entry.page_route = PageRouteState(None, torch.tensor([1]), query)
+
+    monkeypatch.setattr(router, "prefill_page_summaries", build)
+    live_query = torch.tensor([[[5.0]]])
+    router.defer_page_queries([request], live_query)
+    live_query.fill_(7)
+    router.defer_page_queries([request], live_query)
+    live_query.zero_()
+    assert request.page_route is None and not observed
+    batch = NS(seq_lens=torch.tensor([12]))
+    torch.testing.assert_close(router.select_batch(None, batch, [request]), torch.tensor([[1]]))
+    assert observed == [7.0]
+    assert request.route_query is None

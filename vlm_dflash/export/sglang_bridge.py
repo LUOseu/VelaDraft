@@ -260,6 +260,10 @@ def _check_weight_layout(path: Path, config: dict) -> int:
             )
         else:
             layer_shapes["self_attn.pavb.output_projection.weight"] = (hidden, query)
+        if pavb.get("visual_lse_bias", False):
+            layer_shapes["self_attn.pavb.visual_lse_bias"] = (config["num_attention_heads"],)
+        if pavb.get("key_bridge", False):
+            layer_shapes["self_attn.pavb.key_bridge"] = (config["num_attention_heads"], head_dim // 2, 2)
         if pavb["separate_query"]:
             layer_shapes["self_attn.pavb_query.weight"] = (query, hidden)
             layer_shapes["self_attn.pavb_query_norm.weight"] = (head_dim,)

@@ -207,6 +207,7 @@ def forward_and_capture_batch(
     visual_probe: VisualProbeConfig | None = None,
     *,
     hidden_capture: str = "all",
+    borrowed_visual_layers: list[int] | None = None,
 ) -> list[dict]:
     """Batched capture forward: one padded model call for several prepared rows.
 
@@ -219,6 +220,10 @@ def forward_and_capture_batch(
     if hidden_capture not in ("all", "selected"):
         raise ValueError("hidden_capture must be 'all' or 'selected'.")
     video_records = _video_capture_metadata(model, prepared_list, image_token_id, merge_size)
+    borrowed = borrowed_visual_layers is not None
+    if borrowed and (video_records is None or len(prepared_list) != 1 or hidden_capture != "selected"
+                     or visual_probe is not None or store_final_hidden or model.training):
+        raise ValueError("Borrowed visual capture requires one native video in eval mode and text-only hidden taps.")
     device = next(model.parameters()).device
     lengths = [int(item["full_ids"].numel()) for item in prepared_list]
     max_length = max(lengths)
@@ -277,11 +282,23 @@ def forward_and_capture_batch(
             [attention_mask[row, :length].bool() for row, length in enumerate(lengths)],
         )
     need_final = store_final_hidden or probe is not None
+    capture_positions = {}
+    if borrowed:
+        from .borrowed_visual_capture import BorrowedVisualCapture
+
+        visual = prepared_list[0]["full_ids"].eq(model.config.video_token_id)
+        text_positions = (~visual).nonzero().flatten()
+        visual_positions = visual.nonzero().flatten()
+        native_cache = BorrowedVisualCapture(model.config.text_config, borrowed_visual_layers, visual_positions)
+        forward_kwargs.update(past_key_values=native_cache, use_cache=True)
+        capture_positions["positions"] = text_positions
     with ExitStack() as hooks:
         if probe is not None:
             hooks.enter_context(probe.observe(model))
         if hidden_capture == "selected":
-            captured = hooks.enter_context(adapter.capture_hidden_layers(model, layer_ids, include_final=need_final))
+            captured = hooks.enter_context(adapter.capture_hidden_layers(
+                model, layer_ids, include_final=need_final, **capture_positions,
+            ))
         output = model(**forward_kwargs)
     if hidden_capture == "selected":
         layer_states = [captured[layer_id] for layer_id in layer_ids]
@@ -321,9 +338,13 @@ def forward_and_capture_batch(
         )
         record = {
             "input_ids": item["full_ids"].to(torch.int32),
-            "hidden": fused.to(dtype).cpu(),
             "position3": positions.to(torch.int32).cpu(),
         }
+        if borrowed:
+            record.update(text_hidden=fused.to(dtype).cpu(), text_positions=text_positions.cpu(),
+                          visual_positions=visual_positions.cpu(), visual_kv=native_cache.captured_layers())
+        else:
+            record["hidden"] = fused.to(dtype).cpu()
         if video_records is not None:
             record.update(video_records[row_index])
         else:
@@ -369,6 +390,7 @@ def forward_and_capture(
     probe_positions: torch.Tensor | None = None,
     *,
     hidden_capture: str = "all",
+    borrowed_visual_layers: list[int] | None = None,
 ) -> dict:
     """One capture forward; returns the sample record consumed by training.
 
@@ -384,6 +406,8 @@ def forward_and_capture(
 
     Native Qwen3-VL video-only inputs carry timestamp-separated ``video_spans``
     and video-token counts. Each span uses its original sequence positions.
+    With ``borrowed_visual_layers`` the record contains selected text hidden
+    rows and the requested native visual K/V indexed by decoder layer.
     """
     prepared = {
         "inputs": inputs,
@@ -403,6 +427,7 @@ def forward_and_capture(
         tokenizer=tokenizer,
         **({"hidden_capture": hidden_capture} if hidden_capture != "all" else {}),
         **({"visual_probe": visual_probe} if visual_probe is not None else {}),
+        **({"borrowed_visual_layers": borrowed_visual_layers} if borrowed_visual_layers is not None else {}),
     )[0]
 
 

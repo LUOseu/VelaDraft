@@ -43,11 +43,11 @@ def _attention_state(query, key, value, visible, scale):
     return _attention_from_scores(query, key, value, _attention_scores(query, key, visible, scale))
 
 
-class _GatheredQueries(torch.autograd.Function):
-    """Attach the completed c10d query gather to its local differentiable input."""
+class _GatheredShards(torch.autograd.Function):
+    """Attach a completed c10d all-gather to its local differentiable input."""
 
     @staticmethod
-    def forward(ctx, padded, gathered, group, rank):
+    def forward(ctx, padded, gathered, group, rank, dependency):
         ctx.group, ctx.rank = group, rank
         return gathered
 
@@ -66,7 +66,7 @@ class _GatheredQueries(torch.autograd.Function):
             # all_gather on backends without native reduce-scatter.
             received = dist_nn.all_to_all([torch.empty_like(chunk) for chunk in chunks], chunks, group=ctx.group)
             grad = torch.stack(received).sum(0)
-        return grad, None, None, None
+        return grad, None, None, None, None
 
 
 def _partition_weights(lse_a, lse_b):
@@ -83,6 +83,55 @@ def _combine(out_a, lse_a, out_b, lse_b):
     return (a[..., None] * out_a + b[..., None] * out_b) / safe[..., None], lse
 
 
+def _exchange_visual_kv(key, value, positions, group, world, rank, local_inputs):
+    metadata = positions.new_tensor([
+        positions.numel(), 2 if not torch.is_grad_enabled() else int(key.requires_grad or value.requires_grad),
+    ])
+    gathered_metadata = [torch.empty_like(metadata) for _ in range(world)]
+    dist.all_gather(gathered_metadata, metadata, group=group)
+    metadata = torch.stack(gathered_metadata).tolist()
+    lengths, modes = zip(*metadata, strict=True)
+    if 1 in modes and 2 in modes:
+        raise ValueError("All ranks must use grad mode when any visual K/V shard trains.")
+    width = max(lengths)
+    if not width:
+        return key, value, positions
+    local = torch.stack((F.pad(key, (0, 0, 0, width - key.size(1))),
+                         F.pad(value, (0, 0, 0, width - value.size(1)))))
+    gathered = local.new_empty((world, *local.shape))
+    dist.all_gather(list(gathered.unbind()), local.detach(), group=group)
+    if 1 in modes:
+        # Even a rank with a frozen shard must contribute the gradients from
+        # its local queries to peers whose visual K/V are trainable. Register
+        # the local inputs so a restricted grad() still visits the collective.
+        dependency = sum((tensor[0, :1, 0].sum() for tensor in local_inputs if tensor.requires_grad), key.new_zeros(()))
+        if not local.requires_grad:
+            local.requires_grad_(True)
+        gathered = _GatheredShards.apply(local, gathered, group, rank, dependency)
+    local_positions = F.pad(positions, (0, width - positions.numel()))
+    global_positions = positions.new_empty((world, width))
+    dist.all_gather(list(global_positions.unbind()), local_positions, group=group)
+    packed = torch.cat([shard[:, :, :length] for shard, length in zip(gathered, lengths, strict=True)], dim=2)
+    positions = torch.cat([shard[:length] for shard, length in zip(global_positions, lengths, strict=True)])
+    return packed[0], packed[1], positions
+
+
+def _gathered_kv_attention(query, cutoffs, visual_key, visual_value, positions,
+                           local_key, local_value, visibility, group, world, rank):
+    if visual_key.size(0) != local_key.size(0):
+        raise ValueError("KV Exchange requires the same KV head count for visual and local rows.")
+    if world > 1:
+        visual_key, visual_value, positions = _exchange_visual_kv(
+            visual_key, visual_value, positions, group, world, rank, (query, local_key, local_value),
+        )
+    mask = torch.cat((positions[None] < cutoffs[:, None], visibility), dim=-1)
+    return F.scaled_dot_product_attention(
+        query[None], torch.cat((visual_key, local_key), dim=1)[None],
+        torch.cat((visual_value, local_value), dim=1)[None],
+        attn_mask=mask[None, None], enable_gqa=query.size(0) != local_key.size(0),
+    )[0]
+
+
 def visual_sharded_attention(
     query,
     cutoffs,
@@ -97,7 +146,9 @@ def visual_sharded_attention(
     chunk_rows=256,
     fused_visual=False,
     visual_query=None,
+    visual_lse_bias=None,
     return_components=False,
+    exchange="query",
 ):
     """Run exact attention while keeping visual K/V sharded and local state owned.
 
@@ -121,8 +172,12 @@ def visual_sharded_attention(
     Other devices and fp64 use the chunked PyTorch implementation.
 
     ``visual_query`` supplies separate, verifier-space queries for the shared
-    visual segment. ``return_components`` returns (local, visual) with a common
-    softmax normalization for post-attention value bridging.
+    visual segment. A per-query-head ``visual_lse_bias`` shifts the global visual
+    log-normalizer before the two segments merge. ``return_components`` returns
+    (local, visual) with a common softmax normalization for value bridging.
+
+    ``exchange="kv"`` is the matched dense SDPA control. Each context rank
+    gathers visual K/V and positions and uses its own queries, text and noise.
     """
     if query.ndim != 3 or not query.size(0) or not query.size(2) or chunk_rows < 1:
         raise ValueError("Expected [Hq,Q,D] with positive head dimensions and chunk_rows.")
@@ -130,6 +185,11 @@ def visual_sharded_attention(
         visual_query.shape != query.shape or visual_query.dtype != query.dtype or visual_query.device != query.device
     ):
         raise ValueError("The visual query must match the local query geometry, dtype and device.")
+    if visual_lse_bias is not None and (
+        visual_lse_bias.shape != (query.size(0),) or visual_lse_bias.device != query.device
+        or not visual_lse_bias.is_floating_point()
+    ):
+        raise ValueError("The visual LSE bias must be floating point [Hq] on the query device.")
     for k, v in ((visual_key, visual_value), (local_key, local_value)):
         if (
             k.ndim != 3
@@ -158,6 +218,13 @@ def visual_sharded_attention(
     initialized = dist.is_available() and dist.is_initialized()
     world = dist.get_world_size(group) if initialized else 1
     rank = dist.get_rank(group) if initialized else 0
+    if exchange == "kv":
+        if fused_visual or visual_query is not None or visual_lse_bias is not None or return_components:
+            raise ValueError("KV Exchange uses joint SDPA without visual segment options.")
+        return _gathered_kv_attention(query, cutoffs, visual_key, visual_value, visual_positions,
+                                      local_key, local_value, local_visibility, group, world, rank)
+    if exchange != "query":
+        raise ValueError("Visual attention exchange must be query or kv.")
     rows = query.size(1)
     needs_backward = False
     shared_query = query if visual_query is None else visual_query
@@ -211,7 +278,7 @@ def visual_sharded_attention(
             private_key = local_key.to(precision)
             private_scores = _attention_scores(private_query, private_key, private_visibility, scale)
         if needs_backward:
-            all_queries = _GatheredQueries.apply(padded, all_queries, group, rank)
+            all_queries = _GatheredShards.apply(padded, all_queries, group, rank, None)
     else:
         all_queries, all_cutoffs = shared_query.unsqueeze(0), cutoffs.unsqueeze(0)
     use_fused = (fused_visual and query.is_cuda and torch.version.hip is None and precision == torch.float32
@@ -266,6 +333,8 @@ def visual_sharded_attention(
     safe = normalizer.masked_fill(normalizer == 0, 1)
     result_visual = owner[:, :rows, :-1] / safe[..., None]
     lse_visual = (global_peak[rank, :, :rows] + safe.log()).masked_fill(normalizer == 0, -torch.inf)
+    if visual_lse_bias is not None:
+        lse_visual = lse_visual + visual_lse_bias.to(precision)[:, None]
     if return_components:
         a, b, safe, _ = _partition_weights(private_lse[0], lse_visual)
         local = (a / safe)[..., None] * private_out[0]

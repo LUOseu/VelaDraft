@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 from contextlib import nullcontext
+from copy import copy
 from dataclasses import dataclass, field
 from functools import partial
 from importlib.metadata import version
@@ -20,8 +21,9 @@ from ._sglang_text_kv_pool import (
     TEXT_KV_POOL_ENV, TextKVPool, copy_text_chunks, install_text_kv_pool_sizing, parse_text_kv_pool_tokens,
 )
 from ._sglang_verify_budget import (
-    VERIFY_CALIBRATION_ENV, VERIFY_ROOFLINE_ENTROPY_ENV, VERIFY_ROOFLINE_ENV, VERIFY_WIDTH_ENV,
-    NativeVerifyBudget, accept_verified_prefix, verification_policy,
+    VERIFY_CALIBRATION_ENV, VERIFY_ROOFLINE_AR_ENV, VERIFY_ROOFLINE_ENTROPY_ENV, VERIFY_ROOFLINE_ENV,
+    VERIFY_ROOFLINE_MIXED_EMA_ENV, VERIFY_WIDTH_ENV, NativeVerifyBudget, OnlineAcceptance,
+    accept_verified_prefix, verification_policy,
 )
 from ._sglang_visual_route import (
     BACKEND_ENV, FUSED_ROUTE_ENV, ROUTE_ENV, NativeVisualRouter, PageRouteState, VisualRoute,
@@ -46,10 +48,10 @@ def _layer_mapping(value):
     return layers
 
 
-def _roofline_visual_entropy_enabled():
-    value = os.environ.get(VERIFY_ROOFLINE_ENTROPY_ENV, "0")
+def _roofline_option_enabled(option):
+    value = os.environ.get(option, "0")
     if value not in ("0", "1"):
-        raise ValueError(f"{VERIFY_ROOFLINE_ENTROPY_ENV} expects 0 or 1.")
+        raise ValueError(f"{option} expects 0 or 1.")
     return value == "1"
 
 
@@ -63,6 +65,8 @@ class _RequestText:
     route_query: torch.Tensor | None = None
     route_positions: torch.Tensor | None = None
     page_route: PageRouteState | None = None
+    ar_hidden: list[torch.Tensor] = field(default_factory=list)
+    acceptance: OnlineAcceptance = field(default_factory=OnlineAcceptance)
 
     @classmethod
     def from_request(cls, request):
@@ -248,7 +252,44 @@ class _AcceptedTextKV:
         self.requests.update(replacements)
 
     @torch.inference_mode()
-    def commit(self, requests, hidden, commit_lens, block_size):
+    def defer_ar(self, requests, hidden):
+        if hidden.ndim != 2 or hidden.size(0) != len(requests):
+            raise ValueError("VelaServe exact AR requires a single target auxiliary hidden row per request.")
+        flush = []
+        # Native decode graphs overwrite their static auxiliary output. Retain
+        # the newest committed hidden rows in request order for deferred KV.
+        for request, feature in zip(requests, hidden.clone(), strict=True):
+            entry = self.requests[request]
+            entry.ar_hidden.append(feature)
+            entry.prefix_len += 1
+            # Bound retained hidden state for services that stay above the knee
+            # for a long decode. Flush a chunk instead of projecting each row.
+            if len(entry.ar_hidden) == 32:
+                flush.append(request)
+        self.flush_ar(flush)
+
+    @torch.inference_mode()
+    def flush_ar(self, requests):
+        pending, features = [], []
+        for request in requests:
+            entry = self.requests[request]
+            count = len(entry.ar_hidden)
+            if not count:
+                continue
+            ids = torch.arange(count, dtype=torch.long)
+            start = entry.prefix_len - count
+            pending.append(_TextAppend(
+                entry, entry.prefix_len, ids + len(features),
+                ids + start + (entry.rope_delta if self.use_target_rope else 0),
+            ))
+            features.extend(entry.ar_hidden)
+        if pending:
+            self._append(torch.stack(features), pending)
+            for part in pending:
+                part.request.ar_hidden.clear()
+
+    @torch.inference_mode()
+    def commit(self, requests, hidden, commit_lens, block_size, *, ar_rows=()):
         counts = commit_lens.tolist()
         if len(requests) != len(counts) or any(
             not 1 <= count <= block_size for count in counts
@@ -261,7 +302,12 @@ class _AcceptedTextKV:
                 "VelaServe verify hidden rows do not match SGLang's fixed block size."
             )
         pending = []
+        deferred = set(ar_rows)
         for row, (request, count) in enumerate(zip(requests, counts)):
+            if row in deferred:
+                if count != 1:
+                    raise RuntimeError("A request without drafts must commit exactly one row.")
+                continue
             entry = self.requests[request]
             ids = torch.arange(count, dtype=torch.long)
             start = entry.prefix_len
@@ -274,6 +320,9 @@ class _AcceptedTextKV:
                 )
             )
         self._append(hidden, pending)
+        if ar_rows:
+            rows = torch.tensor(ar_rows, dtype=torch.long, device=hidden.device) * block_size
+            self.defer_ar([requests[row] for row in ar_rows], hidden.index_select(0, rows))
         return counts
 
     def _append(self, hidden, pending):
@@ -408,6 +457,42 @@ def _wire_qwen3_vl_capture(target, layer_ids):
         language.set_dflash_layers_to_capture = partial(
             setattr, language, "layers_to_capture"
         )
+
+
+def _install_exact_ar_graph(target_runner):
+    from sglang.srt.model_executor.forward_batch_info import CaptureHiddenMode
+    from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
+
+    decode_graph = target_runner._decode_cuda_graph_runner_cls()
+
+    class ExactARGraph(decode_graph):
+        vela_exact_ar = True
+
+        def __init__(self, runner):
+            # Capture width 1 with the stock target DECODE kernels. Preserve the
+            # DFlash auxiliary hidden buffer used to keep the draft resumable.
+            spec_algorithm = runner.spec_algorithm
+            hidden_width = runner.get_aux_hidden_states_width()
+            prior_width = vars(runner).get("get_aux_hidden_states_width")
+            runner.spec_algorithm = SpeculativeAlgorithm.NONE
+            runner.get_aux_hidden_states_width = lambda: hidden_width
+            try:
+                super().__init__(runner)
+            finally:
+                runner.spec_algorithm = spec_algorithm
+                if prior_width is None:
+                    del runner.get_aux_hidden_states_width
+                else:
+                    runner.get_aux_hidden_states_width = prior_width
+
+        def get_spec_info(self, num_tokens):
+            self.capture_hidden_mode = CaptureHiddenMode.FULL
+            return None
+
+        def can_run_graph(self, forward_batch):
+            return forward_batch.forward_mode.is_decode() and super().can_run_graph(forward_batch)
+
+    target_runner._decode_cuda_graph_runner_cls = lambda: ExactARGraph
 
 
 class _VelaWorker:
@@ -582,22 +667,24 @@ class _VelaWorker:
                 raise ValueError(
                     "Verifier decode replay requires BF16 deterministic Triton and disabled built-in target graphs."
                 )
-        if self._vela_verify_budget is not None:
-            graph = get_exec().graph.cuda_graph_config
-            if graph.decode.backend != "disabled" or graph.prefill.backend != "disabled":
-                raise ValueError("Native compact verification manages its own target execution. Disable SGLang target graphs.")
-            self._vela_verify_budget.verify_block_size(self.block_size)
-            self._vela_verify_budget.validate_runtime(
-                server_args, target_runner.dtype, os.environ.get(ROUTE_ENV), self._vela_route_backend,
-            )
-            self._vela_verify_budget.hardware = torch.cuda.get_device_name(target_worker.device)
-            self._vela_verify_budget.install(self, target_runner)
+        graph = get_exec().graph.cuda_graph_config
+        budget = self._vela_verify_budget
+        exact_ar_graph = False
+        if budget is not None:
+            exact_ar_graph = budget.native_ar_fallback and graph.decode.backend == "full"
+            if graph.prefill.backend != "disabled" or (graph.decode.backend != "disabled" and not exact_ar_graph):
+                raise ValueError("Compact verification requires no built-in graphs except the full native AR decode graph.")
+            budget.verify_block_size(self.block_size)
+            budget.validate_runtime(server_args, target_runner.dtype, os.environ.get(ROUTE_ENV), self._vela_route_backend)
+            budget.hardware = torch.cuda.get_device_name(target_worker.device)
+            budget.install(self, target_runner)
+            if exact_ar_graph:
+                _install_exact_ar_graph(target_runner)
         route = self._vela_route
         if (self._vela_verify_budget is not None and self._vela_verify_budget.capture_features
                 and (route is None or route.mode != "attention" or self._vela_route_backend != "triton")):
             raise ValueError("Native calibrated verification requires live Triton attention routing.")
         if route is not None and route.uses_query:
-            graph = get_exec().graph.cuda_graph_config
             if graph.decode.backend not in ("disabled", "full") or graph.prefill.backend != "disabled":
                 raise ValueError("Native query routing requires eager target prefill and eager or full-graph verification.")
             layer_id = layers[-1] if route.layer is None else route.layer
@@ -610,7 +697,7 @@ class _VelaWorker:
             self._vela_router.install(
                 target.model.layers[layer_id].self_attn,
                 target_runner=target_runner if graph.decode.backend == "full" else None,
-                block_size=self.block_size,
+                block_size=self.block_size, exact_ar_graph=exact_ar_graph,
             )
         _LOGGER.info(
             "VelaServe SGLang enabled with visual target layers %s and request-owned draft text K/V",
@@ -619,10 +706,11 @@ class _VelaWorker:
 
     def _vela_configure(self, layers):
         self._vela_layers = layers
-        entropy = _roofline_visual_entropy_enabled()
+        entropy = _roofline_option_enabled(VERIFY_ROOFLINE_ENTROPY_ENV)
         widths = verification_policy(
             os.environ.get(VERIFY_WIDTH_ENV), os.environ.get(VERIFY_CALIBRATION_ENV), os.environ.get(VERIFY_ROOFLINE_ENV),
-            visual_entropy=entropy,
+            visual_entropy=entropy, ar_fallback=_roofline_option_enabled(VERIFY_ROOFLINE_AR_ENV),
+            mixed_ema=_roofline_option_enabled(VERIFY_ROOFLINE_MIXED_EMA_ENV),
         )
         compact_graph = CompactGraphConfig.parse(os.environ.get(COMPACT_GRAPH_ENV))
         if compact_graph is not None and widths is None:
@@ -715,9 +803,17 @@ class _VelaWorker:
         self._use_fused_kv_materialize = False
 
     def init_cuda_graphs(self):
-        # The target captures normally. Borrowed proposals bind their finalized
+        # The target captures first. Borrowed proposals bind their finalized
         # target pool on the first eligible live batch.
-        pass
+        target = self._target_worker.model_runner
+        graph = target.decode_cuda_graph_runner
+        if getattr(graph, "vela_exact_ar", False):
+            # SGLang classified this phase before the custom runner constructor
+            # selected DECODE. Keep its measured memory and time under decode.
+            for metric in (target.graph_memory_usage, target.graph_time_usage):
+                if "target_verify" in metric:
+                    metric["decode"] = metric.pop("target_verify")
+            _LOGGER.info("VelaServe native one-row AR CUDA Graph captured for batches %s", graph.capture_bs)
 
     @property
     def spec_v2_attn_backends(self):
@@ -789,13 +885,26 @@ class _VelaWorker:
         try:
             if self._vela_decode_replay is not None:
                 self._vela_decode_replay.install(self._target_worker.model_runner.attn_backend)
-            result = super().forward_batch_generation(
-                batch,
-                on_publish=on_publish,
-                grammar_barrier=grammar_barrier,
-                pp_proxy_tensors=pp_proxy_tensors,
-            )
             budget = self._vela_verify_budget
+            decode = budget is not None and not batch.is_extend_in_batch and batch.forward_mode.is_decode()
+            if (decode and budget.mixed_ema and not batch.return_hidden_states
+                    and all(getattr(request, "lora_id", None) is None for request in batch.reqs)
+                    and self._can_skip_verify_logits(batch, batch.sampling_info)):
+                budget.plan_mixed_batch(self, batch.reqs)
+            if decode and budget.use_exact_ar(len(batch.reqs), self.block_size):
+                result = self._vela_exact_ar(batch, on_publish, pp_proxy_tensors)
+                budget.record_exact_ar(len(batch.reqs), self.block_size, can_run_graph=result.can_run_cuda_graph)
+                if budget.mixed_ema:
+                    budget.record_mixed_acceptance(self, batch.reqs, (1,) * len(batch.reqs))
+            else:
+                if decode and budget.native_ar_fallback and not budget.mixed_ema:
+                    self._vela_text.flush_ar(batch.reqs)
+                result = super().forward_batch_generation(
+                    batch,
+                    on_publish=on_publish,
+                    grammar_barrier=grammar_barrier,
+                    pp_proxy_tensors=pp_proxy_tensors,
+                )
             if budget is not None and budget.last_widths is not None:
                 result.cap_lens = torch.tensor(budget.last_widths, dtype=torch.int32, device="cpu")
             return result
@@ -806,6 +915,54 @@ class _VelaWorker:
                 self._vela_router.pending = None
             if self._vela_verify_budget is not None:
                 self._vela_verify_budget.clear()
+
+    def _vela_exact_ar(self, batch, on_publish, pp_proxy_tensors):
+        from sglang.srt.model_executor.forward_batch_info import CaptureHiddenMode
+        from sglang.srt.speculative.dflash_info_v2 import DFlashDraftInputV2
+        from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
+
+        self._validate_phase1_sampling_support(batch)
+        draft_input = batch.spec_info
+        if not isinstance(draft_input, DFlashDraftInputV2):
+            raise RuntimeError("Exact AR fallback requires the active DFlash draft input.")
+        prefix = batch.seq_lens
+        new_seq_lens = prefix + 1
+        # The DFlash scheduler has already reserved the next slot in every row.
+        # Give the target a normal DECODE view with the pending bonus as input.
+        decode = copy(batch)
+        decode.spec_algorithm = SpeculativeAlgorithm.NONE
+        decode.spec_info = None
+        decode.input_ids = draft_input.bonus_tokens
+        decode.out_cache_loc = self.model_runner.req_to_token_pool.req_to_token[batch.req_pool_indices, prefix].long()
+        decode.seq_lens = new_seq_lens
+        decode.seq_lens_cpu = batch.seq_lens_cpu + 1
+        decode.orig_seq_lens = decode.seq_lens_cpu.to(device=prefix.device, dtype=batch.orig_seq_lens.dtype)
+        decode.seq_lens_sum = batch.seq_lens_sum + len(batch.reqs)
+        result = self._target_worker.forward_batch_generation(
+            decode, pp_proxy_tensors=pp_proxy_tensors, capture_hidden_mode=CaptureHiddenMode.FULL,
+        )
+
+        # The scheduler commits and handles stopping through the V2 result contract.
+        result.new_seq_lens = new_seq_lens
+        result.accept_lens = torch.ones_like(prefix, dtype=torch.int32)
+        result.speculative_num_draft_tokens = result.speculative_output_stride = 1
+        result.next_draft_input = self._make_next_draft_input_decode(
+            bonus_tokens=result.next_token_ids, new_seq_lens=new_seq_lens,
+        )
+        if on_publish is not None:
+            on_publish(new_seq_lens)
+
+        logits = result.logits_output
+        if logits.hidden_states is None:
+            raise RuntimeError("Exact AR fallback requires target auxiliary hidden capture for speculative resume.")
+        self._vela_text.defer_ar(batch.reqs, logits.hidden_states)
+        self._vela_commit_route(batch, 1, result.accept_lens, [1] * len(batch.reqs), defer_page_refresh=True)
+        logits.hidden_states = None
+        if batch.return_logprob:
+            # Standard sampling produces one scalar per row. V2 indexes a row
+            # of accepted-token logprobs. Other logprob fields are already flat.
+            logits.next_token_logprobs = logits.next_token_logprobs.reshape(-1, 1)
+        return result
 
     def _accept_block(self, *, candidates, next_token_logits, sampling_info,
                       draft_input, prefix_lens, bs, target_predict=None):
@@ -825,6 +982,15 @@ class _VelaWorker:
 
     def _greedy_sample_from_vocab_parallel_head(self, *, hidden_states, lm_head, chunk_size=256):
         budget = self._vela_verify_budget
+        widths = None if budget is None else getattr(budget, "planned_widths", None)
+        if widths is not None and min(widths) < self.block_size:
+            stride = self.block_size - 1
+            rows = [row * stride + draft for row, width in enumerate(widths) for draft in range(width - 1)]
+            indices = torch.tensor(rows, dtype=torch.long, device=hidden_states.device)
+            selected = super()._greedy_sample_from_vocab_parallel_head(
+                hidden_states=hidden_states.index_select(0, indices), lm_head=lm_head, chunk_size=chunk_size,
+            )
+            return selected.new_zeros(hidden_states.size(0)).index_copy_(0, indices, selected)
         weight = getattr(lm_head, "weight", None)
         shard = getattr(lm_head, "shard_indices", None)
         if (budget is None or not budget.active_features or not isinstance(weight, torch.Tensor)
@@ -860,21 +1026,39 @@ class _VelaWorker:
         extend_lens=None,
     ):
         batch = self._vela_batch
+        budget = self._vela_verify_budget
+        widths = None if budget is None else budget.planned_widths
+        ar_rows = () if widths is None else tuple(i for i, width in enumerate(widths) if width == 1)
         counts = None
         if commit_lens is None:
             self._vela_text.prefill(batch, target_hidden, cache_loc.numel())
         else:
             counts = self._vela_text.commit(
-                batch.reqs, target_hidden, commit_lens, self.block_size
+                batch.reqs, target_hidden, commit_lens, self.block_size, ar_rows=ar_rows,
             )
+        defer_prefill_summary = counts is None and budget is not None and budget.native_ar_fallback
+        self._vela_commit_route(
+            batch, self.block_size, commit_lens, counts, defer_page_refresh=defer_prefill_summary, ar_rows=ar_rows,
+        )
+        if counts is not None and widths is not None:
+            budget.record_mixed_acceptance(self, batch.reqs, counts)
+
+    def _vela_commit_route(self, batch, block_size, commit_lens, counts, *, defer_page_refresh=False, ar_rows=()):
         router = self._vela_router
         if router is not None:
             packed = None if self._vela_verify_budget is None else self._vela_verify_budget.layout
-            queries = router.take(commit_lens, self.block_size, len(batch.reqs), packed=packed)
+            queries = router.take(commit_lens, block_size, len(batch.reqs), packed=packed)
             entries = [self._vela_text.requests[request] for request in batch.reqs]
             if router.route.summary is not None:
-                if counts is None:
+                if defer_page_refresh:
+                    router.defer_page_queries(entries, queries)
+                elif counts is None:
                     router.prefill_page_summaries(self.model_runner, batch, entries, queries)
+                elif ar_rows:
+                    deferred = set(ar_rows)
+                    active = [row for row in range(len(counts)) if row not in deferred]
+                    router.defer_page_queries([entries[i] for i in ar_rows], queries[list(ar_rows)])
+                    router.commit_page_queries([entries[i] for i in active], queries[active], [counts[i] for i in active])
                 else:
                     router.commit_page_queries(entries, queries, counts)
             else:
@@ -891,8 +1075,15 @@ class _VelaWorker:
                 "VelaServe requires the current SGLang request and page row order."
             )
         block_size = self.block_size
-        if self._vela_router is not None and self._vela_verify_budget is not None:
-            budget = self._vela_verify_budget
+        budget = self._vela_verify_budget
+        draft_rows = None
+        if budget is not None and budget.mixed_ema:
+            widths = budget.planned_widths
+            if widths is not None and min(widths) == 1 and block_size > 1:
+                active = [row for row, width in enumerate(widths) if width > 1]
+                batch, forward_batch, draft_rows = self._vela_select_draft_batch(batch, forward_batch, active)
+            self._vela_text.flush_ar(batch.reqs)
+        if self._vela_router is not None and budget is not None:
             lengths = [self._vela_text.requests[request].prefix_len for request in batch.reqs]
             remaining = None
             if budget.decode_replay and budget.graphs is not None and budget.capture_features:
@@ -915,6 +1106,8 @@ class _VelaWorker:
             if separate_query:
                 positions = torch.stack((positions, target_positions))
         logits_output = self._vela_propose(round_, forward_batch, positions)
+        if budget is not None and budget.planned_widths is not None:
+            budget.mixed_ema_stats["forwarded_requests"] += len(round_.requests)
         text_count = sum(request.text_tokens for request in round_.requests)
         self._vela_proposals += 1
         self._vela_max_batch = max(self._vela_max_batch, len(round_.requests))
@@ -940,7 +1133,44 @@ class _VelaWorker:
                     self._vela_target_alias,
                     self.vela_cache_usage,
                 )
+        if draft_rows is not None:
+            logits_output = copy(logits_output)
+            hidden = logits_output.hidden_states
+            logits_output.hidden_states = hidden.new_zeros(
+                (len(actual_rows) * block_size, hidden.size(1)),
+            ).index_copy_(0, draft_rows, hidden)
         return _runner_output(logits_output)
+
+    def _vela_select_draft_batch(self, schedule, forward_batch, active):
+        # DFlash uses bidirectional noise attention. Keep the trained full
+        # noise block for every active request and remove only K=0 requests.
+        requests = schedule.reqs
+        selected = schedule.req_pool_indices.new_tensor(active, dtype=torch.long)
+        cpu_rows = torch.tensor(active, dtype=torch.long)
+        block = self.block_size
+        rows = (selected[:, None] * block + torch.arange(block, device=selected.device)).flatten()
+
+        schedule = copy(schedule)
+        schedule.reqs = [requests[row] for row in active]
+        schedule.req_pool_indices = schedule.req_pool_indices.index_select(0, selected)
+        schedule.seq_lens = schedule.seq_lens.index_select(0, selected)
+        schedule.req_pool_indices_cpu = schedule.req_pool_indices_cpu.index_select(0, cpu_rows)
+
+        draft = copy(forward_batch)
+        draft.batch_size = len(active)
+        draft.req_pool_indices = schedule.req_pool_indices
+        draft.seq_lens = schedule.seq_lens
+        draft.seq_lens_cpu = draft.seq_lens_cpu.index_select(0, cpu_rows)
+        draft.seq_lens_sum = int(draft.seq_lens_cpu.sum())
+        draft.input_ids = draft.input_ids.index_select(0, rows)
+        draft.positions = draft.positions.flatten().index_select(0, rows)
+        draft.input_embeds = draft.input_embeds.index_select(0, rows)
+        draft.out_cache_loc = draft.out_cache_loc.index_select(0, rows)
+        row_count = rows.numel()
+        if draft.num_token_non_padded is not None:
+            draft.num_token_non_padded = draft.num_token_non_padded.new_full((), row_count)
+        draft.global_num_token_non_padded_cpu = row_count
+        return schedule, draft, rows
 
     def _vela_propose(self, proposal, forward_batch, positions):
         config = self._vela_graph_config
@@ -1042,8 +1272,9 @@ def register_sglang_worker():
     capture_only = os.environ.get(_CAPTURE_ENV) == "1"
     if decode_replay_requested() and not borrowed:
         raise ValueError(f"{DECODE_REPLAY_ENV} requires borrowed DFlash.")
-    if _roofline_visual_entropy_enabled() and not borrowed:
-        raise ValueError(f"{VERIFY_ROOFLINE_ENTROPY_ENV} requires borrowed DFlash.")
+    for option in (VERIFY_ROOFLINE_ENTROPY_ENV, VERIFY_ROOFLINE_AR_ENV, VERIFY_ROOFLINE_MIXED_EMA_ENV):
+        if _roofline_option_enabled(option) and not borrowed:
+            raise ValueError(f"{option} requires borrowed DFlash.")
     for option in (TEXT_KV_POOL_ENV, VERIFY_ROOFLINE_ENV):
         if option in os.environ and not borrowed:
             raise ValueError(f"{option} requires borrowed DFlash.")

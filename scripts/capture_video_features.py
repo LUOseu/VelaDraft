@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Capture one native Qwen3-VL video into the offline training feature store."""
+"""Capture native Qwen3-VL video features into an offline training store."""
 
 from __future__ import annotations
 
@@ -108,6 +108,27 @@ def write_store(out, record, model, dtype, contract, layers, report, old_head):
         write_json(store / "capture_summary.json", report)
 
 
+def write_borrowed_store(out, record, model, dtype, contract, layers, report, old_head, borrowed_layers, shards):
+    from vlm_dflash.dflash.borrowed_features import write_borrowed_feature_sample
+
+    with staged_capture_output(out) as store:
+        feature_dir = store / "features"
+        feature_dir.mkdir()
+        put_target_head(model, feature_dir, dtype, contract, old_head)
+        write_borrowed_feature_sample(feature_dir, {
+            **record, "source": report["source"], "prompt_ids_sha256": report["prompt_ids_sha256"],
+            "teacher_answer_source": report["teacher_answer_source"],
+        }, {
+            "identity": identity_from_contract(contract), "capture_layer_ids": layers,
+            "borrowed_layer_ids": borrowed_layers, "hidden_size": contract["text"]["hidden_size"],
+            "storage_dtype": str(dtype).removeprefix("torch."), "visual_token_ids": [report["video_token_id"]],
+        }, visual_shards=shards)
+        manifest = read_json(feature_dir / "manifest.json")
+        report["target_head_sha256"] = manifest["target_head"]["sha256"]
+        report["shard_size_bytes"] = sum(path.stat().st_size for path in feature_dir.glob("visual-*.pt"))
+        write_json(store / "capture_summary.json", report)
+
+
 @torch.inference_mode()
 def capture(args):
     cfg = load_config(args.config)
@@ -117,6 +138,7 @@ def capture(args):
         raise ValueError("The native video capture entry supports CPU and CUDA.")
     if args.out.exists():
         raise FileExistsError(args.out)
+    borrowed_layers = getattr(args, "borrowed_visual_layers", None)
     readings = {}
     with measured_phase(readings, "read_decoded_frames", device):
         pixels, media, source = read_sampled_video(args.frames, args.media_metadata, args.frame_count)
@@ -124,7 +146,6 @@ def capture(args):
         model, processor = load_target(cfg, contract, device=str(device))
     if model.config.model_type != "qwen3_vl":
         raise ValueError("Capture native video with a Qwen3-VL target contract.")
-    dtype = storage_dtype(cfg.get("capture", {}).get("dtype", "bfloat16"))
     video_id = model.config.video_token_id
     image_id = contract["tokens"]["image_token_id"]
     with measured_phase(readings, "encode_video", device):
@@ -138,6 +159,7 @@ def capture(args):
             raise ValueError("The native video grid, token IDs and token-type map disagree.")
     del pixels
     prompt_tokens = inputs["input_ids"].shape[1]
+    prompt_digest = sha256_json(inputs["input_ids"][0].tolist())
     model_fingerprint = contract["target"]["model_fingerprint"]
     if args.reference is None:
         with measured_phase(readings, "generate_reference", device):
@@ -155,6 +177,10 @@ def capture(args):
         if (reference["model_fingerprint"] != model_fingerprint or reference["question"] != args.question
                 or reference["source"]["video_sha256"] != source["video_sha256"]):
             raise ValueError("The reference must come from the same target, question and source video.")
+        if borrowed_layers is not None and (reference.get("prompt_ids_sha256") != prompt_digest
+                                             or reference["source"].get("frames_sha256") != source["frames_sha256"]
+                                             or reference["source"].get("source_frame_indices") != source["source_frame_indices"]):
+            raise ValueError("Borrowed visual capture must reproduce the reference's exact prompt and video frames.")
         answer = torch.tensor(reference["answer_ids"], dtype=torch.long)
     if answer.ndim != 1 or answer.numel() < 2 or not bool(
         ((answer >= 0) & (answer < contract["text"]["vocab_size"]) & (answer != video_id) & (answer != image_id)).all()
@@ -164,12 +190,22 @@ def capture(args):
     max_positions = model.config.text_config.max_position_embeddings
     if full_ids.numel() > max_positions:
         raise ValueError(f"Native input length {full_ids.numel()} exceeds target context {max_positions}.")
+    reference_summary = {
+        "source": source, "model_fingerprint": model_fingerprint, "question": args.question,
+        "video_token_id": video_id, "video_grid_thw": grid, "video_tokens": expected,
+        "sequence_tokens": full_ids.numel(), "prompt_tokens": prompt_tokens, "answer_ids": answer.tolist(),
+        "teacher_answer_source": "this_input" if args.reference is None else sha256_file(args.reference),
+        "prompt_ids_sha256": prompt_digest,
+        "timing": readings, "torch": str(torch.__version__), "device": runtime.device_name(device),
+    }
+    dtype = storage_dtype(cfg.get("capture", {}).get("dtype", "bfloat16"))
     layers = contract_capture_layer_ids(contract)
     with measured_phase(readings, "capture_features", device), chunked_vision_rope(args.vision_rope_chunk_rows):
         record = forward_and_capture(
             model, inputs, full_ids, layers, image_id, dtype,
             merge_size=processor.video_processor.merge_size, store_final_hidden=args.store_final_hidden,
             tokenizer=processor.tokenizer, hidden_capture=args.hidden_capture,
+            **({"borrowed_visual_layers": borrowed_layers} if borrowed_layers is not None else {}),
         )
     record.update(
         sample_id=source["sample_id"], prompt_len=prompt_tokens, answer_len=answer.numel(),
@@ -177,31 +213,38 @@ def capture(args):
     )
     if record["n_video_tokens"] != expected or record["position3"].shape != (3, full_ids.numel()):
         raise RuntimeError("Capture has inconsistent video geometry or 3-axis MRoPE positions.")
-    if not torch.isfinite(record["hidden"]).all():
+    hidden = record["hidden"] if borrowed_layers is None else record["text_hidden"]
+    if not torch.isfinite(hidden).all():
         raise RuntimeError("Video feature capture produced non-finite features.")
     # Hash the original storage bytes without converting BF16 or making a
     # second full host copy of a long-context feature tensor.
-    hidden_bytes = memoryview(record["hidden"].contiguous().view(torch.uint8).numpy())
+    hidden_bytes = memoryview(hidden.contiguous().view(torch.uint8).numpy())
     report = {
-        "source": source, "model_fingerprint": model_fingerprint, "question": args.question,
-        "video_token_id": video_id, "video_grid_thw": grid, "video_tokens": expected,
-        "video_span_count": len(record["video_spans"]), "sequence_tokens": full_ids.numel(),
-        "prompt_tokens": prompt_tokens, "answer_ids": answer.tolist(), "capture_layers": layers,
-        "hidden_capture": args.hidden_capture, "hidden_shape": list(record["hidden"].shape),
+        **reference_summary, "video_span_count": len(record["video_spans"]), "capture_layers": layers,
+        "hidden_capture": args.hidden_capture, "hidden_shape": list(hidden.shape),
         "vision_rope_chunk_rows": args.vision_rope_chunk_rows,
-        "hidden_dtype": str(record["hidden"].dtype),
+        "hidden_dtype": str(hidden.dtype),
         "hidden_sha256": hashlib.sha256(hidden_bytes).hexdigest(),
-        "teacher_answer_source": "this_input" if args.reference is None else sha256_file(args.reference),
-        "prompt_ids_sha256": sha256_json(inputs["input_ids"][0].tolist()),
         "position3_sha256": hashlib.sha256(record["position3"].contiguous().numpy().tobytes()).hexdigest(),
         "mrope_axis_ranges": [[int(axis.min()), int(axis.max())] for axis in record["position3"]],
-        "timing": readings, "torch": str(torch.__version__), "device": runtime.device_name(device),
     }
+    if borrowed_layers is not None:
+        visual_kv = record["visual_kv"]
+        if any(not torch.isfinite(chunk).all() for pair in visual_kv.values() for tensor in pair
+               for chunk in tensor.split(4096)):
+            raise RuntimeError("Borrowed video capture produced non-finite K/V.")
+        visual_keys = visual_kv[borrowed_layers[0]][0]
+        report.update(artifact="native-video-borrowed-features-v1", hidden_layout="text_rows_only",
+                      borrowed_layer_ids=borrowed_layers, visual_shards=args.borrowed_visual_shards,
+                      visual_kv_shape=list(visual_keys.shape), visual_kv_dtype=str(visual_keys.dtype))
     if args.summary_only:
         with staged_capture_output(args.out) as store:
             write_json(store / "capture_summary.json", report)
-    else:
+    elif borrowed_layers is None:
         write_store(args.out, record, model, dtype, contract, layers, report, args.target_head)
+    else:
+        write_borrowed_store(args.out, record, model, dtype, contract, layers, report, args.target_head,
+                             borrowed_layers, args.borrowed_visual_shards)
     print(json.dumps({key: report[key] for key in ("video_tokens", "sequence_tokens", "video_span_count", "timing")}),
           flush=True)
 
@@ -220,6 +263,10 @@ def main(argv=None):
     parser.add_argument("--store-final-hidden", action="store_true")
     parser.add_argument("--hidden-capture", choices=("all", "selected"), default="selected",
                         help="Retain only requested native hidden states, or use HF's all-layer reference.")
+    parser.add_argument("--borrowed-visual-layers", nargs=3, type=int, metavar="LAYER",
+                        help="Capture native visual K/V at three zero-based target layers and retain text hidden rows.")
+    parser.add_argument("--borrowed-visual-shards", type=int,
+                        help="Number of independent visual K/V files with borrowed capture (default 4).")
     parser.add_argument("--summary-only", action="store_true",
                         help="Measure and hash the captured tensors without writing feature shards.")
     parser.add_argument("--vision-rope-chunk-rows", type=int, default=0,
@@ -231,6 +278,15 @@ def main(argv=None):
         parser.error("Use a nonempty video question and allow at least two new tokens.")
     if args.vision_rope_chunk_rows < 0:
         parser.error("--vision-rope-chunk-rows must be nonnegative.")
+    if args.borrowed_visual_layers is not None:
+        if args.store_final_hidden or args.hidden_capture != "selected":
+            parser.error("Borrowed capture requires one video and selected text hidden capture.")
+        if len(set(args.borrowed_visual_layers)) != 3 or min(args.borrowed_visual_layers) < 0:
+            parser.error("--borrowed-visual-layers requires three distinct nonnegative layer IDs.")
+    if args.borrowed_visual_shards is None:
+        args.borrowed_visual_shards = 4
+    elif args.borrowed_visual_layers is None or args.borrowed_visual_shards < 1:
+        parser.error("--borrowed-visual-shards requires a positive count and --borrowed-visual-layers.")
     capture(args)
 
 

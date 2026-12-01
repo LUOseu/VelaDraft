@@ -47,7 +47,7 @@ class Qwen3VLAdapter(VLMAdapter):
         return observe_hf_text_attention(hf, model, layer_ids, hf.Qwen3VLTextAttention, observer)
 
     @contextmanager
-    def capture_hidden_layers(self, model, layer_ids, *, include_final=False):
+    def capture_hidden_layers(self, model, layer_ids, *, include_final=False, positions=None):
         """Retain the requested native hidden states for a single HF forward."""
         from transformers.models.qwen3_vl import modeling_qwen3_vl as hf
 
@@ -75,7 +75,7 @@ class Qwen3VLAdapter(VLMAdapter):
                 value = output[0] if isinstance(output, tuple) else output
             if not torch.is_tensor(value) or value.ndim != 3:
                 raise RuntimeError(f"Qwen3-VL layer {index} did not return batched hidden states.")
-            captured[index] = value
+            captured[index] = value if positions is None else value.index_select(1, positions.to(value.device))
 
         with ExitStack() as hooks:
             for index in sorted(requested):

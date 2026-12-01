@@ -196,13 +196,16 @@ def test_conversion_rejects_different_local_target(local_export, tmp_path):
         )
 
 
-@pytest.mark.parametrize("mode,separate", [("per_head", False), ("cross_head", True)])
+@pytest.mark.parametrize("mode,separate,score_extensions", [
+    ("per_head", False, {}), ("cross_head", True, {}),
+    ("cross_head", True, {"visual_lse_bias": True, "key_bridge": True}),
+])
 def test_pavb_conversion_keeps_trained_mapping_and_extension_weights(
-    local_export, tmp_path, mode, separate
+    local_export, tmp_path, mode, separate, score_extensions,
 ):
     source, target, config, contract, target_config = local_export
     draft_config = config["drafter"]["draft_config"]
-    settings = {"mode": mode, "target_layer_ids": [2, 5], "separate_query": separate}
+    settings = {"mode": mode, "target_layer_ids": [2, 5], "separate_query": separate, **score_extensions}
     draft_config["dflash_config"]["pavb"] = settings
     write_json(source / "config.json", config)
     draft = Qwen3DFlashDraftModel(Qwen3Config.from_dict(draft_config))
@@ -223,6 +226,8 @@ def test_pavb_conversion_keeps_trained_mapping_and_extension_weights(
 
     malformed = load_file(weights)
     key = "pavb.output_projection.weight" if separate else "pavb.head_matrix"
+    if score_extensions:
+        key = "pavb.key_bridge"
     del malformed[f"layers.0.self_attn.{key}"]
     save_file(malformed, weights)
     checksums[weights.name] = sha256_file(weights)

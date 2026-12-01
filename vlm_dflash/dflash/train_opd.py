@@ -42,7 +42,9 @@ from ..target.teacher_prefill_cache import ReferencePrefillCache, ReferencePrefi
 from ..target.visual_probe import SinglePassVisualProbe, visual_probe_from_config
 from ..utils import append_jsonl, read_jsonl, sha256_file, sha256_json, write_json
 from .factory import model_attention_implementation
-from .post_attention_value_bridge import configure_pavb, pavb_query_rope, validate_pavb_mapping
+from .post_attention_value_bridge import (
+    PAVB_SCORE_EXTENSIONS, configure_pavb, enable_pavb_score_extensions, pavb_query_rope, validate_pavb_mapping,
+)
 from .on_policy import (
     SelectorDraftBlock,
     branch_tv_objective,
@@ -677,7 +679,9 @@ def _pavb_training_options(args, draft, borrowed):
     trainable = getattr(args, "pavb_trainable", "all")
     distill = getattr(args, "pavb_distill", False)
     checkpoint = draft.config.dflash_config.get("pavb")
-    if checkpoint is None and mode is None and initialization is None and trainable == "all" and not distill:
+    extensions = {name: True for name in PAVB_SCORE_EXTENSIONS
+                  if getattr(args, f"pavb_{name}", False) or (checkpoint or {}).get(name, False)}
+    if checkpoint is None and mode is None and initialization is None and trainable == "all" and not distill and not extensions:
         return None
     if borrowed is None:
         raise ValueError("PAVB and the query-only control require borrowed visual KV training.")
@@ -690,17 +694,21 @@ def _pavb_training_options(args, draft, borrowed):
         raise ValueError("--pavb-init requires a bridge mode.")
     elif mode is not None:
         initialization = initialization or "draft"
+    if extensions and mode is None:
+        raise ValueError("PAVB score extensions require --pavb-mode or an existing PAVB checkpoint.")
     if (trainable == "bridge" and mode is None) or (trainable == "query" and mode is not None):
         raise ValueError("Bridge-only training needs PAVB. The query-only control uses no value bridge.")
     if distill and (trainable != "bridge" or args.objective != "reference_ce" or borrowed.get("anchor_execution") != "packed"):
         raise ValueError("PAVB output distillation requires packed anchors, reference CE sampling and bridge-only training.")
-    return {"mode": mode, "initialization": initialization, "trainable": trainable, "distill": distill}
+    return {"mode": mode, "initialization": initialization, "trainable": trainable, "distill": distill, **extensions}
 
 
 def _initialize_pavb(draft, model, options, borrowed):
     mode, initialization = options["mode"], options["initialization"]
     if mode is not None and initialization != "checkpoint":
         configure_pavb(draft, mode, borrowed["target_layer_ids"], target=model if initialization == "target" else None)
+    if mode is not None:
+        enable_pavb_score_extensions(draft, **{name: options[name] for name in PAVB_SCORE_EXTENSIONS if name in options})
     if options["trainable"] == "all":
         return
     draft.requires_grad_(False)

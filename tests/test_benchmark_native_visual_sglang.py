@@ -131,6 +131,42 @@ def test_benchmark_records_text_pool_and_measured_roofline_flags(tmp_path):
             bench.parse_args(invalid)
 
 
+def test_benchmark_opts_into_roofline_ar_fallback(tmp_path):
+    target, draft = tmp_path / "target", tmp_path / "draft"
+    target.mkdir()
+    draft.mkdir()
+    (draft / "config.json").write_text(json.dumps({"block_size": 8, "vela_serve": {"visual_target_layer_ids": [1]}}))
+    borrowed = [*required_args(tmp_path), "--arm", "borrowed", "--draft", str(draft)]
+    ridge = ["--verify-roofline-ridge-rows", "30"]
+    fallback = "--verify-roofline-ar-fallback"
+    cfg, env = bench.engine_configuration(bench.parse_args([*borrowed, *ridge, fallback, "--target-graph"]))
+    assert env["VELA_SGLANG_VERIFY_ROOFLINE_AR_FALLBACK"] == "1"
+    assert not cfg["disable_decode_cuda_graph"] and cfg["disable_prefill_cuda_graph"]
+    with pytest.raises(SystemExit):
+        bench.parse_args([*borrowed, *ridge, "--target-graph"])
+    _, env = bench.engine_configuration(bench.parse_args([*borrowed, *ridge]))
+    assert env["VELA_SGLANG_VERIFY_ROOFLINE_AR_FALLBACK"] is None
+    with pytest.raises(SystemExit):
+        bench.parse_args([*borrowed, fallback])
+
+
+def test_benchmark_opts_into_mixed_roofline_acceptance_ema(tmp_path):
+    target, draft = tmp_path / "target", tmp_path / "draft"
+    target.mkdir()
+    draft.mkdir()
+    (draft / "config.json").write_text(json.dumps({"block_size": 8, "vela_serve": {"visual_target_layer_ids": [1]}}))
+    borrowed = [*required_args(tmp_path), "--arm", "borrowed", "--draft", str(draft)]
+    ridge = ["--verify-roofline-ridge-rows", "32"]
+    mode = "--verify-roofline-mixed-ema"
+    cfg, env = bench.engine_configuration(bench.parse_args([*borrowed, *ridge, mode, "--target-graph"]))
+    assert env["VELA_SGLANG_VERIFY_ROOFLINE_MIXED_EMA"] == "1"
+    assert not cfg["disable_decode_cuda_graph"] and cfg["disable_prefill_cuda_graph"]
+    _, env = bench.engine_configuration(bench.parse_args([*borrowed, *ridge]))
+    assert env["VELA_SGLANG_VERIFY_ROOFLINE_MIXED_EMA"] is None
+    with pytest.raises(SystemExit):
+        bench.parse_args([*borrowed, mode])
+
+
 def test_native_video_config_preserves_geometry_and_one_media_input(tmp_path):
     target = tmp_path / "target"
     target.mkdir()
