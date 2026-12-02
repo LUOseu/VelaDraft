@@ -41,7 +41,8 @@ def test_plan_pairs_random_seed_and_rejects_training_image_overlap(tmp_path, mon
     assert plan["commands"]["eval-borrowed-ocrbench"][-1] == "borrowed_sdpa"
 
 
-def test_scaled_plan_covers_multiple_epochs_and_freezes_milestones(tmp_path, monkeypatch):
+@pytest.mark.parametrize("layers", [None, [17, 25, 33]])
+def test_scaled_plan_covers_multiple_epochs_and_freezes_milestones(tmp_path, monkeypatch, layers):
     from scripts import run_p0_borrowed_pair as campaign
 
     monkeypatch.setattr(campaign, "MIN_TRAIN", 2)
@@ -58,7 +59,7 @@ def test_scaled_plan_covers_multiple_epochs_and_freezes_milestones(tmp_path, mon
     write_json(cfg, {"drafter": {"num_hidden_layers": 3}})
     args = SimpleNamespace(config=cfg, train=root, work=tmp_path / "p0", visual_budget=128, steps=None, panel_size=1,
                            grad_accumulation_steps=8, anchors=64, epochs=3, gpu_hour_budget=2, routed_topk=True,
-                           reference_prefill_cache=tmp_path / "cache", seed=42,
+                           reference_prefill_cache=tmp_path / "cache", seed=42, layers=layers,
                            **{name: tmp_path / name for name in campaign.PANELS})
     monkeypatch.setattr(campaign, "heldout_panel", lambda *args: (
         [({"id": "eval"}, [{"sha256": "a" * 64}])], None, {},
@@ -82,7 +83,13 @@ def test_scaled_plan_covers_multiple_epochs_and_freezes_milestones(tmp_path, mon
     assert "--borrowed-frozen-visual-backward" in commands["train-borrowed_topk"]
     deep = commands["train-borrowed_full"]
     assert "--borrowed-frozen-visual-backward" not in deep
-    assert deep[deep.index("--borrowed-visual-layers") + 1:][:3] == ["24", "28", "33"]
+    expected_layers = list(map(str, layers or [24, 28, 33]))
+    assert deep[deep.index("--borrowed-visual-layers") + 1:][:3] == expected_layers
+    for stage in ("prepare-reference-cache", "train-projected_topk", "train-borrowed_topk",
+                  "eval-projected_topk-ocrbench", "eval-borrowed_topk-ocrbench"):
+        command = commands[stage]
+        assert command[command.index("--visual-route-layers") + 1:][:3] == expected_layers
+    assert plan["target_layer_ids"] == list(map(int, expected_layers))
     eval_stage = plan["evaluation_stages"]["eval-borrowed_full-ocrbench-25"]
     assert eval_stage == {"arm": "borrowed_full", "panel": "ocrbench", "milestone": "25"}
     assert "--visual-limit" not in commands["eval-borrowed_full-ocrbench-25"]
@@ -173,6 +180,20 @@ def test_parallel_dispatch_isolates_devices_and_resumes_only_incomplete_arms(tmp
     assert observed[:2] == [("init", False, "0"), ("prepare-reference-cache", False, "0")]
     assert set(observed[2:]) == {(f"train-{arm}", arm == paused, str(index))
                                  for index, arm in enumerate(arms) if arm != completed}
+
+
+def test_dispatch_can_select_only_the_paper_pair(tmp_path, monkeypatch):
+    from scripts import run_p0_borrowed_pair as campaign
+
+    write_json(tmp_path / "plan.json", {"commands": {}, "evaluation_stages": {}})
+    monkeypatch.setattr(campaign, "_assert_plan_inputs", lambda _: None)
+    monkeypatch.setattr(campaign, "_parallel_devices", lambda devices, _: devices)
+    calls = []
+    monkeypatch.setattr(campaign, "run_stage", lambda work, stage, **kwargs: calls.append(stage))
+
+    campaign.run_all(tmp_path, ["0"], arms=("projected_topk", "borrowed_topk"))
+
+    assert calls == ["init", "train-projected_topk", "train-borrowed_topk"]
 
 
 def test_device_tokens_must_respect_inherited_allocation(monkeypatch):

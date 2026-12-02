@@ -1,9 +1,11 @@
 from types import SimpleNamespace as NS
 
+import pytest
 import torch
 
 from vlm_dflash.serving import _sglang_verify_budget as verify
 from vlm_dflash.serving import sglang_worker as bridge
+from vlm_dflash.serving._sglang_compact_verify_graph import MAX_GRAPHS
 
 
 def _budget(ridge="11", graph_config=None):
@@ -58,6 +60,56 @@ def test_mixed_acceptance_keeps_full_width_below_ridge_and_can_run_all_ar():
     assert tight.use_exact_ar(3, 8)
     tight.clear()
     assert not tight.use_exact_ar(3, 8)
+
+
+@pytest.mark.parametrize("batch", [16, 32])
+@pytest.mark.parametrize("pool_state", ["disabled", "cold", "full", "warm"])
+def test_guarded_mixed_acceptance_requires_a_resident_shape(batch, pool_state):
+    config = None if pool_state == "disabled" else verify.CompactGraphConfig.parse("16,32")
+    budget = _budget("64", config)
+    pool = NS(page_size=16)
+    requests = list(range(batch))
+    states = [verify.OnlineAcceptance(ema=.9)] + [verify.OnlineAcceptance(ema=.1) for _ in requests[1:]]
+    worker = NS(block_size=6, _vela_text=NS(requests={
+        req: NS(acceptance=state) for req, state in zip(requests, states, strict=True)
+    }))
+    warm = pool_state == "warm"
+    if budget.graphs is not None:
+        budget.graphs.pool = pool
+        if pool_state == "full":
+            budget.graphs.entries.update({(16, 32 + row): object() for row in range(MAX_GRAPHS)})
+        if warm:
+            budget.graphs.entries[(batch, batch + 5)] = object()
+
+    budget.plan_mixed_batch(worker, requests, pool=pool)
+
+    assert budget.planned_widths == ((6 if warm else 1),) + (1,) * (batch - 1)
+    assert budget.use_exact_ar(batch, 6) is not warm
+
+
+@pytest.mark.parametrize("ema,warm_probe,offer", [(0., True, False), (.3, True, False),
+                                                 (.9, True, False), (.9, False, False), (1., True, True)])
+def test_guarded_probe_requires_an_affordable_warm_extension(ema, warm_probe, offer):
+    batch = 16
+    budget = _budget("64", verify.CompactGraphConfig.parse("16"))
+    pool = NS(page_size=16)
+    budget.graphs.pool = pool
+    requests = list(range(batch))
+    steady_drafts = 5 if ema >= .75 else 3 if ema >= .25 else 0
+    if steady_drafts:
+        budget.graphs.entries[(batch, batch + steady_drafts)] = object()
+    if warm_probe:
+        budget.graphs.entries[(batch, batch + steady_drafts + 3)] = object()
+    states = [verify.OnlineAcceptance(ema=ema)] + [
+        verify.OnlineAcceptance(ema=0., idle_rounds=8) for _ in requests[1:]
+    ]
+    worker = NS(block_size=6, _vela_text=NS(requests={
+        req: NS(acceptance=state) for req, state in zip(requests, states, strict=True)
+    }))
+
+    budget.plan_mixed_batch(worker, requests, pool=pool)
+
+    assert budget.planned_widths == (steady_drafts + 1, 4 if offer else 1) + (1,) * (batch - 2)
 
 
 def test_k_zero_rows_skip_draft_backbone_and_vocabulary_projection(monkeypatch):

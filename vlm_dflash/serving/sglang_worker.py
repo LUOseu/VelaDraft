@@ -680,6 +680,7 @@ class _VelaWorker:
             budget.install(self, target_runner)
             if exact_ar_graph:
                 _install_exact_ar_graph(target_runner)
+        self._vela_exact_ar_graph = exact_ar_graph
         route = self._vela_route
         if (self._vela_verify_budget is not None and self._vela_verify_budget.capture_features
                 and (route is None or route.mode != "attention" or self._vela_route_backend != "triton")):
@@ -890,7 +891,8 @@ class _VelaWorker:
             if (decode and budget.mixed_ema and not batch.return_hidden_states
                     and all(getattr(request, "lora_id", None) is None for request in batch.reqs)
                     and self._can_skip_verify_logits(batch, batch.sampling_info)):
-                budget.plan_mixed_batch(self, batch.reqs)
+                pool = self._target_worker.model_runner.token_to_kv_pool if self._vela_exact_ar_graph else None
+                budget.plan_mixed_batch(self, batch.reqs, pool=pool)
             if decode and budget.use_exact_ar(len(batch.reqs), self.block_size):
                 result = self._vela_exact_ar(batch, on_publish, pp_proxy_tensors)
                 budget.record_exact_ar(len(batch.reqs), self.block_size, can_run_graph=result.can_run_cuda_graph)
@@ -936,7 +938,7 @@ class _VelaWorker:
         decode.out_cache_loc = self.model_runner.req_to_token_pool.req_to_token[batch.req_pool_indices, prefix].long()
         decode.seq_lens = new_seq_lens
         decode.seq_lens_cpu = batch.seq_lens_cpu + 1
-        decode.orig_seq_lens = decode.seq_lens_cpu.to(device=prefix.device, dtype=batch.orig_seq_lens.dtype)
+        decode.orig_seq_lens = new_seq_lens.to(dtype=batch.orig_seq_lens.dtype)
         decode.seq_lens_sum = batch.seq_lens_sum + len(batch.reqs)
         result = self._target_worker.forward_batch_generation(
             decode, pp_proxy_tensors=pp_proxy_tensors, capture_hidden_mode=CaptureHiddenMode.FULL,

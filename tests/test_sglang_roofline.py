@@ -273,6 +273,7 @@ def test_exact_ar_uses_native_single_token_decode_and_preserves_spec_resume(monk
         assert batch.input_ids.tolist() == [10, 20]
         assert batch.seq_lens.tolist() == batch.seq_lens_cpu.tolist() == [5, 7]
         assert batch.orig_seq_lens.tolist() == [5, 7] and batch.seq_lens_sum == 12
+        assert batch.orig_seq_lens is batch.seq_lens
         assert batch.out_cache_loc.dtype == torch.int64
         assert batch.out_cache_loc.tolist() == [12, 22]
         query = torch.tensor([[91.], [92.]])

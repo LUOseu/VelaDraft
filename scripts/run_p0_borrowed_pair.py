@@ -32,7 +32,8 @@ SCALED_ARMS = {"projected_full": ("projected_kv", "full", False),
                "borrowed_full": ("borrowed_sdpa", "full", True),
                "borrowed_topk": ("borrowed_sdpa", "topk_attn", True)}
 MILESTONES = (25, 50, 75, 100)
-DEEP_LAYERS = ("24", "28", "33")
+DEEP_LAYERS = (24, 28, 33)
+
 MIN_TRAIN = 10_000
 MIN_PANEL = 100
 SOURCES = ("scripts/init_dflash_reference.py", "scripts/benchmark_shared_visual_generate.py", "vlm_dflash/cli.py",
@@ -40,6 +41,10 @@ SOURCES = ("scripts/init_dflash_reference.py", "scripts/benchmark_shared_visual_
 SCALED_SOURCES = ("scripts/run_p0_borrowed_pair.py", "scripts/p0_time_to_quality.py", "scripts/run_p0_competitors.py",
                   "vlm_dflash/target/branch_scoring.py", "vlm_dflash/target/teacher_prefill_cache.py",
                   "vlm_dflash/target/visual_probe.py")
+
+
+def _sealed_layers(plan):
+    return list(plan.get("target_layer_ids", DEEP_LAYERS))
 
 
 def _panel_fingerprint(panel):
@@ -124,19 +129,21 @@ def _scaled_options(args, eligible_count):
 
 
 def _scaled_commands(config, train_root, work, args, options, validation):
+    layers = list(map(str, _sealed_layers(options)))
     init = work / "random-init.pt"
     common = ["--config", str(config), "--set", "drafter.attention_backend=sdpa", "--set", f"train.seed={args.seed}",
               "--set", f"train.grad_accumulation_steps={options['grad_accumulation_steps']}"]
     commands = {"init": ["scripts/init_dflash_reference.py", *common, "--seed", str(args.seed), "--output", str(init)]}
     train = ["-m", "vlm_dflash", "train-opd", *common, "--dataset-run", str(train_root), "--checkpoint", str(init),
-             "--objective", "reference_ce", "--teacher-hidden-capture", "selected", "--anchors", str(options["anchors"]),
+             "--objective", "reference_ce", "--teacher-hidden-capture", "selected",
+             "--visual-route-layers", *layers, "--anchors", str(options["anchors"]),
              "--steps", str(options["steps"])]
     if options["reference_prefill_cache"]:
         train.extend(["--reference-prefill-cache", options["reference_prefill_cache"]])
         if options["reference_kl_weight"]:
             train.append("--reference-cache-final-hidden")
         commands["prepare-reference-cache"] = [*train, "--run-dir", str(work / "cache-preparation"),
-            "--borrowed-visual-layers", *DEEP_LAYERS, "--borrowed-visual-budget", "0", "--visual-selection", "full",
+            "--borrowed-visual-layers", *layers, "--borrowed-visual-budget", "0", "--visual-selection", "full",
             "--borrowed-anchor-execution", "packed", "--prepare-reference-prefill-cache"]
     if options["reference_kl_weight"]:
         train.extend(["--reference-kl-weight", str(options["reference_kl_weight"])])
@@ -145,7 +152,7 @@ def _scaled_commands(config, train_root, work, args, options, validation):
         budget = str(args.visual_budget) if selection == "topk_attn" else "0"
         controls = ["--visual-selection", selection]
         if borrowed:
-            controls.extend(["--borrowed-visual-layers", *DEEP_LAYERS, "--borrowed-anchor-execution", "packed",
+            controls.extend(["--borrowed-visual-layers", *layers, "--borrowed-anchor-execution", "packed",
                              "--borrowed-visual-budget", budget])
         elif selection == "topk_attn":
             controls.extend(["--projected-visual-budget", budget])
@@ -166,7 +173,7 @@ def _scaled_commands(config, train_root, work, args, options, validation):
                     controls.extend(["--visual-limit", budget])
                 commands[stage] = ["scripts/benchmark_shared_visual_generate.py", *common,
                     "--dataset-run", panel_plan["path"], "--output", str(work / f"{stage.removeprefix('eval-')}.json"),
-                    "--target-layer-ids", *DEEP_LAYERS, "--limit", str(args.panel_size), "--new-tokens", "128",
+                    "--target-layer-ids", *layers, "--visual-route-layers", *layers, "--limit", str(args.panel_size), "--new-tokens", "128",
                     "--draft-attention-backend", "sdpa", "--warmup", "0", *controls, "--arms", key]
     return commands, eval_stages
 
@@ -178,7 +185,11 @@ def prepare(args):
         raise FileExistsError(manifest)
     cfg = load_config(config)
     if cfg["drafter"]["num_hidden_layers"] != 3:
-        raise ValueError("The P0 [24,28,33] mapping requires three draft layers.")
+        raise ValueError("P0 requires three draft layers.")
+    target_layers = list(getattr(args, "layers", None) or DEEP_LAYERS)
+    if len(set(target_layers)) != 3 or len(target_layers) != 3 or min(target_layers) < 0:
+        raise ValueError("P0 requires three distinct nonnegative target layer IDs.")
+    layers = list(map(str, target_layers))
     seq_length = int(cfg.get("capture", {}).get("seq_length", 2048))
     rows_path, meta = train_root / "regen/target_data.jsonl", train_root / "data/meta.json"
     rows, media = load_sharegpt(rows_path, meta_path=meta)
@@ -212,7 +223,7 @@ def prepare(args):
     commands = {"init": ["scripts/init_dflash_reference.py", *common, "--seed", str(args.seed), "--output", str(init)]}
     flags = {
         "projected": ["--projected-visual-budget", str(args.visual_budget)],
-        "borrowed": ["--borrowed-visual-budget", str(args.visual_budget), "--borrowed-visual-layers", "24", "28", "33",
+        "borrowed": ["--borrowed-visual-budget", str(args.visual_budget), "--borrowed-visual-layers", *layers,
                      "--borrowed-anchor-execution", "packed"],
     }
     for arm in ARMS:
@@ -224,15 +235,16 @@ def prepare(args):
             commands[f"eval-{arm}-{name}"] = ["scripts/benchmark_shared_visual_generate.py", *common,
                 "--dataset-run", panel["path"], "--checkpoint", str(work / arm / "train/ckpt_final.pt"),
                 "--output", str(work / f"{arm}-{name}.json"), "--visual-limit", str(args.visual_budget),
-                "--target-layer-ids", "24", "28", "33", "--limit", str(args.panel_size), "--new-tokens", "128",
+                "--target-layer-ids", *layers, "--visual-route-layers", *layers, "--limit", str(args.panel_size), "--new-tokens", "128",
                 "--draft-attention-backend", "sdpa", "--warmup", "0", "--arms", EVAL_ARMS[arm]]
     plan = {"eligible_train_count": len(eligible_ids), "train_rows_sha256": digest(rows_path), "train_meta_sha256": digest(meta),
             "train_rows_path": str(rows_path), "train_meta_path": str(meta), "ocr_chart_coverage": coverage,
             "config_path": str(config), "config_sha256": digest(config),
             "source_sha256": {path: digest(ROOT / path) for path in SOURCES},
             "validation": validation, "steps": steps, "visual_budget": args.visual_budget,
-            "panel_size": args.panel_size, "initialization": {"mode": "random", "seed": args.seed}, "commands": commands}
+            "panel_size": args.panel_size, "target_layer_ids": target_layers, "initialization": {"mode": "random", "seed": args.seed}, "commands": commands}
     if scaled:
+        scaled["target_layer_ids"] = target_layers
         commands, eval_stages = _scaled_commands(config, train_root, work, args, scaled, validation)
         plan.update(scaled, commands=commands, evaluation_stages=eval_stages, eligible_train_ids=eligible_ids)
         plan["source_sha256"].update({path: digest(ROOT / path) for path in SCALED_SOURCES})
@@ -427,8 +439,11 @@ def _evaluate_arm(work, plan, arm, env):
             run_stage(work, stage, env=env)
 
 
-def run_all(work, devices=(), *, evaluate=False):
-    """Run one independent arm per GPU with shared preparation and stage-level receipts."""
+def run_all(work, devices=(), *, evaluate=False, arms=()):
+    """Run independent arms on allocated GPUs with shared preparation and stage receipts."""
+    selected_arms = tuple(arms) if arms else tuple(SCALED_ARMS)
+    if len(set(selected_arms)) != len(selected_arms) or any(arm not in SCALED_ARMS for arm in selected_arms):
+        raise ValueError("Select distinct scaled P0 arms.")
     work = work.resolve()
     plan = read_json(work / "plan.json")
     _assert_plan_inputs(plan)
@@ -456,7 +471,7 @@ def run_all(work, devices=(), *, evaluate=False):
                 if evaluate:
                     _evaluate_arm(work, plan, arm, env)
 
-        assignments = [tuple(SCALED_ARMS)[index::len(devices)] for index in range(len(devices))]
+        assignments = [selected_arms[index::len(devices)] for index in range(len(devices))]
         with ThreadPoolExecutor(max_workers=len(devices)) as pool:
             tasks = [pool.submit(train_lane, arms, env) for arms, env in zip(assignments, environments, strict=True)]
             for future in tasks:
@@ -517,7 +532,7 @@ def _verify_scaled_checkpoint(work, plan, arm, path, step):
     _, selection, borrowed = SCALED_ARMS[arm]
     borrowed_options = options.get("borrowed_visual_kv")
     invalid_borrowed = (not borrowed_options or borrowed_options["visual_budget"] != (0 if selection == "full" else plan["visual_budget"])
-                        or borrowed_options["target_layer_ids"] != list(map(int, DEEP_LAYERS))
+                        or borrowed_options["target_layer_ids"] != _sealed_layers(plan)
                         or borrowed_options["anchor_execution"] != "packed") if borrowed else borrowed_options is not None
     expected_projected = plan["visual_budget"] if not borrowed and selection == "topk_attn" else None
     routed_topk = bool(plan.get("routed_topk")) and selection == "topk_attn"
@@ -530,6 +545,8 @@ def _verify_scaled_checkpoint(work, plan, arm, path, step):
             or checkpoint["objective_profile"] != "reference_ce" or options["steps"] != plan["steps"]
             or options["anchors"] != plan["anchors"] or options["references_per_update"] != plan["grad_accumulation_steps"]
             or options.get("visual_selection") != selection or options.get("projected_visual_budget") != expected_projected
+            or (selection == "topk_attn" and "target_layer_ids" in plan
+                and options.get("visual_route_layers") != _sealed_layers(plan))
             or bool(options.get("projected_topk_vela_attn")) != (not borrowed and routed_topk)
             or frozen_backward != (borrowed and (routed_topk or mode is not None))
             or options.get("pavb") != expected_pavb
@@ -569,7 +586,7 @@ def _verified_training(work, plan, arm):
         if borrowed is not None or options.get("projected_visual_budget") != plan["visual_budget"]:
             raise ValueError("The Projected-KV checkpoint does not use the planned budget.")
     elif (not borrowed or borrowed["visual_budget"] != plan["visual_budget"]
-          or borrowed["target_layer_ids"] != [24, 28, 33] or borrowed.get("anchor_execution") != "packed"):
+          or borrowed["target_layer_ids"] != _sealed_layers(plan) or borrowed.get("anchor_execution") != "packed"):
         raise ValueError("The Borrowed-KV checkpoint does not use the planned deep layers and budget.")
     return checkpoint["feature_source_digest"], sha256_json(workload), options["config_sha256"], sha256_file(path)
 
@@ -592,7 +609,7 @@ def _scaled_eval(work, plan, arm, panel, milestone, checkpoint):
     expected_budget = plan["visual_budget"] if selection == "topk_attn" else None
     if (not report["passed"] or report["checkpoint"]["step"] != checkpoint["step"]
             or report["checkpoint"]["sha256"] != checkpoint["sha256"] or report["identity"] != checkpoint["identity"]
-            or report["arms"] != [key] or report["native_kv_target_layer_ids"] != list(map(int, DEEP_LAYERS))
+            or report["arms"] != [key] or report["native_kv_target_layer_ids"] != _sealed_layers(plan)
             or report["max_new_tokens"] != 128 or report["measured_pairs_per_prompt"] != 1
             or report["visual_selection"] != selection or report["borrowed_visual_limit"] != expected_budget
             or report["dataset"] != panel_plan["provenance"] or len(report["samples"]) != plan["panel_size"]
@@ -615,7 +632,7 @@ def _scaled_eval(work, plan, arm, panel, milestone, checkpoint):
     counts["mean_al"] = _progress(result)
     if selection == "topk_attn" and plan.get("pavb_mode"):
         route = [sample.get("selected_visual_positions_sha256") for sample in report["samples"]]
-        if any(not value for value in route) or report.get("visual_route_layers") != list(map(int, DEEP_LAYERS)):
+        if any(not value for value in route) or report.get("visual_route_layers") != _sealed_layers(plan):
             raise ValueError(f"P0 evaluation did not seal the planned Top-K route for {arm}/{panel}/{milestone}.")
         counts["selected_visual_route_sha256"] = sha256_json(route)
     receipt = read_json(receipt_path)
@@ -750,7 +767,7 @@ def summarize(work):
             key = EVAL_ARMS[arm]
             if (not report["passed"] or not report["complete"] or report["checkpoint"]["step"] != plan["steps"]
                     or report["checkpoint"]["sha256"] != verified[arm][3]
-                    or report["arms"] != [key] or report["native_kv_target_layer_ids"] != [24, 28, 33]
+                    or report["arms"] != [key] or report["native_kv_target_layer_ids"] != _sealed_layers(plan)
                     or report["max_new_tokens"] != 128 or report["measured_pairs_per_prompt"] != 1
                     or report["borrowed_visual_limit"] != plan["visual_budget"]
                     or report["dataset"] != plan["validation"][panel]["provenance"]
@@ -805,6 +822,8 @@ def main():
     create.add_argument("--common-preparation-receipt", type=Path,
                         help="Measured GPU allocation that produced the shared regenerated references.")
     create.add_argument("--quality-target", type=float, help="Prespecify the held-out macro AL threshold for time to quality.")
+    create.add_argument("--layers", type=int, nargs=3, metavar="ID",
+                        help="Target layers for borrowed KV and matched Top-K routing. Defaults to 24 28 33.")
     create.add_argument("--visual-budget", type=int, default=128)
     create.add_argument("--routed-topk", action="store_true",
                         help="Use atomic Routed VelaAttn and frozen visual backward for the corresponding Top-K arms.")
@@ -821,6 +840,8 @@ def main():
     parallel = sub.add_parser("run-all", help="Run scaled P0 arms in parallel, binding one GPU per active arm.")
     parallel.add_argument("--work", type=Path, required=True)
     parallel.add_argument("--devices", nargs="+", default=(), help="GPU tokens from the active CUDA allocation.")
+    parallel.add_argument("--arms", nargs="+", choices=tuple(SCALED_ARMS), default=(),
+                          help="Run only these scaled arms. Defaults to all four.")
     parallel.add_argument("--evaluate", action="store_true", help="Also evaluate final and reached milestone checkpoints.")
     collect = sub.add_parser("summarize")
     collect.add_argument("--work", type=Path, required=True)
@@ -832,7 +853,7 @@ def main():
     elif args.command == "run":
         run_stage(args.work, args.stage, resume=args.resume)
     elif args.command == "run-all":
-        run_all(args.work, args.devices, evaluate=args.evaluate)
+        run_all(args.work, args.devices, evaluate=args.evaluate, arms=args.arms)
     else:
         summarize(args.work)
 

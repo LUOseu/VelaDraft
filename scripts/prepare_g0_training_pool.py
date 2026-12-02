@@ -10,6 +10,7 @@ from dataclasses import asdict, dataclass
 from io import BytesIO
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -45,6 +46,9 @@ class TrainingSource:
     question: str
     answer: str
     count: int
+    train_directory: str = "data"
+    paired_texts: bool = False
+    dataset: str | None = None
 
 
 SOURCES = {
@@ -54,8 +58,12 @@ SOURCES = {
                               "question", "answers", 4000),
     "vqav2": TrainingSource("lmms-lab-encoder/VQAv2", "32665d35052eb4a6d4414851c3c829a72754915a",
                             "question", "multiple_choice_answer", 4000),
+    "docvqa": TrainingSource("lmms-lab-encoder/DocVQA", "539088ef8a8ada01ac8e2e6d4e372586748a265e",
+                             "question", "answers", 6000, train_directory="DocVQA"),
+    "aokvqa": TrainingSource("HuggingFaceM4/the_cauldron", "847a98a779b1652d65111daf20c972dfcd333605",
+                             "user", "assistant", 4000, train_directory="aokvqa", paired_texts=True,
+                             dataset="aokvqa"),
 }
-HUB = "https://huggingface.co"
 _CURL = (
     "curl", "--silent", "--show-error", "--fail", "--location", "--connect-timeout", "20",
     "--retry", "2", "--retry-max-time", "120",
@@ -65,7 +73,8 @@ _IMAGE_SUFFIX = {"JPEG": ".jpg", "PNG": ".png", "WEBP": ".webp"}
 
 
 def read_url(url, *, timeout, options=()):
-    command = [*_CURL, "--max-time", str(timeout), *options, url]
+    time_limit = ("--max-time", str(timeout)) if timeout is not None else ()
+    command = [*_CURL, *time_limit, *options, url]
     for attempt in range(5):
         try:
             return subprocess.run(command, check=True, stdout=subprocess.PIPE).stdout
@@ -75,14 +84,18 @@ def read_url(url, *, timeout, options=()):
             time.sleep(2 ** attempt)
 
 
+def hub_endpoint():
+    return (os.environ.get("HF_ENDPOINT") or "https://huggingface.co").rstrip("/")
+
+
 def train_shards(source):
-    url = f"{HUB}/api/datasets/{source.repo}/revision/{source.revision}?blobs=true"
+    url = f"{hub_endpoint()}/api/datasets/{source.repo}/revision/{source.revision}?blobs=true"
     snapshot = json.loads(read_url(url, timeout=45))
     require(snapshot["sha"] == source.revision, f"Source revision changed for {source.repo}.")
     shards = []
     for entry in snapshot["siblings"]:
         name = entry["rfilename"]
-        if not name.startswith("data/train-") or not name.endswith(".parquet"):
+        if not name.startswith(f"{source.train_directory}/train-") or not name.endswith(".parquet"):
             continue
         lfs = entry["lfs"]
         require(lfs["size"] == entry["size"] > 0 and is_sha256(lfs["sha256"]),
@@ -94,10 +107,16 @@ def train_shards(source):
 
 def download_shard(source, shard, path):
     size = shard["bytes"]
-    if size >= shutil.disk_usage(path.parent).free:
+    existing = path.stat().st_size if path.exists() else 0
+    remaining = size - existing
+    if remaining > shutil.disk_usage(path.parent).free:
         raise OSError(f"Insufficient scratch space for {source.repo}/{shard['file']} ({size:,} bytes).")
-    url = f"{HUB}/datasets/{source.repo}/resolve/{source.revision}/{shard['file']}?download=true"
-    read_url(url, timeout=600, options=("--max-filesize", str(size), "--output", str(path)))
+    if remaining > 0:
+        url = f"{hub_endpoint()}/datasets/{source.repo}/resolve/{source.revision}/{shard['file']}?download=true"
+        # Retry from the current byte offset and cap stalls, so a large shard
+        # can finish over a slow but still progressing link.
+        read_url(url, timeout=None, options=("--continue-at", "-", "--speed-limit", "8192", "--speed-time", "120",
+                                              "--max-filesize", str(size), "--output", str(path)))
     require(path.stat().st_size == size and sha256_file(path) == shard["sha256"],
             f"Downloaded bytes differ from the pinned LFS object for {shard['file']}.")
 
@@ -105,7 +124,7 @@ def download_shard(source, shard, path):
 def train_rows(source, scratch):
     from pyarrow.parquet import ParquetFile
 
-    fields = ["image", source.question, source.answer]
+    fields = ["images", "texts"] if source.paired_texts else ["image", source.question, source.answer]
     shard_path = scratch / "active.parquet"
     for shard in train_shards(source):
         print(f"Reading {source.repo}/{shard['file']} ({shard['bytes']:,} bytes)", flush=True)
@@ -156,22 +175,33 @@ def source_answer(value):
     return value.strip() if isinstance(value, str) else ""
 
 
+def source_fields(source, entry):
+    if not source.paired_texts:
+        return entry[source.question], source_answer(entry[source.answer]), (entry["image"] or {}).get("bytes")
+    images, turns = entry["images"] or (), entry["texts"] or ()
+    if len(images) == 1 and images[0]:
+        for turn in turns:
+            question = turn.get(source.question)
+            answer = source_answer(turn.get(source.answer))
+            if isinstance(question, str) and question.strip() and answer:
+                return question, answer, images[0].get("bytes")
+    return None, None, None
+
+
 def prepare_source(out, heldout, source, count, exclude_train=()):
     require(count > 0, "The requested training source size must be positive.")
     reserved, panels, earlier = frozen_exclusions(heldout, exclude_train)
     rows, lineage, used_shards = [], [], {}
     overlap, invalid = 0, 0
     media_bytes = 0
-    dataset = source.repo.rsplit("/", 1)[-1].lower()
+    dataset = source.dataset or source.repo.rsplit("/", 1)[-1].lower()
     with stage_output(out) as stage, TemporaryDirectory(prefix="g0-shard-", dir=stage) as scratch:
         media = stage / "data/media"
         media.mkdir(parents=True)
         with closing(train_rows(source, Path(scratch))) as candidates:
             for shard, index, entry in candidates:
                 used_shards[shard["file"]] = shard
-                question = entry[source.question]
-                answer = source_answer(entry[source.answer])
-                content = (entry["image"] or {}).get("bytes")
+                question, answer, content = source_fields(source, entry)
                 if not (isinstance(question, str) and question.strip() and answer and content):
                     invalid += 1
                     continue
@@ -208,9 +238,13 @@ def prepare_source(out, heldout, source, count, exclude_train=()):
         write_json(stage / "data/meta.json", {"media_dir": "media", "dataset": dataset, "source": source.repo})
         write_jsonl(stage / "lineage.jsonl", lineage)
         digest = fresh_digest()
+        source_record = asdict(source)
+        for key, default in (("train_directory", "data"), ("paired_texts", False), ("dataset", None)):
+            if source_record[key] == default:
+                del source_record[key]
         write_json(stage / "source_manifest.json", {
             "format": G0_TRAIN_SOURCE_FORMAT,
-            "source": asdict(source),
+            "source": source_record,
             "split": "train",
             "selected": len(rows),
             "overlap_skipped": overlap,
