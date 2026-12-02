@@ -528,7 +528,13 @@ class NativeVerifyBudget:
         # including the anchor, or the whole block for a smaller configured draft.
         return self.roofline and self.policy.ar_fallback and min(3, block) * batch > self.policy.ridge_rows
 
-    def plan_mixed_batch(self, worker, requests):
+    def _mixed_graph_state(self, pool, batch, rows, block):
+        if self.graphs is None:
+            return None
+        key = self.graphs.key_for_rows(batch, rows, block, pool.page_size)
+        return self.graphs.availability(pool, key)
+
+    def plan_mixed_batch(self, worker, requests, *, pool=None):
         batch, block = len(requests), worker.block_size
         ridge = self.policy.ridge_rows
         if batch * block <= ridge or block == 1:
@@ -536,22 +542,43 @@ class NativeVerifyBudget:
             return
         short, long = min(_SHORT_DRAFTS, block - 1), min(_LONG_DRAFTS, block - 1)
         spare = max(0, ridge - batch)
-        eligible = []
+        if spare < short:
+            self.planned_widths = (1,) * batch
+            return
+        guard = pool is not None
+        eligible, probes = [], []
         for row, request in enumerate(requests):
             state = worker._vela_text.requests[request].acceptance
             score = 0.5 if state.ema is None else state.ema
-            probe = state.idle_rounds >= _PROBE_AFTER_ROUNDS
-            if probe or score >= 0.25:
-                eligible.append((probe, state.idle_rounds, score, row))
-        # Give due probes a chance even if stronger requests keep the ridge full.
+            due = state.idle_rounds >= _PROBE_AFTER_ROUNDS
+            if guard and due and score < 0.25:
+                probes.append((state.idle_rounds, row))
+            elif score >= 0.25 or due:
+                eligible.append((due, state.idle_rounds, score, row))
         eligible.sort(key=lambda candidate: candidate[:3], reverse=True)
         widths = [1] * batch
+        expected_accepted = 0.
         for _, _, score, row in eligible:
             if spare < short:
                 break
             offer = long if score >= 0.75 and spare >= long else short
             widths[row] += offer
             spare -= offer
+            expected_accepted += score * min(offer, _SHORT_DRAFTS)
+
+        rows = sum(widths)
+        if guard and rows > batch:
+            state = self._mixed_graph_state(pool, batch, rows, block)
+            if state != "warm":
+                self.roofline_decisions[f"mixed_graph_{state or 'unavailable'}"] += 1
+                self.planned_widths = (1,) * batch
+                return
+            # Reserve at most one probe, paid for by expected committed tokens
+            # from steady offers. Require a warm graph for the enlarged batch too.
+            if probes and spare >= short and expected_accepted >= short:
+                if self._mixed_graph_state(pool, batch, rows + short, block) == "warm":
+                    _, row = max(probes, key=lambda probe: probe[0])
+                    widths[row] += short
         self.planned_widths = tuple(widths)
 
     def record_mixed_acceptance(self, worker, requests, commit_lens):
