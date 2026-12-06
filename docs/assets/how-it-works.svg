@@ -1,30 +1,253 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1320" height="620" viewBox="0 0 1320 620" role="img" aria-labelledby="title desc">
-<title id="title">VelaDraft: one workflow, measurable training systems</title>
-<desc id="desc">Three stages connect data and target features, drafter training, and evaluation with export. Below the workflow, a systems loop profiles extraction and scoring, optimizes reuse and wasted work, and validates numerical and resource trade-offs. Optimization settings and validation coverage are documented separately.</desc>
-<defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1 L8 5 L2 9" fill="none" stroke="#78918f" stroke-width="1.5"/></marker></defs>
-<rect width="1320" height="620" rx="24" fill="#f7faf9"/>
-<g font-family="Arial, Helvetica, sans-serif">
-<text x="48" y="49" font-size="14" font-weight="700" letter-spacing="2.2" fill="#087e74">VELADRAFT / OVERVIEW</text>
-<text x="48" y="97" font-size="34" font-weight="700" fill="#142c38">One workflow. Measurable training systems.</text>
-<text x="48" y="129" font-size="18" fill="#596e77">Shared infrastructure for multimodal parallel block drafters</text>
-<!-- Three deliberately sparse workflow cards -->
-<rect x="48" y="174" width="372" height="216" rx="16" fill="#fff" stroke="#d8e5e2"/>
-<rect x="474" y="174" width="372" height="216" rx="16" fill="#fff" stroke="#d8e5e2"/>
-<rect x="900" y="174" width="372" height="216" rx="16" fill="#fff" stroke="#d8e5e2"/>
-<g font-size="14" font-weight="700" fill="#087e74"><text x="74" y="207">01 / PREPARE</text><text x="500" y="207">02 / TRAIN</text><text x="926" y="207">03 / EVALUATE &amp; RELEASE</text></g>
-<g font-size="25" font-weight="700" fill="#142c38"><text x="74" y="254">Data &amp; target features</text><text x="500" y="254">Choose a drafter</text><text x="926" y="254">Evidence &amp; artifacts</text></g>
-<g font-size="18" fill="#596e77">
-<text x="74" y="292">Image–text data → target answers</text><text x="74" y="322">Frozen-target feature extraction</text>
-<text x="500" y="292">Offline store or online extraction</text><text x="500" y="322">Method-specific objectives</text>
-<text x="926" y="292">Fidelity · quality · latency · cost</text><text x="926" y="322">Checkpoint · config · protocol</text>
-</g>
-<g fill="#eff6f4"><rect x="74" y="345" width="182" height="25" rx="6"/><rect x="500" y="345" width="181" height="25" rx="6"/><rect x="926" y="345" width="202" height="25" rx="6"/></g>
-<g font-size="13" fill="#087e74"><text x="86" y="362">Target-native preparation</text><text x="512" y="362">Shared training interfaces</text><text x="938" y="362">Explicit validation coverage</text></g>
-<path d="M431 281 H461" stroke="#78918f" stroke-width="2" marker-end="url(#arrow)"/><path d="M857 281 H887" stroke="#78918f" stroke-width="2" marker-end="url(#arrow)"/>
-<!-- Systems work is a separate loop, not another model architecture -->
-<rect x="48" y="423" width="1224" height="151" rx="16" fill="#eaf4f0"/>
-<text x="74" y="454" font-size="13" font-weight="700" letter-spacing="1.6" fill="#087e74">TRAINING SYSTEMS / PROFILE → OPTIMIZE → VALIDATE</text>
-<g font-size="21" font-weight="700" fill="#142c38"><text x="74" y="492">Locate the cost</text><text x="500" y="492">Remove wasted work</text><text x="926" y="492">Check the trade-offs</text></g>
-<g font-size="17" fill="#49656a"><text x="74" y="525">Extraction · padding · scoring</text><text x="500" y="525">Reuse · row compaction · kernels</text><text x="926" y="525">Numerics · time · memory</text></g>
-</g>
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="710" viewBox="0 0 1280 710" role="img" aria-labelledby="title desc">
+  <title id="title">VelaDraft Architecture: Unified Multimodal Speculative Decoding</title>
+  <desc id="desc">End-to-end architecture of VelaDraft connecting multimodal inputs, target VLM families, and hardware backends to a flexible block-parallel training engine, the 0-KV Borrowed Visual Prefix and PAVB co-design bridge, and adaptive serving with VelaRoute, VelaServe, and token-exact verification.</desc>
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f6fbfa"/>
+      <stop offset="55%" stop-color="#fafdfc"/>
+      <stop offset="100%" stop-color="#f4f6fd"/>
+    </linearGradient>
+    <linearGradient id="bridgeGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#e5f7f3"/>
+      <stop offset="50%" stop-color="#eaf4fa"/>
+      <stop offset="100%" stop-color="#eceeff"/>
+    </linearGradient>
+    <linearGradient id="bridgeBorder" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0b8a7e"/>
+      <stop offset="100%" stop-color="#4353f3"/>
+    </linearGradient>
+    <linearGradient id="tealBar" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0a877c"/>
+      <stop offset="100%" stop-color="#19bd86"/>
+    </linearGradient>
+    <linearGradient id="indigoBar" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#3c52ec"/>
+      <stop offset="100%" stop-color="#606ef7"/>
+    </linearGradient>
+    <filter id="cardShadow" x="-4%" y="-6%" width="108%" height="116%">
+      <feDropShadow dx="0" dy="3" stdDeviation="5" flood-color="#0f2336" flood-opacity="0.045"/>
+    </filter>
+    <marker id="arrowTeal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1.5 1.5 L 8.5 5 L 1.5 8.5" fill="none" stroke="#0c8a7e" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <marker id="arrowIndigo" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1.5 1.5 L 8.5 5 L 1.5 8.5" fill="none" stroke="#4555f2" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <marker id="arrowSlate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1.5 1.5 L 8.5 5 L 1.5 8.5" fill="none" stroke="#647c8a" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif">
+    <!-- Outer canvas -->
+    <rect x="1" y="1" width="1278" height="708" rx="24" fill="url(#bgGrad)" stroke="#d5e5e1" stroke-width="1.5"/>
+
+    <!-- Header -->
+    <rect x="40" y="34" width="218" height="24" rx="12" fill="#e4f5f1"/>
+    <text x="53" y="50" font-size="11.5" font-weight="700" letter-spacing="1.6" fill="#087a70">VELADRAFT ARCHITECTURE</text>
+    <text x="40" y="92" font-size="29" font-weight="750" letter-spacing="-0.4" fill="#0f2336">Unified Multimodal Speculative Decoding: Train&#8211;Serve Co-Design</text>
+    <text x="40" y="118" font-size="15.5" fill="#526a78">Extensible workflow for pluggable block-parallel drafters, long-context distributed training, and zero-KV adaptive serving</text>
+
+    <!-- =================================================================== -->
+    <!-- LEFT COLUMN: INPUTS, TARGET VLMS, HARDWARE (x=40..272)              -->
+    <!-- =================================================================== -->
+    <g filter="url(#cardShadow)">
+      <!-- Card L1: Multimodal Inputs -->
+      <rect x="40" y="146" width="232" height="154" rx="16" fill="#ffffff" stroke="#d5e4e1" stroke-width="1.2"/>
+      <text x="60" y="174" font-size="11.5" font-weight="700" letter-spacing="1.2" fill="#0b8378">INPUT MODALITIES</text>
+      <text x="60" y="198" font-size="17.5" font-weight="700" fill="#102537">Multimodal Context</text>
+      <g font-size="13" fill="#465e6d">
+        <rect x="60" y="212" width="192" height="24" rx="7" fill="#f3faf8"/>
+        <circle cx="73" cy="224" r="3.2" fill="#0e9588"/>
+        <text x="84" y="228.5" font-weight="550">Single &amp; Multi-Image</text>
+
+        <rect x="60" y="241" width="192" height="24" rx="7" fill="#f3faf8"/>
+        <circle cx="73" cy="253" r="3.2" fill="#18be85"/>
+        <text x="84" y="257.5" font-weight="550">Multi-Turn Conversations</text>
+
+        <rect x="60" y="270" width="192" height="24" rx="7" fill="#eef4ff"/>
+        <circle cx="73" cy="282" r="3.2" fill="#4555f2"/>
+        <text x="84" y="286.5" font-weight="600" fill="#2c3cb5">Long-Context Video</text>
+      </g>
+
+      <!-- Card L2: Target VLMs -->
+      <rect x="40" y="318" width="232" height="196" rx="16" fill="#ffffff" stroke="#d5e4e1" stroke-width="1.2"/>
+      <text x="60" y="346" font-size="11.5" font-weight="700" letter-spacing="1.2" fill="#0b8378">TARGET ADAPTERS</text>
+      <text x="60" y="370" font-size="17.5" font-weight="700" fill="#102537">Frozen Target VLMs</text>
+      <g font-size="12.8" fill="#324a59">
+        <rect x="60" y="384" width="192" height="26" rx="7" fill="#f5f8fa" stroke="#e2ebee"/>
+        <text x="72" y="401.5" font-weight="600">Qwen3-VL Family</text>
+        <text x="242" y="401" text-anchor="end" font-size="11" fill="#0b8378" font-weight="600">Dense</text>
+
+        <rect x="60" y="416" width="192" height="26" rx="7" fill="#f5f8fa" stroke="#e2ebee"/>
+        <text x="72" y="433.5" font-weight="600">Qwen2.5-VL Family</text>
+        <text x="242" y="433" text-anchor="end" font-size="11" fill="#0b8378" font-weight="600">Dense</text>
+
+        <rect x="60" y="448" width="192" height="26" rx="7" fill="#f5f8fa" stroke="#e2ebee"/>
+        <text x="72" y="465.5" font-weight="600">Qwen3.5 / 3.6 MoE</text>
+        <text x="242" y="465" text-anchor="end" font-size="11" fill="#4555f2" font-weight="600">Hybrid</text>
+
+        <rect x="60" y="480" width="192" height="24" rx="7" fill="#f9fbfc" stroke="#b9d4ce" stroke-dasharray="4 3"/>
+        <text x="156" y="496" text-anchor="middle" font-size="11.4" font-weight="600" fill="#0c746b">SmolVLM2 · + Custom Adapter</text>
+      </g>
+
+      <!-- Card L3: Hardware Backends -->
+      <rect x="40" y="532" width="232" height="142" rx="16" fill="#ffffff" stroke="#d5e4e1" stroke-width="1.2"/>
+      <text x="60" y="560" font-size="11.5" font-weight="700" letter-spacing="1.2" fill="#3a5263">HARDWARE BACKENDS</text>
+      <text x="60" y="584" font-size="17.5" font-weight="700" fill="#102537">Cross-Accelerator</text>
+      <rect x="60" y="598" width="192" height="28" rx="8" fill="#edf9f4" stroke="#c3eadb"/>
+      <text x="72" y="616.5" font-size="13" font-weight="650" fill="#0c6e5b">NVIDIA CUDA</text>
+      <text x="242" y="616.5" text-anchor="end" font-size="11" fill="#2d7a69">Single / Multi</text>
+
+      <rect x="60" y="633" width="192" height="28" rx="8" fill="#eef1ff" stroke="#cfd6fb"/>
+      <text x="72" y="651.5" font-size="13" font-weight="650" fill="#2f3eb2">Ascend NPU</text>
+      <text x="242" y="651.5" text-anchor="end" font-size="11" fill="#4f5cc2">Native BF16</text>
+    </g>
+
+    <!-- Arrows from Left Column to Right Main Panels -->
+    <path d="M 274 236 H 314" stroke="#0c8a7e" stroke-width="2" fill="none" marker-end="url(#arrowTeal)"/>
+    <path d="M 274 416 H 294 V 270 H 314" stroke="#647c8a" stroke-width="1.8" fill="none" marker-end="url(#arrowSlate)"/>
+    <path d="M 274 416 H 294 V 566 H 314" stroke="#4555f2" stroke-width="1.8" fill="none" marker-end="url(#arrowIndigo)"/>
+    <path d="M 274 603 H 314" stroke="#647c8a" stroke-width="1.8" stroke-dasharray="4 3" fill="none" marker-end="url(#arrowSlate)"/>
+
+    <!-- =================================================================== -->
+    <!-- TIER 1: TRAINING ENGINE (x=320..1240, y=146..366)                   -->
+    <!-- =================================================================== -->
+    <g filter="url(#cardShadow)">
+      <rect x="320" y="146" width="920" height="222" rx="18" fill="#ffffff" stroke="#c9e3dd" stroke-width="1.4"/>
+      <rect x="320" y="146" width="920" height="5" rx="2.5" fill="url(#tealBar)"/>
+    </g>
+
+    <text x="344" y="178" font-size="12" font-weight="750" letter-spacing="1.4" fill="#087e74">01 / UNIFIED TRAINING ENGINE</text>
+    <text x="596" y="178" font-size="13" fill="#5b7280">Offline Staged · Online Live · On-Policy Distillation · Multi-GPU Sharding</text>
+
+    <!-- Training Sub-card 1: Data & Feature Pipeline -->
+    <rect x="344" y="196" width="268" height="152" rx="13" fill="#f7fbfa" stroke="#dbe9e5"/>
+    <text x="362" y="220" font-size="14.5" font-weight="700" fill="#102537">Reusable Feature Modes</text>
+    <g font-size="12.5" fill="#465f6e">
+      <text x="362" y="244"><tspan font-weight="650" fill="#0b7a70">&#8226; Offline Store:</tspan> 1 capture &#8594; N drafters</text>
+      <text x="362" y="266"><tspan font-weight="650" fill="#0b7a70">&#8226; Online + RAM Cache:</tspan> zero-disk live</text>
+      <text x="362" y="288"><tspan font-weight="650" fill="#0b7a70">&#8226; Compact Teacher Cache:</tspan> Top-K</text>
+      <text x="372" y="305" font-size="11.8" fill="#5e7684">bit-exact disk compaction</text>
+      <text x="362" y="330"><tspan font-weight="650" fill="#0b7a70">&#8226; Target-Native Regen:</tspan> contract check</text>
+    </g>
+
+    <!-- Connector arrow 1->2 -->
+    <path d="M 616 272 H 636" stroke="#0c8a7e" stroke-width="1.8" fill="none" marker-end="url(#arrowTeal)"/>
+
+    <!-- Training Sub-card 2: Pluggable Drafter Families -->
+    <rect x="642" y="196" width="280" height="152" rx="13" fill="#f7fbfa" stroke="#dbe9e5"/>
+    <text x="660" y="220" font-size="14.5" font-weight="700" fill="#102537">Pluggable Drafter Families</text>
+    <!-- Pill row 1 (4 pills cleanly spaced inside 244px inner width: x=660..904) -->
+    <g font-size="11.4" font-weight="650" fill="#0b665d">
+      <rect x="660" y="234" width="58" height="24" rx="7" fill="#e2f5f0" stroke="#bde4da"/>
+      <text x="689" y="250" text-anchor="middle">DFlash</text>
+
+      <rect x="724" y="234" width="64" height="24" rx="7" fill="#e2f5f0" stroke="#bde4da"/>
+      <text x="756" y="250" text-anchor="middle">DFlash2</text>
+
+      <rect x="794" y="234" width="60" height="24" rx="7" fill="#e2f5f0" stroke="#bde4da"/>
+      <text x="824" y="250" text-anchor="middle">DSpark</text>
+
+      <rect x="860" y="234" width="44" height="24" rx="7" fill="#e2f5f0" stroke="#bde4da"/>
+      <text x="882" y="250" text-anchor="middle">DFly</text>
+    </g>
+    <!-- Pill row 2 (3 built-in + extensible "+ More" dashed pill) -->
+    <g font-size="11.4" font-weight="650" fill="#0b665d">
+      <rect x="660" y="265" width="56" height="24" rx="7" fill="#e2f5f0" stroke="#bde4da"/>
+      <text x="688" y="281" text-anchor="middle">DFlare</text>
+
+      <rect x="722" y="265" width="60" height="24" rx="7" fill="#e2f5f0" stroke="#bde4da"/>
+      <text x="752" y="281" text-anchor="middle">Domino</text>
+
+      <rect x="788" y="265" width="58" height="24" rx="7" fill="#e2f5f0" stroke="#bde4da"/>
+      <text x="817" y="281" text-anchor="middle">JetSpec</text>
+
+      <rect x="852" y="265" width="52" height="24" rx="7" fill="#ffffff" stroke="#0c9488" stroke-dasharray="3.5 2.5"/>
+      <text x="878" y="281" text-anchor="middle" font-size="11" fill="#0a7c71">+ More</text>
+    </g>
+    <text x="660" y="311" font-size="12.2" fill="#465f6e">Extensible <tspan font-weight="650" fill="#102537">DrafterAlgorithm</tspan> API</text>
+    <text x="660" y="331" font-size="11.8" fill="#5e7684">Block CE · KL · TV · EDR · OPD · Custom</text>
+
+    <!-- Connector arrow 2->3 -->
+    <path d="M 926 272 H 946" stroke="#0c8a7e" stroke-width="1.8" fill="none" marker-end="url(#arrowTeal)"/>
+
+    <!-- Training Sub-card 3: V2 Long-Context Engine -->
+    <rect x="952" y="196" width="266" height="152" rx="13" fill="#effaf6" stroke="#bce3d6"/>
+    <text x="970" y="220" font-size="14.5" font-weight="700" fill="#0a4f48">V2 Long-Context Systems</text>
+    <g font-size="12.5" fill="#2c5350">
+      <text x="970" y="244"><tspan font-weight="700" fill="#087a70">VelaAttn</tspan> &#8212; Tri-split sparse kernel</text>
+      <text x="970" y="268"><tspan font-weight="700" fill="#087a70">Query-Exchange</tspan> &#8212; Stationary-KV</text>
+      <text x="980" y="285" font-size="11.7" fill="#476c6a">multi-GPU visual sharding</text>
+      <text x="970" y="309"><tspan font-weight="700" fill="#087a70">MM-SpecOPD</tspan> &#8212; Shared visual trunk</text>
+      <text x="980" y="326" font-size="11.7" fill="#476c6a">tree scoring + lookahead cache</text>
+    </g>
+
+    <!-- =================================================================== -->
+    <!-- MIDDLE CO-DESIGN BRIDGE (x=320..1240, y=392..448)                   -->
+    <!-- =================================================================== -->
+    <!-- Vertical connectors Training <-> Bridge <-> Serving -->
+    <path d="M 520 368 V 389" stroke="#0c8a7e" stroke-width="2" marker-end="url(#arrowTeal)"/>
+    <path d="M 780 368 V 389" stroke="#2870b5" stroke-width="2" marker-end="url(#arrowIndigo)"/>
+    <path d="M 1040 368 V 389" stroke="#4555f2" stroke-width="2" marker-end="url(#arrowIndigo)"/>
+
+    <rect x="320" y="393" width="920" height="54" rx="14" fill="url(#bridgeGrad)" stroke="url(#bridgeBorder)" stroke-width="1.5"/>
+    <rect x="336" y="407" width="188" height="26" rx="13" fill="#0f2336"/>
+    <text x="430" y="424" text-anchor="middle" font-size="11.2" font-weight="700" letter-spacing="0.8" fill="#ffffff">TRAIN&#8211;SERVE CO-DESIGN</text>
+    <text x="538" y="424.5" font-size="14.2" font-weight="700" fill="#102537">0-KV Borrowed Visual Prefix + PAVB</text>
+    <text x="1220" y="424.5" text-anchor="end" font-size="12.5" fill="#435a6b">0 B draft visual KV · Value alignment · Isomorphic routing</text>
+
+    <path d="M 520 448 V 470" stroke="#0c8a7e" stroke-width="2" marker-end="url(#arrowTeal)"/>
+    <path d="M 780 448 V 470" stroke="#2870b5" stroke-width="2" marker-end="url(#arrowIndigo)"/>
+    <path d="M 1040 448 V 470" stroke="#4555f2" stroke-width="2" marker-end="url(#arrowIndigo)"/>
+
+    <!-- =================================================================== -->
+    <!-- TIER 2: SERVING & VERIFICATION (x=320..1240, y=474..674)            -->
+    <!-- =================================================================== -->
+    <g filter="url(#cardShadow)">
+      <rect x="320" y="474" width="920" height="200" rx="18" fill="#ffffff" stroke="#d2d9f5" stroke-width="1.4"/>
+      <rect x="320" y="474" width="920" height="5" rx="2.5" fill="url(#indigoBar)"/>
+    </g>
+
+    <text x="344" y="506" font-size="12" font-weight="750" letter-spacing="1.4" fill="#3a49dc">02 / SERVING, VERIFICATION &amp; EXPORT</text>
+    <text x="664" y="506" font-size="13" fill="#5b7280">SGLang &amp; vLLM Workers · Adaptive Draft Budget · Token-Exact Gate</text>
+
+    <!-- Serving Sub-card 1: VelaRoute -->
+    <rect x="344" y="524" width="268" height="130" rx="13" fill="#f7f8fe" stroke="#dde2f7"/>
+    <text x="362" y="548" font-size="14.5" font-weight="700" fill="#182757">VelaRoute</text>
+    <text x="444" y="548" font-size="11.5" font-weight="600" fill="#4b5be0">Adaptive Routing</text>
+    <g font-size="12.5" fill="#465a70">
+      <text x="362" y="574">&#8226; Page-summary visual selection</text>
+      <text x="362" y="597">&#8226; Cooldown-amortized route reuse</text>
+      <text x="362" y="620">&#8226; Matches training page geometry</text>
+      <text x="362" y="641" font-size="11.6" fill="#63748a">bounds long-video attention cost</text>
+    </g>
+
+    <!-- Connector arrow 1->2 -->
+    <path d="M 616 589 H 636" stroke="#4555f2" stroke-width="1.8" fill="none" marker-end="url(#arrowIndigo)"/>
+
+    <!-- Serving Sub-card 2: VelaServe -->
+    <rect x="642" y="524" width="280" height="130" rx="13" fill="#f2f4ff" stroke="#cfd6fa"/>
+    <text x="660" y="548" font-size="14.5" font-weight="700" fill="#182757">VelaServe</text>
+    <text x="742" y="548" font-size="11.5" font-weight="600" fill="#4b5be0">SGLang / vLLM</text>
+    <g font-size="12.5" fill="#3a4c6e">
+      <text x="660" y="574">&#8226; In-place borrowed target visual KV</text>
+      <text x="660" y="597">&#8226; Bounded text-only ring KV pool</text>
+      <text x="660" y="620">&#8226; Roofline CUDA-Graph (<tspan font-weight="700" fill="#2c3cb5">adaptive K</tspan>)</text>
+      <text x="660" y="641" font-size="11.6" fill="#596989">mixed-batch decode graph guard</text>
+    </g>
+
+    <!-- Connector arrow 2->3 -->
+    <path d="M 926 589 H 946" stroke="#4555f2" stroke-width="1.8" fill="none" marker-end="url(#arrowIndigo)"/>
+
+    <!-- Serving Sub-card 3: Verification & Export -->
+    <rect x="952" y="524" width="266" height="130" rx="13" fill="#f7fbfa" stroke="#dbe9e5"/>
+    <text x="970" y="548" font-size="14.5" font-weight="700" fill="#102537">Verify &amp; Export</text>
+    <g font-size="12.5" fill="#465f6e">
+      <text x="970" y="574">&#8226; Lossless greedy token-exact gate</text>
+      <text x="970" y="597">&#8226; AL + per-slot acceptance metrics</text>
+      <text x="970" y="620">&#8226; Self-describing export bundle</text>
+      <text x="970" y="641" font-size="11.6" fill="#5e7684">target_contract.json + checksums</text>
+    </g>
+  </g>
 </svg>

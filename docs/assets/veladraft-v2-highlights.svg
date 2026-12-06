@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="464" viewBox="0 0 1280 464" role="img" aria-labelledby="title desc">
+  <title id="title">VelaDraft V2 Verified Performance Highlights</title>
+  <desc id="desc">Two-panel highlight chart: Panel A shows 8x A800 long-video training latency from 32K to 128K tokens where VelaDraft V2 reaches 4.98x speedup and 49.9% lower VRAM vs Standard Context Parallel; Panel B shows 0-KV Borrowed PAVB acceptance scaling and SGLang batched serving throughput recovery on RTX A6000.</desc>
+  <defs>
+    <linearGradient id="bgCard" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f7fbfa"/>
+      <stop offset="100%" stop-color="#f5f7fe"/>
+    </linearGradient>
+    <linearGradient id="velaBarGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#18be86"/>
+      <stop offset="100%" stop-color="#0a8479"/>
+    </linearGradient>
+    <linearGradient id="indigoBarGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#3c52ec"/>
+      <stop offset="100%" stop-color="#5d6cf6"/>
+    </linearGradient>
+    <filter id="softShadow" x="-3%" y="-5%" width="106%" height="114%">
+      <feDropShadow dx="0" dy="3" stdDeviation="4.5" flood-color="#0f2336" flood-opacity="0.04"/>
+    </filter>
+  </defs>
+
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif">
+    <rect x="1" y="1" width="1278" height="462" rx="22" fill="url(#bgCard)" stroke="#d5e5e1" stroke-width="1.4"/>
+
+    <!-- LEFT PANEL: 8x A800 LONG-VIDEO TRAINING -->
+    <g filter="url(#softShadow)">
+      <rect x="26" y="24" width="604" height="416" rx="16" fill="#ffffff" stroke="#d8e7e3" stroke-width="1.2"/>
+    </g>
+    <text x="48" y="52" font-size="11" font-weight="750" letter-spacing="1.3" fill="#087e74">LONG-VIDEO TRAINING · 8&#215; A800 80GB NVLINK</text>
+    <text x="48" y="77" font-size="19" font-weight="750" fill="#102537">Step Latency vs. Visual Sequence Length (ms &#8595;)</text>
+
+    <!-- Legend -->
+    <g font-size="11.2" fill="#4f6673">
+      <rect x="48" y="94" width="11" height="11" rx="2.5" fill="#cbd5e1"/>
+      <text x="64" y="103.5">SDPA (1 GPU)</text>
+      <rect x="150" y="94" width="11" height="11" rx="2.5" fill="#94a3b8"/>
+      <text x="166" y="103.5">FlexAttn (1 GPU)</text>
+      <rect x="270" y="94" width="11" height="11" rx="2.5" fill="#e59866"/>
+      <text x="286" y="103.5">Std CP All-Gather (8 GPU)</text>
+      <rect x="442" y="94" width="11" height="11" rx="2.5" fill="#0b8a7e"/>
+      <text x="458" y="103.5" font-weight="700" fill="#086f65">VelaDraft V2 (8 GPU)</text>
+    </g>
+
+    <!-- Bars -->
+    <line x1="86" y1="336.0" x2="604" y2="336.0" stroke="#e7efee" stroke-width="1"/><text x="76" y="340.0" text-anchor="end" font-size="11" fill="#6b808c">0</text><line x1="86" y1="297.5" x2="604" y2="297.5" stroke="#e7efee" stroke-width="1"/><text x="76" y="301.5" text-anchor="end" font-size="11" fill="#6b808c">500</text><line x1="86" y1="259.1" x2="604" y2="259.1" stroke="#e7efee" stroke-width="1"/><text x="76" y="263.1" text-anchor="end" font-size="11" fill="#6b808c">1000</text><line x1="86" y1="220.6" x2="604" y2="220.6" stroke="#e7efee" stroke-width="1"/><text x="76" y="224.6" text-anchor="end" font-size="11" fill="#6b808c">1500</text><line x1="86" y1="182.2" x2="604" y2="182.2" stroke="#e7efee" stroke-width="1"/><text x="76" y="186.2" text-anchor="end" font-size="11" fill="#6b808c">2000</text><line x1="86" y1="143.7" x2="604" y2="143.7" stroke="#e7efee" stroke-width="1"/><text x="76" y="147.7" text-anchor="end" font-size="11" fill="#6b808c">2500</text><rect x="100.0" y="268.3" width="25" height="67.7" rx="4.5" fill="#cbd5e1"/><text x="112.5" y="263.3" text-anchor="middle" font-size="10.2" font-weight="500" fill="#627784">881</text><rect x="133.0" y="286.4" width="25" height="49.6" rx="4.5" fill="#94a3b8"/><text x="145.5" y="281.4" text-anchor="middle" font-size="10.2" font-weight="500" fill="#627784">644</text><rect x="166.0" y="315.9" width="25" height="20.1" rx="4.5" fill="#e59866"/><text x="178.5" y="310.9" text-anchor="middle" font-size="10.2" font-weight="500" fill="#627784">261</text><rect x="199.0" y="325.7" width="25" height="10.3" rx="4.5" fill="url(#velaBarGrad)"/><text x="211.5" y="320.7" text-anchor="middle" font-size="10.2" font-weight="700" fill="#086e65">134</text><rect x="188.5" y="282.7" width="46" height="19" rx="9.5" fill="#dff6ef" stroke="#8fd9c5"/><text x="211.5" y="295.7" text-anchor="middle" font-size="10.8" font-weight="750" fill="#076e64">1.94×</text><text x="162" y="356" text-anchor="middle" font-size="12.5" font-weight="700" fill="#173042">32K tokens</text><rect x="280.0" y="215.5" width="25" height="120.5" rx="4.5" fill="#cbd5e1"/><text x="292.5" y="210.5" text-anchor="middle" font-size="10.2" font-weight="500" fill="#627784">1567</text><rect x="313.0" y="264.7" width="25" height="71.3" rx="4.5" fill="#94a3b8"/><text x="325.5" y="259.7" text-anchor="middle" font-size="10.2" font-weight="500" fill="#627784">927</text><rect x="346.0" y="302.6" width="25" height="33.4" rx="4.5" fill="#e59866"/><text x="358.5" y="297.6" text-anchor="middle" font-size="10.2" font-weight="500" fill="#627784">434</text><rect x="379.0" y="323.8" width="25" height="12.2" rx="4.5" fill="url(#velaBarGrad)"/><text x="391.5" y="318.8" text-anchor="middle" font-size="10.2" font-weight="700" fill="#086e65">158</text><rect x="368.5" y="275.8" width="46" height="19" rx="9.5" fill="#dff6ef" stroke="#8fd9c5"/><text x="391.5" y="288.8" text-anchor="middle" font-size="10.8" font-weight="750" fill="#076e64">2.74×</text><text x="342" y="356" text-anchor="middle" font-size="12.5" font-weight="700" fill="#173042">64K tokens</text><rect x="460.0" y="148.0" width="25" height="188.0" rx="4.5" fill="#cbd5e1"/><text x="472.5" y="143.0" text-anchor="middle" font-size="10.2" font-weight="500" fill="#627784">2444</text><rect x="493.0" y="204.9" width="25" height="131.1" rx="4.5" fill="#94a3b8"/><text x="505.5" y="199.9" text-anchor="middle" font-size="10.2" font-weight="500" fill="#627784">1705</text><rect x="526.0" y="269.7" width="25" height="66.3" rx="4.5" fill="#e59866"/><text x="538.5" y="264.7" text-anchor="middle" font-size="10.2" font-weight="500" fill="#627784">862</text><rect x="559.0" y="322.7" width="25" height="13.3" rx="4.5" fill="url(#velaBarGrad)"/><text x="571.5" y="317.7" text-anchor="middle" font-size="10.2" font-weight="700" fill="#086e65">173</text><rect x="547.5" y="279.7" width="48" height="19" rx="9.5" fill="#dff6ef" stroke="#8fd9c5"/><text x="571.5" y="292.7" text-anchor="middle" font-size="10.8" font-weight="750" fill="#076e64">4.98×</text><text x="522" y="356" text-anchor="middle" font-size="12.5" font-weight="700" fill="#173042">128K tokens</text>
+
+    <!-- Bottom VRAM summary strip -->
+    <rect x="48" y="378" width="560" height="42" rx="10" fill="#eff9f6" stroke="#c7e8de"/>
+    <text x="64" y="403" font-size="12.5" fill="#1c4945">
+      <tspan font-weight="750" fill="#08766c">128K Peak VRAM:</tspan> 15.9 GiB vs 31.8 GiB Std CP (<tspan font-weight="750" fill="#08766c">&#8722;49.9%</tspan>) · <tspan font-weight="750" fill="#08766c">14.1&#215;</tspan> faster than SDPA
+    </text>
+
+    <!-- RIGHT PANEL: ZERO-KV SERVING & CONCURRENCY -->
+    <g filter="url(#softShadow)">
+      <rect x="650" y="24" width="604" height="416" rx="16" fill="#ffffff" stroke="#d8ddf3" stroke-width="1.2"/>
+    </g>
+
+    <!-- Top Half: 0-KV PAVB vs Projected -->
+    <text x="674" y="52" font-size="11" font-weight="750" letter-spacing="1.3" fill="#087e74">ZERO-KV BORROWED DRAFTING · 480 PAIRED IMAGES (EXACT AR)</text>
+    <text x="674" y="77" font-size="18.5" font-weight="750" fill="#102537">Mean Acceptance Length (AL &#8593;)</text>
+
+    <!-- Top Legend -->
+    <g font-size="11.2" fill="#4f6673">
+      <line x1="674" y1="99" x2="694" y2="99" stroke="#0b8a7e" stroke-width="3"/>
+      <text x="700" y="103" font-weight="700" fill="#086f65">0-KV Borrowed PAVB (0 B visual KV)</text>
+      <line x1="924" y1="99" x2="944" y2="99" stroke="#8ea1b0" stroke-width="2.4" stroke-dasharray="5 3"/>
+      <text x="950" y="103">Projected Top-128 (1.50 MiB/img)</text>
+    </g>
+
+    <line x1="716" y1="224.0" x2="1206" y2="224.0" stroke="#e7efee" stroke-width="1"/><text x="708" y="228.0" text-anchor="end" font-size="10.5" fill="#6b808c">1.65</text><line x1="716" y1="184.0" x2="1206" y2="184.0" stroke="#e7efee" stroke-width="1"/><text x="708" y="188.0" text-anchor="end" font-size="10.5" fill="#6b808c">1.75</text><line x1="716" y1="144.0" x2="1206" y2="144.0" stroke="#e7efee" stroke-width="1"/><text x="708" y="148.0" text-anchor="end" font-size="10.5" fill="#6b808c">1.85</text><polyline points="756,212.7 956,184.4 1156,158.4" fill="none" stroke="#8ea1b0" stroke-width="2.4" stroke-dasharray="6 4"/><polyline points="756,193.5 956,172.6 1156,147.0" fill="none" stroke="#0b8a7e" stroke-width="3"/><circle cx="756" cy="212.7" r="4.2" fill="#ffffff" stroke="#8ea1b0" stroke-width="2.2"/><text x="756" y="228.7" text-anchor="middle" font-size="10.8" fill="#607482">1.678</text><circle cx="756" cy="193.5" r="4.8" fill="#0b8a7e" stroke="#ffffff" stroke-width="1.8"/><text x="756" y="184.5" text-anchor="middle" font-size="11.2" font-weight="700" fill="#086f65">1.726</text><text x="756" y="250" text-anchor="middle" font-size="11.2" font-weight="600" fill="#3a5261">2.5K steps</text><circle cx="956" cy="184.4" r="4.2" fill="#ffffff" stroke="#8ea1b0" stroke-width="2.2"/><text x="956" y="200.4" text-anchor="middle" font-size="10.8" fill="#607482">1.749</text><circle cx="956" cy="172.6" r="4.8" fill="#0b8a7e" stroke="#ffffff" stroke-width="1.8"/><text x="956" y="163.6" text-anchor="middle" font-size="11.2" font-weight="700" fill="#086f65">1.779</text><text x="956" y="250" text-anchor="middle" font-size="11.2" font-weight="600" fill="#3a5261">5K steps</text><circle cx="1156" cy="158.4" r="4.2" fill="#ffffff" stroke="#8ea1b0" stroke-width="2.2"/><text x="1156" y="174.4" text-anchor="middle" font-size="10.8" fill="#607482">1.814</text><circle cx="1156" cy="147.0" r="4.8" fill="#0b8a7e" stroke="#ffffff" stroke-width="1.8"/><text x="1156" y="138.0" text-anchor="middle" font-size="11.2" font-weight="700" fill="#086f65">1.843</text><text x="1156" y="250" text-anchor="middle" font-size="11.2" font-weight="600" fill="#3a5261">10K steps</text>
+
+    <!-- Divider -->
+    <line x1="674" y1="268" x2="1230" y2="268" stroke="#e4e8f4" stroke-width="1.2"/>
+
+    <!-- Bottom Half: SGLang Batched Serving -->
+    <text x="674" y="294" font-size="11" font-weight="750" letter-spacing="1.2" fill="#3a49dc">SGLANG BATCHED SERVING · RTX A6000 48GB</text>
+    <g font-size="11" fill="#5e7080">
+      <rect x="1028" y="285" width="10" height="8" rx="2" fill="#cbd5e1"/>
+      <text x="1043" y="293">Before</text>
+      <rect x="1092" y="285" width="10" height="8" rx="2" fill="#4454f0"/>
+      <text x="1107" y="293" font-weight="700" fill="#2e3cb8">Mixed-Graph Guard</text>
+    </g>
+
+    <text x="724" y="335" text-anchor="end" font-size="12" font-weight="700" fill="#1b3244">BS = 16</text><rect x="736" y="321" width="115.6" height="10" rx="4" fill="#cbd5e1"/><text x="858.6" y="329.5" font-size="10.2" fill="#6b7e8c">219</text><rect x="736" y="334" width="163.1" height="12" rx="4.5" fill="url(#indigoBarGrad)"/><text x="906.1" y="344" font-size="11.2" font-weight="700" fill="#2e3cb8">309 tok/s</text><rect x="1102" y="323" width="126" height="22" rx="11" fill="#edf0ff" stroke="#cdd5fb"/><text x="1165" y="337.5" text-anchor="middle" font-size="10.5" font-weight="650" fill="#3241c4">+41.1% · 0 eager</text><text x="724" y="375" text-anchor="end" font-size="12" font-weight="700" fill="#1b3244">BS = 32</text><rect x="736" y="361" width="153.9" height="10" rx="4" fill="#cbd5e1"/><text x="896.9" y="369.5" font-size="10.2" fill="#6b7e8c">292</text><rect x="736" y="374" width="211.8" height="12" rx="4.5" fill="url(#indigoBarGrad)"/><text x="954.8" y="384" font-size="11.2" font-weight="700" fill="#2e3cb8">402 tok/s</text><rect x="1102" y="363" width="126" height="22" rx="11" fill="#edf0ff" stroke="#cdd5fb"/><text x="1165" y="377.5" text-anchor="middle" font-size="10.5" font-weight="650" fill="#3241c4">+37.6% · 0 eager</text><text x="724" y="415" text-anchor="end" font-size="12" font-weight="700" fill="#1b3244">BS = 64</text><rect x="736" y="405" width="266.1" height="14" rx="5" fill="url(#indigoBarGrad)"/><text x="1009.1" y="416" font-size="11.2" font-weight="700" fill="#2e3cb8">505 tok/s</text><rect x="1102" y="403" width="126" height="22" rx="11" fill="#edf0ff" stroke="#cdd5fb"/><text x="1165" y="417.5" text-anchor="middle" font-size="10.5" font-weight="650" fill="#3241c4">0 eager · 0.99× AR</text>
+  </g>
+</svg>

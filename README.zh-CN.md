@@ -1,244 +1,214 @@
-<p align="center">
-  <img src="docs/assets/veladraft-hero.png" alt="VelaDraft — One capture. Many drafters." width="960" />
+<div align="center">
+<img src="docs/assets/veladraft-hero.png" alt="VelaDraft — 统一多模态投机解码训推框架" width="920" />
+
+[![CI](https://github.com/LUOseu/VelaDraft/actions/workflows/ci.yml/badge.svg)](https://github.com/LUOseu/VelaDraft/actions/workflows/ci.yml)
+[![Docs](https://img.shields.io/badge/📖-文档首页-0b8a7e?style=flat)](docs/README.md)
+[![Model Zoo](https://img.shields.io/badge/🤗%20模型库-官方与社区-4353f3?style=flat)](#-预训练模型)
+[![Hardware](https://img.shields.io/badge/Hardware-CUDA%20%7C%20Ascend%20NPU-12263a?style=flat)](docs/npu/README.md)
+[![Python](https://img.shields.io/badge/Python-3.10%2B-12263a?style=flat)](pyproject.toml)
+[![License](https://img.shields.io/badge/License-Apache--2.0-12263a?style=flat)](LICENSE)
+
+<p>
+  <a href="#-项目概述">概述</a> ·
+  <a href="#-最新动态">最新动态</a> ·
+  <a href="#-支持的算法与模型">支持算法</a> ·
+  <a href="#-预训练模型">模型下载</a> ·
+  <a href="#-推理与基准性能">基准性能</a> ·
+  <a href="#-快速开始">快速开始</a>
 </p>
 
-<p align="center">
-  <strong>面向多模态 drafter 训练、系统分析与基准评测的统一工具包。</strong><br />
-  VelaDraft 将 DFlash、DSpark 等 parallel block-diffusion drafter 接入同一多模态工作流，
-  并通过训练成本 profiling，指导针对这类工作负载的系统优化。
-</p>
+<p><a href="README.md">English</a> · <strong>简体中文</strong></p>
+</div>
+
+---
+
+## 📍 项目概述
+
+**VelaDraft** 是面向多模态大模型（VLM）的开源**投机解码训推一体化框架**。与纯文本投机解码不同，多模态场景的核心瓶颈在于长视觉前缀（高分辨率多图与长视频）、冻结目标模型特征的重复提取，以及高并发推理下的视觉 KV 显存开销。
+
+VelaDraft 通过灵活可扩展的**训推协同设计（Train–Serve Co-Design）**打通多模态投机解码全链路：
+
+- **可插拔的块并行草稿框架** — 一次捕获目标特征即可跨算法复用，内置主流块并行草稿家族并支持通过 `DrafterAlgorithm` 灵活扩展，统一通过 `vlm-dflash` 完成训练、无损校验与自描述导出。
+- **长上下文多模态训练扩展** — 结合三段稀疏视觉注意力（`VelaAttn`）、固定 KV 多卡视觉分片（`Query-Exchange`）与共享视觉主干 On-Policy 蒸馏（`MM-SpecOPD`），从单图平滑扩展至长上下文视频训练。
+- **零视觉 KV 自适应推理** — 原地复用目标模型视觉 KV（草稿私有视觉 KV 严格 **0 B**），通过注意力后值空间桥接（`PAVB`）、训推同构页摘要路由（`VelaRoute`）与 CUDA-Graph 自适应验证（`VelaServe`）接入 **SGLang** 与 **vLLM**。
 
 <p align="center">
-  <sub>主要验证对象为 Qwen2.5-VL-3B 与 Qwen3-VL-8B，验证范围因方法、配方和模式而异；
-  SmolVLM2 目前仅有 DFlash 单图 smoke。详见<a href="SUPPORT_MATRIX.md">支持矩阵</a>。</sub>
+  <img src="docs/assets/how-it-works.svg" alt="VelaDraft 架构图：统一多模态投机解码训推协同设计" width="1000" />
 </p>
 
-<p align="center">
-  <a href="https://github.com/LUOseu/VelaDraft/actions/workflows/ci.yml"><img src="https://github.com/LUOseu/VelaDraft/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-  <a href="https://github.com/LUOseu/VelaDraft/blob/main/pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-12263a" alt="Python 3.10+" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-12263a" alt="Apache-2.0" /></a>
-</p>
+> 浏览完整[**文档索引**](docs/README.md)或直接跳转到[**快速开始**](#-快速开始)。（`VelaDraft` 是项目名；安装后的 Python 包与命令行入口为 `vlm-dflash`。）
 
-<p align="center">
-  <a href="#快速开始">快速开始</a> · <a href="docs/model-zoo.md">模型下载</a> ·
-  <a href="BENCHMARKS.md">基准结果</a> · <a href="docs/README.md">文档</a> ·
-  <a href="SUPPORT_MATRIX.md">支持矩阵</a> · <a href="CONTRIBUTING.md">参与贡献</a>
-</p>
+---
 
-<p align="center"><a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a></p>
+## 🎉 最新动态
 
-## 最新动态
+- **[2026-12]** 🚀 **VelaDraft V2 训推协同发布** — 落地 `VelaAttn`、固定 KV 多卡 `Query-Exchange`、零视觉 KV `PAVB`、`VelaRoute` 与 `VelaServe` 混合批 CUDA-Graph 保护机制。在 **8× A800 80GB NVLink** 上，128K 长视频训练较标准 Context Parallel（`all_gather_kv`）提速 **`4.98×`**、显存降低 **`49.9%`**；A6000 上 SGLang 批处理吞吐在 BS=16 / 32 分别提升 **`+41.1%`** / **`+37.6%`** 且零 eager 回退。
+- **[2026-10]** 🤗 **Hugging Face 社区开源 14 个预训练权重** — 感谢 [@khazic](https://github.com/khazic) 基于 VelaDraft 训练并分享 **Qwen3.6-35B-A3B**（400K）与 **Qwen3-VL-8B**（200K）全套 7 种草稿模型（见[预训练模型](#-预训练模型)）。
+- **[2026-10]** ⚡ **新增昇腾 Ascend NPU 支持** — 全部 7 种草稿家族均已在昇腾 910B 上完成 BF16 离线训练、逐 token 一致性评测与导出验证（[NPU 指南](docs/npu/README.md)）。
+- **[2026-10]** 🔥 **新增 Qwen3.6-35B-A3B MoE 适配器** — 接入 partial rotary `qwen3_5_moe` 适配器，支持回答生成、特征捕获与 dense 草稿训练（[#18](https://github.com/LUOseu/VelaDraft/pull/18)）。
 
-- **[2026-11-30]** 🚀 落地 **VelaDraft V2** 核心训推同构系统组件（围绕只读视觉前缀解耦设计）：
-  - **Routed VelaAttn 与 Stationary-KV VS-CSBP：** 16K 视觉长度下较同掩码 FlexAttention 提速 **3.94×–4.07×**（A800/4090，短图自动回退 FlexAttention/SDPA）；BF16 Tensor Core 视觉分片结合冻结视觉 K/V 反向（A800 128K 较可训练 K/V 快 **4.54×**；4×A6000 真实 NCCL 256K 较 `all_gather_kv` 快 **18.23×**、显存少 **16.5×**，最大相对 L2 误差 ≤ 0.40%）。
-  - **Post-Attention Value Bridge（PAVB）与压紧共享教师缓存：** 保持草稿私有视觉 KV 严格 **0 字节** 的同时完成精确注意力后值空间对齐（`vlm_dflash/dflash/post_attention_value_bridge.py`）；Top-128 压紧教师缓存节省 **45.75%** 落盘（A6000 500/500 位级一致）。
-  - **页摘要分摊混合路由与共享视觉主干 MM-SpecOPD：** 训推同构页包络路由（`vlm_dflash/page_summary_route.py`）、单次图文预填充多分支树打分（Qwen3-VL **5.36×–9.92×**、GDN **−74.6%**）以及调度感知前瞻缓存（**−16.7%** 位级一致提速）。
-  - **VelaServe 与原生验证器法医审计：** 有界 `TextKVPool`、Roofline 分桶 CUDA Graph 验证（[docs/serving-bridge.md](docs/serving-bridge.md)）与三层无损审计（`scripts/audit_native_verifier.py`——vLLM 0.22.1 FP32 FlexAttention 32/32 逐 token 一致，BF16 首分歧边际 ≤ 0.25）。详见 [docs/vela-training.md](docs/vela-training.md) 与 [INTERVENTION_PLAN.md](INTERVENTION_PLAN.md)。
+---
 
-- **[2026-10-29]** 🤗 感谢 [@khazic](https://github.com/khazic) 使用 **VelaDraft** 训练模型，并在 Hugging Face 分享 **Qwen3.6** 与 **Qwen3-VL-8B** 的 **14 个 checkpoint 仓库**，覆盖全部七种 drafter 方法！
-  - **Qwen3.6:** [DFlash](https://huggingface.co/khazic/veladraft-qwen36-400k-dflash) · [DFlash2](https://huggingface.co/khazic/veladraft-qwen36-400k-dflash2) · [DSpark](https://huggingface.co/khazic/veladraft-qwen36-400k-dspark) · [DFly](https://huggingface.co/khazic/veladraft-qwen36-400k-dfly) · [DFlare](https://huggingface.co/khazic/veladraft-qwen36-400k-dflare) · [Domino](https://huggingface.co/khazic/veladraft-qwen36-400k-domino) · [JetSpec](https://huggingface.co/khazic/veladraft-qwen36-400k-jetspec)
-  - **Qwen3-VL-8B:** [DFlash](https://huggingface.co/khazic/veladraft-qwen3vl8b-200k-dflash) · [DFlash2](https://huggingface.co/khazic/veladraft-qwen3vl8b-200k-dflash2) · [DSpark](https://huggingface.co/khazic/veladraft-qwen3vl8b-200k-dspark) · [DFly](https://huggingface.co/khazic/veladraft-qwen3vl8b-200k-dfly) · [DFlare](https://huggingface.co/khazic/veladraft-qwen3vl8b-200k-dflare) · [Domino](https://huggingface.co/khazic/veladraft-qwen3vl8b-200k-domino) · [JetSpec](https://huggingface.co/khazic/veladraft-qwen3vl8b-200k-jetspec)
+## ✨ 核心特性
 
-- **[2026-10-21]** 新增 **Ascend NPU 训练支持**。七种 drafter 方法均已在 Ascend 910B3 上完成 BF16 离线训练、token-exact 评测与导出验证；DFlash 另有 online 和多设备放置检查。当前属于工程验证，不代表已完成生产规模的性能评测。详见 [NPU 安装与验证文档](docs/npu/README.md)。
+- **可扩展的算法插件与训练模式：** 通过 `DrafterAlgorithm`（[新增算法指南](docs/adding_an_algorithm.md)）灵活接入新草稿结构，并在离线复用特征库、在线主机内存缓存与共享主干 `MM-SpecOPD` 续训之间无缝切换。
+- **长上下文分布式训练引擎：** `VelaAttn` 与固定 KV `Query-Exchange` 在多卡间对只读视觉前缀进行分片计算而无需 `all_gather` 视觉 KV，配合 Top-K 压紧教师缓存（节省 `45.8%` 磁盘且位级一致）。
+- **零视觉 KV 借用推理（`SGLang` / `vLLM`）：** 原地借用目标模型视觉 KV 页（`0 B` 草稿视觉 KV），结合 `PAVB` 值空间对齐、页摘要路由、有界纯文本环形 KV 池与 Roofline CUDA-Graph 自适应草稿预算。
+- **标准化契约与跨硬件支持：** 每次导出自动附带 `target_contract.json`、`algorithm.json` 与校验和，严格通过贪心逐 token 一致性校验，支持 **NVIDIA CUDA** 与 **昇腾 Ascend NPU**。
 
-- **[2026-10-18]** 新增 **Qwen3.6-35B-A3B target adapter**，接入 partial rotary，提供回答重新生成、特征捕获与 dense drafter 训练路径（[#18](https://github.com/LUOseu/VelaDraft/pull/18)，感谢 [@khazic](https://github.com/khazic)）。验证范围见[支持矩阵](SUPPORT_MATRIX.md#targets)。
+---
 
-## 性能评测入口
+## 🔧 支持的算法与模型
 
-正式端到端计时使用 [`vlm-dflash native-eval`](docs/benchmark.md#native-vllm-e2e)：
-原生 vLLM AR 保持默认执行配置，SD 使用 Flash 线性验证，分别新建进程并预热，
-主指标为总墙钟比值，区间按 session 整簇计算。需要预先准备完整草稿导出；多模态
-MRoPE 和额外方法模块需显式提供带哈希的适配层。原 `eval` 和 `scripts/benchmark.py`
-保留为 HF checkpoint 诊断，其预处理输入后的计时不作为原生 E2E 主指标。训练与 NPU
-默认配置不变；逐 token 一致率、真实答案质量和速度分别报告，本次不发布新加速数字。
-
-
-## 为什么选择 VelaDraft
-
-Parallel block drafter 的训练同时涉及昂贵的冻结多模态 target 和较小的可训练模型。
-重复提取 target 特征、anchor 展开后的 batch，以及全词表评分，都会影响成本；
-只看 drafter 大小并不足以解释训练效率。方法比较还需要明确数据、target 身份、
-解码和测量协议。
-
-VelaDraft 将三个环节连接起来：
-
-- **共享训练接口。** 图文数据准备、target 答案再生成、特征捕获与不同方法的训练共用基础流程。
-- **围绕训练特征做 profiling 和优化。** 先测量时间与内存开销，再减少重复提取和无效评分，并明确数值与资源上的取舍。
-- **保留可追溯的评测证据。** 接受长度、任务质量、输出一致性、延迟与训练成本分别记录，结果关联配置、checkpoint 和验证记录。
-
-<p align="center">
-  <img src="docs/assets/how-it-works.svg" alt="VelaDraft 的三阶段流程：数据与 target 特征准备、选择 drafter 训练、评测与导出。训练系统分析依次定位提取和评分成本、减少重复工作、验证数值与资源取舍。" width="1100" />
-</p>
-
-“统一”指共享接口与协议记录，不代表各方法的目标函数、预算或成熟度完全相同。
-`VelaDraft` 是项目名；当前包名和 CLI 仍为 `vlm-dflash`。
-
-## 训练系统：从 profiling 到优化
-
-系统优化由工作负载决定，并非每项优化都适用于每个运行。当前实现与记录包括：
-
-| 训练特点 | 系统处理 | 证据与适用边界 |
-|---|---|---|
-| 冻结 target 在多个 epoch 中重复提取特征 | 复用兼容的 offline store；online 可选有容量上限的主机内存缓存；Top-K 压紧共享教师缓存（`--reference-cache-compact-topk`） | 命中缓存时原样返回已存张量；Top-128 压紧缓存节省 **45.75%** 落盘（A6000 500/500 位级一致）。[模式、计数器与数值说明](docs/online-training.md) · [VelaDraft V2 训练文档](docs/vela-training.md) |
-| 长视觉上下文（4K–256K）受限于注意力算力、显存与多卡 KV 通信 | **Routed VelaAttn**（单卡稀疏三段核）+ **Stationary-KV Query-Exchange VS-CSBP**（BF16 Tensor Core 视觉分片 + 冻结视觉 K/V 反向） | 16K 较同掩码 FlexAttention 快 **3.94×–4.07×**（低于 ~3K 视觉 token 自动回退 FlexAttention/SDPA）；A800 128K 冻结 K/V 快 **4.54×**；4×A6000 256K NCCL 快 **18.23×**、显存少 **16.5×**。[VelaDraft V2 训练文档](docs/vela-training.md) |
-| 零视觉 KV 借用推理存在值空间错位及高并发/长视频开销 | **Post-Attention Value Bridge（PAVB）** + **页摘要分摊混合路由** + **Text-Only 环形池** + **Roofline CUDA-Graph 分桶** | 草稿私有视觉 KV 严格 **0 字节**；vLLM 0.22.1 FP32 审计 32/32 逐 token 一致；大规模 P0/G2–G4 正式实验仍在进行中。[Serving bridge](docs/serving-bridge.md) |
-| 多模态 On-Policy 蒸馏重复做图文预填充、长视频朴素 LRU 抖动 | **共享视觉主干 MM-SpecOPD**（GQA 树掩码 / GDN 索引回放）+ **调度感知前瞻准入缓存** | 短图分支打分 **5.36×–9.92×**、32K 视频后缀 **7.42×**，前瞻缓存实现 **−16.7%** 位级一致提速（对照朴素 LRU +34.2%）。[VelaDraft V2 训练文档](docs/vela-training.md) |
-| Anchor 展开产生零权重 padding block，但这些行仍进入 LM head 和 loss | 在 row-local 评分前压缩无效行；recipe 运行跳过不参与优化的 CE 标量 | 梯度一致性回归测试；row compaction 目前对 DFlare/DFly 自动启用，并非支持所有目标函数。[评分优化](docs/online-training.md#recipe-run-scoring-cost-drafterrecipe_row_compaction) |
-| 部分 recipe stage 的分块 TV/KL 运算占比较高 | 可选编译原有运算，失败时回退 eager | 收益依赖硬件与 stage，不适用于所有 loss。[执行优化](docs/online-training.md#execution-optimization-compile-the-tvkl-chunk-arithmetic) |
-
-Profiling 也用于排除收益有限的方向：记录的 A6000 真实样本 sweep 中，增大 teacher
-分组使提取时间下降 13.3%，但估算端到端收益上限低于 3%。减少 forward 次数本身不足以
-支持继续优先优化这一方向。详见[测量报告](research/system_optimization/REPORT.md)。
-
-这些是有具体条件的工程结果，不是通用加速承诺。例如，在 512 行、3 epoch、每个容量
-两组配对的 production-CLI 测试中，固定保留策略在 0.8 / 1.6 GiB 缓存容量下使 wall time
-下降 **3.6% / 6.9%**。[完整协议](docs/online-training.md#static-pinned-retention-trainonline_feature_cache_policy-pinned)
-将这一结果与 replay 上界分开报告。训练节省不能当作推理加速；缓存策略为可选项，
-不能默认视为每组 benchmark 的配置。
-
-昇腾 NPU：七种方法已在两块 910B3 上完成 BF16 离线训练、逐 token 一致性评测和导出验证；DFlash 另有在线、双卡放置和 200 步检查。这些是小规模工程验证，DDP 仍未实现。安装与证据见 [NPU 文档](docs/npu/README.md)。
-
-## 支持的方法
-
-七种 drafter 共享 `train` / `eval` / `export` 接口和 checkpoint 格式。
-下表总结已有证据，不代表在所有 target 上完成验证，也不是大规模实验的最终排名。
-
-| 方法 | 核心机制 | 状态 |
-|---|---|---|
-| [DFlash](docs/algorithms/dflash.md) | Block-parallel drafting | 已验证 |
-| [DSpark](docs/algorithms/dspark.md) | Markov correction + confidence | 已验证 |
-| [Domino](docs/algorithms/domino.md) | 因果 GRU correction | 已验证 |
-| [JetSpec](docs/algorithms/jetspec.md) | 块内因果注意力 + forward KL | Sequential serving 已验证；parallel tree runtime 尚未移植 |
-| [DFlash2](docs/algorithms/dflash2.md) | 局部混合 + candidate selector | 实验性目标重建，上游目标函数未公开 |
-| [DFlare](docs/algorithms/dflare.md) | 逐层 target fusion | 已验证 |
-| [DFly](docs/algorithms/dfly.md) | Fusion residual + hidden correction | 已验证，含移植的上游两阶段配方 |
-
-[配方索引](docs/README.md#choose-a-method--recipe) 列出默认目标、可选 recipe、teacher 信号与权重；
-[支持矩阵](SUPPORT_MATRIX.md) 记录逐方法、target 与运行模式的验证范围。
-
-## 当前范围与限制
-
-- **输入：** 一张或多张图片 + 文本，单轮或多轮，贪心解码。多轮默认 `last_turn_only`，较早的 assistant 回答作为 teacher-forced 上下文，仅重新生成并监督最后一个回答。[数据格式](docs/data.md)
-- **硬件：** 已验证参考为单张 48 GB GPU；24 GB preset 仍是建议配置，没有真实 24 GB 卡上的记录。
-- **训练模式：** 默认 offline staged features；online 从冻结 target 实时提取；`--features` 复用已有 store。没有 DDP / 多节点启动路径。“online”不是 on-policy rollout。
-- **Qwen3.6-35B-A3B：** `qwen3_5_moe` adapter 已实现并通过 CPU 测试，上表不代表该 target 上的方法验证。Dense drafter 必须显式设置 `drafter.intermediate_size`。支持[跨卡 target 加载](docs/online-training.md#devices-what-is-supported-today)及 [chat-template 参数](docs/REFERENCE.md#chat-template-kwargs-render-protocol)，包括 `enable_thinking: false`。端到端训练尚待验证；混合循环缓存回滚实现前，投机 `eval` / `benchmark` / `spec_generate` 被明确阻止。
-- **分片评测：** Capture/training 支持 target 分片不代表 serving 已支持。`eval` / `benchmark` 当前拒绝非空的 `target.device_map`。
-- **Serving：** 生产 vLLM/SGLang 集成仍为后续工作。[Serving bridge](docs/serving-bridge.md) 是实验性导出/加载工具，正确性与性能验收尚未关闭。
-- **复现：** 数据与生成协议可复现；bf16 训练不保证 bitwise deterministic。
-
-## 从这里开始
-
-| 入口 | 用途 |
-|---|---|
-| [完整流程](docs/getting-started.md) | 安装、准备本地 target、运行 `doctor` 与 demo，再训练自有数据 |
-| [模型下载](docs/model-zoo.md) | 直接运行已发布 checkpoint，查看接受长度、逐位置接受率与 token 一致性 |
-
-完成下方安装和 target 准备后，可直接使用已发布 drafter：
+所有内置及自定义草稿算法共用同一个命令行训练入口，无需维护各方法独立的训练脚本：
 
 ```bash
+vlm-dflash train --config configs/qwen3_vl_8b_2k.yaml --run-dir runs/qwen3vl_dflash
+```
+
+当前内置草稿家族（可通过 [`DrafterAlgorithm`](docs/adding_an_algorithm.md) 持续扩展）：
+
+| 算法 | 核心机制 | 示例配置 | 优化与配方 |
+| --- | --- | --- | --- |
+| **[DFlash](https://arxiv.org/abs/2602.06036)** | 锚定块并行掩码扩散草稿 | [Qwen2.5-VL-3B](configs/qwen2_5_vl_3b_2k.yaml) / [Qwen3-VL-8B](configs/qwen3_vl_8b_2k.yaml) | `VelaAttn`、`Query-Exchange`、`PAVB`、[SpecOPD](https://arxiv.org/abs/2611.02846)、[EDR](https://arxiv.org/abs/2610.10411) |
+| **[DSpark](https://arxiv.org/abs/2607.05147)** | 置信度调度半自回归 Markov 草稿 | [Qwen2.5-VL-3B](configs/dspark/qwen2_5_vl_3b_2k.yaml) / [配方版](configs/dspark/qwen2_5_vl_3b_2k_recipe.yaml) / [Qwen3-VL-8B](configs/dspark/qwen3_vl_8b_reduced.yaml) | Verifier-KL + 解析置信度头 |
+| **[Domino](https://arxiv.org/html/2605.29707v1)** | DFlash + 因果 GRU Logit 修正 | [Qwen2.5-VL-3B](configs/domino/qwen2_5_vl_3b_2k.yaml) / [Qwen3-VL-8B](configs/domino/qwen3_vl_8b_reduced.yaml) | 课程学习调度 |
+| **[DFly](https://arxiv.org/abs/2607.25852)** | 融合残差 + 隐状态修正 | [Qwen2.5-VL-3B](configs/dfly/qwen2_5_vl_3b_2k.yaml) / [两阶段配方](configs/dfly/qwen2_5_vl_3b_2k_recipe.yaml) / [Qwen3-VL-8B](configs/dfly/qwen3_vl_8b_reduced.yaml) | [LK loss](https://arxiv.org/pdf/2602.23881)、[D-PACE](https://arxiv.org/abs/2605.18810)、端到端 TV、行压缩 |
+| **[DFlare](https://arxiv.org/abs/2606.02091)** | 逐层目标特征融合 + 独立上下文 KV | [Qwen2.5-VL-3B](configs/dflare/qwen2_5_vl_3b_2k.yaml) / [Qwen3-VL-8B](configs/dflare/qwen3_vl_8b_reduced.yaml) | 行压缩、全词表 EDR/TV |
+| **[JetSpec](https://arxiv.org/abs/2606.18394)** | 块内因果注意力 + Forward KL 蒸馏 | [Qwen2.5-VL-3B](configs/jetspec/qwen2_5_vl_3b_2k.yaml) / [Qwen3-VL-8B](configs/jetspec/qwen3_vl_8b_reduced.yaml) | Forward KL + 块内因果掩码 |
+| **[DFlash2](https://inco.ai/blog/dflash2/)** | 分组动态因果卷积 + 候选选择器 *（实验性）* | [Qwen2.5-VL-3B](configs/dflash2/qwen2_5_vl_3b_2k.yaml) / [Qwen3-VL-8B](configs/dflash2/qwen3_vl_8b_reduced.yaml) | 条件候选选择器 |
+
+**支持的目标 VLM 与硬件后端**（可通过 `VLMAdapter` 扩展新模型；完整矩阵见 [SUPPORT_MATRIX.md](SUPPORT_MATRIX.md)）：
+
+| 目标模型家族 | 适配器 | 模态与训练支持 | 评测与推理 | 硬件后端 |
+| --- | --- | --- | --- | --- |
+| **Qwen3-VL-8B** | `qwen3_vl` | 图文、多轮与长上下文视频（V2） | 逐 token 一致 + SGLang / vLLM | CUDA · Ascend NPU |
+| **Qwen2.5-VL-3B** | `qwen25_vl` | 图文与多轮（全内置算法） | 逐 token 一致 + HF / Bridge | CUDA · Ascend NPU |
+| **Qwen3.6-35B-A3B（MoE）** | `qwen3_5_moe` | Partial RoPE 捕获、dense 训练与 GDN OPD | 支持导出 *（混合状态回滚开发中）* | CUDA |
+| **SmolVLM2-2.2B** | `smolvlm` | 单图 DFlash smoke | 逐 token 一致 smoke | CUDA |
+
+---
+
+## 🤗 预训练模型
+
+可直接下载官方发布或社区共享的草稿权重，无需重新训练即可开箱体验：
+
+| 权重集合 | 目标模型 | 覆盖范围 | 入口 |
+| --- | --- | --- | --- |
+| **官方模型库（`zoo-v0.3.*`）** | Qwen3-VL-8B、Qwen2.5-VL-3B | 9 个已验证归档（全内置方法 + DFly 两阶段配方） | [docs/model-zoo.md](docs/model-zoo.md) |
+| **社区 HF — Qwen3.6-35B-A3B（400K）** | Qwen3.6-35B-A3B | [DFlash](https://huggingface.co/khazic/veladraft-qwen36-400k-dflash) · [DFlash2](https://huggingface.co/khazic/veladraft-qwen36-400k-dflash2) · [DSpark](https://huggingface.co/khazic/veladraft-qwen36-400k-dspark) · [DFly](https://huggingface.co/khazic/veladraft-qwen36-400k-dfly) · [DFlare](https://huggingface.co/khazic/veladraft-qwen36-400k-dflare) · [Domino](https://huggingface.co/khazic/veladraft-qwen36-400k-domino) · [JetSpec](https://huggingface.co/khazic/veladraft-qwen36-400k-jetspec) | 由 [@khazic](https://github.com/khazic) 分享 |
+| **社区 HF — Qwen3-VL-8B（200K）** | Qwen3-VL-8B | [DFlash](https://huggingface.co/khazic/veladraft-qwen3vl8b-200k-dflash) · [DFlash2](https://huggingface.co/khazic/veladraft-qwen3vl8b-200k-dflash2) · [DSpark](https://huggingface.co/khazic/veladraft-qwen3vl8b-200k-dspark) · [DFly](https://huggingface.co/khazic/veladraft-qwen3vl8b-200k-dfly) · [DFlare](https://huggingface.co/khazic/veladraft-qwen3vl8b-200k-dflare) · [Domino](https://huggingface.co/khazic/veladraft-qwen3vl8b-200k-domino) · [JetSpec](https://huggingface.co/khazic/veladraft-qwen3vl8b-200k-jetspec) | 由 [@khazic](https://github.com/khazic) 分享 |
+
+```bash
+# 三行命令直接体验已发布权重（自动报告接受长度 AL、逐位置接受率与逐 token 一致性）
 curl -fL -O https://github.com/LUOseu/VelaDraft/releases/download/zoo-v0.3.0/qwen25vl-3b-dflash.tar.gz
 tar -xzf qwen25vl-3b-dflash.tar.gz
 vlm-dflash demo --target "$VLM_DFLASH_TARGET" --drafter qwen25vl-3b-dflash
 ```
 
-[Model Zoo](docs/model-zoo.md) 收录九个 archive，包括 Qwen2.5-VL-3B 的不同方法、
-DFly 默认与上游配方，以及 Qwen3-VL-8B DFlash；提供下载、验证与加载命令。
+---
 
-## 快速开始
+## ⚡ 推理与基准性能
+
+VelaDraft 导出的自描述草稿包可直接接入 **SGLang**（`VelaServe` 借用视觉 KV Worker）与 **vLLM**（`vlm-dflash native-eval` 配对端到端评测）。部署参数详见 [Serving Bridge](docs/serving-bridge.md) 与 [原生评测协议](docs/benchmark.md)。
+
+<p align="center">
+  <img src="docs/assets/veladraft-v2-highlights.svg" alt="VelaDraft V2 实测亮点：8× A800 128K 长视频训练、0-KV 借用 PAVB 接受长度与 SGLang 高并发吞吐恢复" width="1000" />
+</p>
+
+| 基准项 | 对比基线 | VelaDraft V2 实测结果 | 硬件与协议 |
+| --- | --- | --- | --- |
+| **128K 长视频训练**（`Query-Exchange`） | Std CP（`all_gather_kv`）/ FlexAttn / SDPA | **`173.1 ms`**（较 Std CP 快 `4.98×` · FlexAttn 快 `9.85×` · SDPA 快 `14.12×`），显存 **`15.94 GiB`**（`−49.9%`） | 8× A800 80GB NVLink，Video-MME（[V2 扩展手册](docs/vela-v2-scale.md)） |
+| **0-KV 借用草稿**（`PAVB`） | Projected Top-128（`1.50 MiB/图` 私有视觉 KV） | **`AL 1.843`** vs. `1.814`（`+0.029`，**0 B** 视觉 KV，480/480 严格等价 AR） | RTX A6000 48GB，10K 步（[V2 训练文档](docs/vela-training.md)） |
+| **SGLang 高并发推理**（`VelaServe`） | 优化前混合批 Worker | **`309 tok/s`**（BS=16 `+41.1%`）、**`402 tok/s`**（BS=32 `+37.6%`）、**`505 tok/s`**（BS=64 零 eager） | RTX A6000 48GB（[Serving Bridge](docs/serving-bridge.md)） |
+| **共享主干 OPD 与教师缓存** | 串行分支打分 / 未压缩缓存 | **`5.36×–9.92×`** 分支打分提速 · Top-128 缓存节省 **`45.8%`** 落盘（500/500 位级一致） | RTX 4090 / A6000（[V2 训练文档](docs/vela-training.md)） |
+
+> 各内置算法的详细接受率与复现协议记录见 [BENCHMARKS.md](BENCHMARKS.md)。
+
+---
+
+## 🚀 快速开始
+
+### 环境安装
 
 ```bash
-git clone https://github.com/LUOseu/VelaDraft.git
-cd VelaDraft
-python -m venv .venv
-source .venv/bin/activate
-pip install -e ".[tested]"  # 从源码安装，目前没有 PyPI release
+git clone https://github.com/LUOseu/VelaDraft.git && cd VelaDraft
+python -m venv .venv && source .venv/bin/activate
+pip install -e ".[tested]"
+```
 
+### 环境自检与首个端到端 Demo
+
+```bash
+# 准备本地目标模型（网络受限时可在前面加 HF_ENDPOINT=https://hf-mirror.com）
 export VLM_DFLASH_TARGET="$PWD/assets/models/Qwen2.5-VL-3B-Instruct"
 hf download Qwen/Qwen2.5-VL-3B-Instruct --local-dir "$VLM_DFLASH_TARGET"
+
+# 检查环境与目标模型契约
 vlm-dflash doctor --target "$VLM_DFLASH_TARGET"
+
+# 跑通完整链路：prepare → regen → capture → train → eval → export
 vlm-dflash train-demo --target "$VLM_DFLASH_TARGET" --steps 80
 ```
 
-配置默认使用本地模型，不自动下载。网络受限时可在下载命令前设置
-`HF_ENDPOINT=https://hf-mirror.com`。`doctor` 成功时应 exit 0，输出 `[ok]` 与解析后的 target contract。
-
-`train-demo` 用生成图片跑通 prepare → regen → capture → train → eval → export。
-历史单张 RTX A6000 48 GB 记录为 3 分 13 秒、loss 13.0 → 0.013、AL 1.138
-（随机初始化 1.000）、4/4 token-exact，导出到 `runs/demo_dflash/export/`。
-这是流程 smoke，不是任务质量结论。长训练与恢复见[入门指南](docs/getting-started.md)和[训练文档](docs/training.md)。
-
-## 现在可以做的三件事
-
-**1. 训练自己的图文数据。** 每行一个 JSON 对象，`image` 相对 `--images-dir` 解析：
-
-```jsonl
-{"id":"row-001","image":"cat.jpg","question":"What is in this image?","answer":"A cat sleeps on a sofa."}
-```
+### 训练自有数据与常用工作流
 
 ```bash
+# 1. 基于自有图文 JSONL 与图片目录启动训练
 python examples/train_from_jsonl.py \
   --target "$VLM_DFLASH_TARGET" \
   --jsonl data/rows.jsonl --images-dir data/images \
   --limit 32 --steps 60
-```
 
-`--limit` 指训练行数，验证行另取。多轮格式、划分规则与监督方式见[数据文档](docs/data.md)。
-
-**2. 复用一次 capture 比较方法。** 兼容的 target 身份与所需层必须匹配，不匹配会报错：
-
-```bash
+# 2. 复用一次特征捕获，快速对比多种草稿算法
 python examples/reuse_features_compare.py \
   --target "$VLM_DFLASH_TARGET" \
   --jsonl data/rows.jsonl --images-dir data/images --steps 20
-```
 
-也可通过 `vlm-dflash train --features <store>` 复用特征。
-
-**3. 根据资源选择模式。** Offline 读取 staged store；online 保持冻结 target 驻留，可选主机内存缓存：
-
-```bash
-# offline（默认）
-vlm-dflash train --config configs/dfly/qwen2_5_vl_3b_2k.yaml --run-dir runs/dfly_2k
-
-# online，启用可选缓存
+# 3. 在线实时特征提取（配合有界主机内存缓存）
 vlm-dflash train --config configs/dfly/qwen2_5_vl_3b_2k.yaml --mode online \
   --run-dir runs/dfly_online --set train.online_feature_cache_gb=8
+
+# 4. V2 On-Policy 续训（共享视觉主干 MM-SpecOPD）
+vlm-dflash train-opd --config CONFIG --dataset-run PREPARED_RUN \
+  --checkpoint DFLASH_WEIGHTS --run-dir runs/opd_v2 --steps 24 \
+  --objective on_policy_tv --teacher-mode tree --anchors 4 --branches 2
 ```
 
-缓存预算、固定/自适应保留策略、恢复行为和数值条件见[online 训练](docs/online-training.md)。
-模式应记录在运行协议中，不能在受控比较中悄悄更换。
+### 文档速查
 
-## 结果与证据
+| 文档主题 | 涵盖内容 |
+| --- | --- |
+| [入门指南](docs/getting-started.md) · [数据格式](docs/data.md) | 完整安装、JSONL 格式、多轮对话监督与[排障手册](docs/troubleshooting.md) |
+| [训练文档](docs/training.md) · [Online 模式](docs/online-training.md) | 特征复用、内存缓存策略、训练配方与[各算法说明](docs/algorithms/) |
+| [V2 训练文档](docs/vela-training.md) · [V2 扩展手册](docs/vela-v2-scale.md) | `VelaAttn`、多卡 `Query-Exchange`、`PAVB`、`MM-SpecOPD` 与长视频训练 |
+| [Serving Bridge](docs/serving-bridge.md) · [基准结果](BENCHMARKS.md) · [NPU 指南](docs/npu/README.md) | SGLang / vLLM 接入、原生评测协议、昇腾 NPU 部署与[实现参考](docs/REFERENCE.md) |
 
-公开记录包括 smoke、canonical runs 和系统研究；进行中的大规模实验不作为已完成结果。
-完整协议见 [BENCHMARKS.md](BENCHMARKS.md)、[RELEASE_VALIDATION.md](RELEASE_VALIDATION.md)
-与[实测运行记录](docs/measured-runs.md)。机器可读子集为 `benchmarks/results/zoo_canonical.json`。
+---
 
-- **AL** 是每轮 target 验证接受的 token 数，不是加速倍数。**Token-exact** 表示复现 target 自身的贪心输出，不等于任务准确率。当前尚未报告 TextVQA / DocVQA / ChartQA 对 ground truth 的任务分数。
-- Canonical benchmark 使用 **offline** 路径；online smoke 验证流程、一致性、来源与计数，不证明任务质量。
-- [支持矩阵](SUPPORT_MATRIX.md) 区分 canonical、reduced、smoke-only 与 unsupported，并关联运行记录。
+## 🙏 致谢
 
-## 文档
+VelaDraft 受益于开源社区在投机解码方向的诸多优秀工作，包括 [SGLang SpecForge](https://github.com/sgl-project/SpecForge)、[vLLM Speculators](https://github.com/vllm-project/speculators)、[NVIDIA NeMo Automodel](https://github.com/NVIDIA-NeMo/Automodel)、[Tencent AngelSpec](https://github.com/Tencent/AngelSpec) 与 [Z Lab DFlash](https://github.com/z-lab/dflash)。特别感谢 [@khazic](https://github.com/khazic) 贡献 Qwen3.6-35B-A3B 适配器并开源 14 个预训练权重仓库。
 
-[文档首页](docs/README.md) 按任务组织入口。常用页面：
-[模型下载](docs/model-zoo.md) · [数据](docs/data.md) · [训练](docs/training.md) ·
-[Online](docs/online-training.md) · [排障](docs/troubleshooting.md) ·
-[算法](docs/algorithms/) · [评测](docs/benchmark.md) ·
-[环境预检](docs/env-preflight.md) · [实现参考](docs/REFERENCE.md)。
+欢迎提交 PR、复现实验或接入新算法与目标模型，详见 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [ROADMAP.md](ROADMAP.md)。本项目基于 **Apache-2.0** 协议开源（[LICENSE](LICENSE)、[NOTICE](NOTICE)、[UPSTREAM_AUDIT.md](UPSTREAM_AUDIT.md)）。
 
-## 贡献与引用
+---
 
-欢迎复现、聚焦的修复和使用示例。范围与发布政策见 [CONTRIBUTING.md](CONTRIBUTING.md)
-和 [ROADMAP.md](ROADMAP.md)。算法通过 `DrafterAlgorithm` 接入，target 家族通过 `VLMAdapter` 接入。
+## 📃 引用
 
-采用 Apache-2.0；移植部分保留上游归属，见 [NOTICE](NOTICE) 与 [UPSTREAM_AUDIT.md](UPSTREAM_AUDIT.md)。
+如果 VelaDraft 对你的研究或工程项目有所帮助，欢迎引用：
 
 ```bibtex
 @misc{veladraft2026,
-  title = {VelaDraft: Multimodal Speculative Drafter Training},
-  year  = {2026},
-  url   = {https://github.com/LUOseu/VelaDraft}
+  title  = {VelaDraft: Unified Multimodal Speculative Decoding — Train, Optimize & Serve},
+  year   = {2026},
+  url    = {https://github.com/LUOseu/VelaDraft}
 }
 ```
 
-Vela 意为帆，也是一座星座的名字：轻量 drafter 借助 target 提供的视觉上下文前行。
+---
+
+<p align="center">
+  <sub><strong>为什么叫 “Vela”？</strong> Vela 意为帆，也是一座星座的名字。<br />
+  轻量草稿模型借助目标模型提供的视觉上下文乘风前行。</sub>
+</p>
