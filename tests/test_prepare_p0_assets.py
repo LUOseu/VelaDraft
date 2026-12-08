@@ -295,3 +295,59 @@ def test_regen_panel_checks_original_native_dataset_media_digests(tmp_path):
     candidates, _, _ = load_training([root], digest)
     with pytest.raises(ValueError, match="image digest differs"):
         select_rows(candidates, image_reader(digest), set(), 2048)
+
+
+@pytest.mark.parametrize(
+    ("count", "expected_max_bytes", "expected_prefix", "expected_pool"),
+    [
+        (100, 200 * 1024**2, 4 * 1024**2, 1_500),
+        (160, 320 * 1024**2, 7 * 1024**2, 2_400),
+        (20_000, 40_000 * 1024**2, 536_502_661, 300_000),
+    ],
+)
+def test_fetch_panel_scales_allava_budget_and_prefix_with_count(
+    tmp_path, monkeypatch, count, expected_max_bytes, expected_prefix, expected_pool
+):
+    from scripts import prepare_p0_assets as assets
+    from scripts import prepare_slot_oracle_panels as slot
+
+    seen = {}
+
+    class FakeDownloader:
+        def __init__(self, max_bytes=None):
+            seen["max_bytes"] = max_bytes
+
+        def fetch(self, url, file_size, *, byte_range=None, sha256=None, etag=None):
+            seen["byte_range"] = byte_range
+            return b"prefix-bytes"
+
+    class FakeArchive:
+        def __init__(self, downloader, **media):
+            self.archive = self
+            self.NameToInfo = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def fake_first_json_rows(data, limit):
+        seen["pool_size"] = limit
+        return []
+
+    monkeypatch.setattr(slot, "Downloader", FakeDownloader)
+    monkeypatch.setattr(slot, "RemoteZip", FakeArchive)
+    monkeypatch.setattr(slot, "ALLAVA_ANNOTATION_PREFIX", 12)
+    monkeypatch.setattr(slot, "ALLAVA_ANNOTATION_PREFIX_SHA256", slot.digest(b"prefix-bytes"))
+    monkeypatch.setattr(slot, "first_json_rows", fake_first_json_rows)
+    monkeypatch.setattr(slot, "write_panel", lambda out, pairs, meta: list(pairs))
+
+    with pytest.raises(ValueError, match="Found only 0 image-disjoint allava members"):
+        assets.fetch_panel(tmp_path / "out", "allava", count)
+
+    assert seen == {
+        "max_bytes": expected_max_bytes,
+        "byte_range": (0, expected_prefix),
+        "pool_size": expected_pool,
+    }

@@ -659,9 +659,10 @@ def fetch_panel(out, name, count):
 
     require(name in ("allava", "ocrbench"), "Pinned remote evaluation sources are OCRBench and ALLaVA.")
     require(count >= MIN_PANEL, f"Use at least {MIN_PANEL} candidates per P0 panel.")
-    downloader = slot.Downloader()
+    downloader = slot.Downloader(max_bytes=max(slot.MAX_TRANSFER_BYTES, count * 2 * slot.MIB))
     if name == "allava":
-        prefix_size, pool_size = 4 * slot.MIB, 1_200
+        prefix_size = min(slot.ALLAVA_ANNOTATION_SIZE, max(4, (count + 24) // 25) * slot.MIB)
+        pool_size = max(1_200, count * 15)
         prefix = downloader.fetch(slot.ALLAVA_ANNOTATIONS, slot.ALLAVA_ANNOTATION_SIZE, byte_range=(0, prefix_size))
         require(slot.digest(prefix[:slot.ALLAVA_ANNOTATION_PREFIX]) == slot.ALLAVA_ANNOTATION_PREFIX_SHA256,
                 "ALLaVA annotations differ from the pinned prefix.")
