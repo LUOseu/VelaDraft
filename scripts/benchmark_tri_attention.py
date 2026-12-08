@@ -33,6 +33,7 @@ from torch.nn import functional as F
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from vlm_dflash import runtime
 from vlm_dflash.dflash.mask import create_dflash_block_mask, create_dflash_sdpa_mask
 from vlm_dflash.dflash.tri_attention import build_tri_attention_spec, tri_attention, tri_attention_backend
 
@@ -237,13 +238,14 @@ def make_prepare(arm, args, data, qkv, upstream=None):
 def observation(arm, prepare, qkv, dy, *, return_tensors=False, measured=True):
     device = dy.device
     cuda = device.type == "cuda"
-    if cuda:
-        torch.cuda.synchronize(device)
-        baseline = torch.cuda.memory_allocated(device)
-        torch.cuda.reset_peak_memory_stats(device)
-        events = [torch.cuda.Event(enable_timing=True) for _ in range(4)]
+    accelerated = device.type in ("cuda", "npu")
+    if accelerated:
+        runtime.synchronize(device)
+        baseline = runtime.memory_allocated(device)
+        runtime.reset_peak_memory_stats(device)
+        events = [runtime.create_event(device) for _ in range(4)]
     def mark(i):
-        if cuda:
+        if accelerated:
             events[i].record()
         return time.perf_counter()
     def label(stage):
@@ -261,16 +263,16 @@ def observation(arm, prepare, qkv, dy, *, return_tensors=False, measured=True):
     with label("backward"):
         grads = torch.autograd.grad(out, qkv, dy)
     t3 = mark(3)
-    if cuda:
-        torch.cuda.synchronize(device)
+    if accelerated:
+        runtime.synchronize(device)
     wall = (time.perf_counter() - t0) * 1000
-    delta = (lambda i, j: events[i].elapsed_time(events[j])) if cuda else (
+    delta = (lambda i, j: events[i].elapsed_time(events[j])) if accelerated else (
         lambda i, j: ([t0, t1, t2, t3][j] - [t0, t1, t2, t3][i]) * 1000)
     sample = dict(prepare_ms=delta(0, 1), forward_ms=delta(1, 2), backward_ms=delta(2, 3),
                   forward_backward_ms=delta(1, 3), prepare_forward_backward_ms=delta(0, 3), wall_ms=wall,
-                  baseline_allocated_bytes=baseline if cuda else None,
-                  peak_allocated_bytes=torch.cuda.max_memory_allocated(device) if cuda else None,
-                  peak_reserved_bytes=torch.cuda.max_memory_reserved(device) if cuda else None)
+                  baseline_allocated_bytes=baseline if accelerated else None,
+                  peak_allocated_bytes=runtime.max_memory_allocated(device) if accelerated else None,
+                  peak_reserved_bytes=runtime.max_memory_reserved(device) if accelerated else None)
     tensors = {n: t.detach().cpu() for n, t in zip(("output", "dq", "dk", "dv"), (out, *grads))} if return_tensors else None
     return sample, tensors
 
@@ -353,18 +355,22 @@ def main():
         paths[name] = Path(path)
     device, dtype = torch.device(args.device), getattr(torch, args.dtype)
     torch.set_num_threads(1)
-    gpu = None
+    gpu = npu = None
     if device.type == "cuda":
         torch.cuda.set_device(device)
         prop = torch.cuda.get_device_properties(device)
         gpu = dict(name=prop.name, capability=[prop.major, prop.minor], total_memory_bytes=prop.total_memory,
                    multiprocessors=prop.multi_processor_count, uuid=str(getattr(prop, "uuid", "unknown")))
+    elif device.type == "npu":
+        device = runtime.ensure_runtime_device(device)
+        npu = runtime.device_report(device)
     data, qkv, dy, workload = fixed_workload(args, device, dtype)
-    report = dict(scope="attention operator and mask preparation", workload=workload, gpu=gpu, device=str(device),
-                  dtype=args.dtype, torch=torch.__version__, cuda_runtime=torch.version.cuda,
+    report = dict(scope="attention operator and mask preparation", workload=workload, gpu=gpu, npu=npu,
+                  device=str(device), dtype=args.dtype, torch=torch.__version__, cuda_runtime=torch.version.cuda,
                   python=platform.python_version(), platform=platform.platform(), cpu_threads=torch.get_num_threads(),
                   triton=metadata.version("triton") if device.type == "cuda" else None, ncu=shutil.which("ncu"),
-                  timing_clock="CUDA events" if gpu else "perf_counter", warmup=args.warmup, repeats=args.repeats,
+                  timing_clock=("CUDA events" if gpu else "NPU events" if npu else "perf_counter"),
+                  warmup=args.warmup, repeats=args.repeats,
                   source_sha256={path: hashlib.sha256((ROOT / path).read_bytes()).hexdigest() for path in LOCAL_SOURCES},
                   independent_parity_scope="all measured comparison arms versus the first measured finite reference",
                   independent_parity_verified=False,
@@ -404,6 +410,10 @@ def main():
         gc.collect()
         if gpu:
             torch.cuda.empty_cache()
+        elif npu:
+            empty_cache = getattr(torch.npu, "empty_cache", None)
+            if callable(empty_cache):
+                empty_cache()
         result = report["arms"][arm] = {"status": "running"}
         save()
         try:
@@ -414,9 +424,16 @@ def main():
             else:
                 implementation = tri_attention_backend(qkv[0]) if arm in TRI_ARMS else arm
             if arm in TRI_ARMS:
-                result["forward_mode"] = ("grouped" if arm in GROUPED_ARMS else "scalar") if gpu else "torch"
+                if gpu:
+                    result["forward_mode"] = "grouped" if arm in GROUPED_ARMS else "scalar"
+                    result["backward_mode"] = "kv_owner" if arm == "tri_owner" else "atomic"
+                elif npu:
+                    result["forward_mode"] = "npu_fused"
+                    result["backward_mode"] = "npu_autograd"
+                else:
+                    result["forward_mode"] = "torch"
+                    result["backward_mode"] = "torch_autograd"
                 result["context_addressing"] = "contiguous_with_indexed_fallback" if arm in CONTIGUOUS_ARMS else "indexed"
-                result["backward_mode"] = ("kv_owner" if arm == "tri_owner" else "atomic") if gpu else "torch_autograd"
                 if arm in GROUPED_TILED_ARMS:
                     result["forward_tile"] = GROUPED_TILED_ARMS[arm]
             prepare = make_prepare(arm, args, data, qkv, upstream)

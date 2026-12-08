@@ -1,0 +1,347 @@
+{
+  "plan": "veladraft-v2-npu-sprint2a",
+  "device": "npu:0",
+  "python": "/opt/veladraft-env/bin/python",
+  "assets": {
+    "root": "/data/veladraft/npu_v2/agents_eval",
+    "config": "/data/veladraft/npu_v2/agents_eval/configs/qwen3_vl_8b_npu.yaml",
+    "manifest": "/data/veladraft/npu_v2/agents_eval/manifest.json",
+    "panels": {
+      "ocrbench": "/data/veladraft/npu_v2/agents_eval/panels/textvqa",
+      "chartqa": "/data/veladraft/npu_v2/agents_eval/panels/chartqa",
+      "allava": "/data/veladraft/npu_v2/agents_eval/panels/docvqa"
+    },
+    "panel_source_note": "OCRBench/ALLaVA unavailable in frozen raw sets; TextVQA and DocVQA panels fill the ocrbench/allava slots and are recorded as such in manifest.json.",
+    "train_pool": "/data/veladraft/npu_v2/agents_eval/train_pool",
+    "checkpoints": {
+      "initial": "/data/veladraft/npu_v2/agents_eval/checkpoints/random-init-seed42.pt",
+      "projected_topk": "/data/veladraft/npu_v2/agents_eval/checkpoints/projected_topk-ckpt_final.pt",
+      "borrowed_topk": "/data/veladraft/npu_v2/agents_eval/checkpoints/borrowed_topk-ckpt_final.pt"
+    },
+    "video_features": "/data/veladraft/npu_v2/agents_eval/video/features",
+    "video_contract": "/data/veladraft/npu_v2/agents_eval/video/contract.json"
+  },
+  "readiness": {
+    "table1": "Native TorchNPU projected/borrowed generation is schedulable once the frozen draft checkpoint exists; SGLang AR/DFlash/VelaDraft lanes, vLLM-Ascend and streaming TTFT/TPOT are BLOCKED/PENDING.",
+    "table2": "READY: three 160-image frozen panels, 12,288-row zero-overlap regenerated pool, NPU config; P0 prepare builds its reference prefill cache.",
+    "table3": "PENDING: no long-video assets on the shared disk (no Video-MME/LongVideoBench media or 32K-256K feature stores), so topology cases carry placeholder frozen paths.",
+    "table4": "READY for the shared-regeneration wrapper; SpecForge and DFlash+Standard-CP competitor rows need dedicated adapters and are PENDING."
+  },
+  "blocked": [
+    {"lane": "SGLang Native AR / DFlash / VelaDraft V2 serving (Table 1 Panel A/B)", "status": "BLOCKED", "reason": "Ascend SGLang + flashinfer deployment is not available in the NPU environment."},
+    {"lane": "vLLM / vLLM-Ascend Native AR (Table 1 Panel A)", "status": "BLOCKED", "reason": "No Ascend vLLM deployment in this allocation."},
+    {"lane": "Qwen3.6-35B-A3B MoE (Table 1/2)", "status": "PENDING", "reason": "35B weights are not on the shared disk and the BF16 single-card TP1 path has not been provisioned; no downloads are permitted."},
+    {"lane": "SGLang/streaming TTFT and TPOT timing on Ascend", "status": "PENDING", "reason": "TTFT/TPOT instrumentation exists only in the SGLang/vLLM serving harnesses; the native entrypoint reports wall/prefill/verify/draft seconds, AL, borrowed KV bytes and token-exactness."}
+  ],
+  "tables": {
+    "1": [
+      {
+        "id": "t1-projected-topk",
+        "tool": "benchmark_shared_visual_generate",
+        "python": "/opt/veladraft-env/bin/python",
+        "status": "PENDING-CHECKPOINT",
+        "args": [
+          "--config", "/data/veladraft/npu_v2/agents_eval/configs/qwen3_vl_8b_npu.yaml",
+          "--dataset-run", "/data/veladraft/npu_v2/agents_eval/panels/chartqa",
+          "--checkpoint", "/data/veladraft/npu_v2/agents_eval/checkpoints/projected_topk-ckpt_final.pt",
+          "--device", "npu:0",
+          "--arms", "projected_budget",
+          "--target-layer-ids", "17", "25", "33",
+          "--visual-route-layers", "17", "25", "33",
+          "--visual-selection", "topk_attn", "--visual-limit", "128",
+          "--limit", "128", "--new-tokens", "128",
+          "--draft-attention-backend", "sdpa", "--warmup", "8", "--repeats", "3",
+          "--output", "{out}/raw/t1-projected-topk.json"
+        ],
+        "artifact": "{out}/raw/t1-projected-topk.json"
+      },
+      {
+        "id": "t1-borrowed-0kv",
+        "tool": "benchmark_shared_visual_generate",
+        "python": "/opt/veladraft-env/bin/python",
+        "status": "PENDING-CHECKPOINT",
+        "args": [
+          "--config", "/data/veladraft/npu_v2/agents_eval/configs/qwen3_vl_8b_npu.yaml",
+          "--dataset-run", "/data/veladraft/npu_v2/agents_eval/panels/chartqa",
+          "--checkpoint", "/data/veladraft/npu_v2/agents_eval/checkpoints/borrowed_topk-ckpt_final.pt",
+          "--device", "npu:0",
+          "--arms", "borrowed_sdpa",
+          "--target-layer-ids", "17", "25", "33",
+          "--visual-route-layers", "17", "25", "33",
+          "--visual-selection", "full",
+          "--limit", "128", "--new-tokens", "128",
+          "--draft-attention-backend", "sdpa", "--warmup", "8", "--repeats", "3",
+          "--output", "{out}/raw/t1-borrowed-0kv.json"
+        ],
+        "artifact": "{out}/raw/t1-borrowed-0kv.json"
+      }
+    ],
+    "2": [
+      {
+        "id": "prepare-p0",
+        "tool": "run_p0_borrowed_pair",
+        "python": "/opt/veladraft-env/bin/python",
+        "args": [
+          "prepare", "--scaled",
+          "--config", "/data/veladraft/npu_v2/agents_eval/configs/qwen3_vl_8b_npu.yaml",
+          "--train", "/data/veladraft/npu_v2/agents_eval/train_pool",
+          "--ocrbench", "/data/veladraft/npu_v2/agents_eval/panels/textvqa",
+          "--chartqa", "/data/veladraft/npu_v2/agents_eval/panels/chartqa",
+          "--allava", "/data/veladraft/npu_v2/agents_eval/panels/docvqa",
+          "--panel-size", "160", "--layers", "17", "25", "33", "--visual-budget", "128",
+          "--seed", "42", "--pavb-mode", "cross_head", "--pavb-init", "draft",
+          "--reference-kl-weight", "0.3", "--epochs", "3",
+          "--grad-accumulation-steps", "8", "--anchors", "32",
+          "--reference-prefill-cache", "{out}/pair8b/reference-prefill-cache",
+          "--work", "{out}/pair8b"
+        ],
+        "artifact": "{out}/pair8b/plan.json"
+      },
+      {
+        "id": "fit-matched-pair",
+        "tool": "run_p0_borrowed_pair",
+        "python": "/opt/veladraft-env/bin/python",
+        "args": ["run-all", "--work", "{out}/pair8b", "--arms", "projected_topk", "borrowed_topk", "--evaluate"],
+        "artifact": "{out}/pair8b/projected_topk/train/train_summary.json"
+      },
+      {
+        "id": "quality-bootstrap",
+        "tool": "run_p0_borrowed_pair",
+        "python": "/opt/veladraft-env/bin/python",
+        "args": ["summarize", "--work", "{out}/pair8b"],
+        "stdout": "{out}/quality8b.json"
+      }
+    ],
+    "3": [
+      {
+        "id": "t3-32k-sdpa",
+        "tool": "benchmark_v2_training",
+        "python": "/opt/veladraft-env/bin/python",
+        "status": "PENDING-VIDEO",
+        "args": [
+          "--config", "/data/veladraft/npu_v2/agents_eval/configs/qwen3_vl_8b_npu.yaml",
+          "--features", "/data/veladraft/npu_v2/agents_eval/video/features/32k-native",
+          "--contract", "/data/veladraft/npu_v2/agents_eval/video/contract.json",
+          "--checkpoint", "/data/veladraft/npu_v2/agents_eval/checkpoints/random-init-seed42.pt",
+          "--out", "{out}/raw/t3-32k-sdpa",
+          "--warmup", "12", "--updates", "50", "--seed", "419", "--profile-optimizer",
+          "--set", "drafter.attention_backend=sdpa"
+        ],
+        "artifact": "{out}/raw/t3-32k-sdpa/result.json"
+      },
+      {
+        "id": "t3-32k-allgather",
+        "tool": "train_visual_sharded",
+        "python": "/opt/veladraft-env/bin/python",
+        "status": "PENDING-VIDEO",
+        "distributed": ["--standalone", "--nproc-per-node=8"],
+        "args": [
+          "--backend", "hccl", "--context-parallel-size", "8", "--draft-dtype", "bfloat16",
+          "--visual-exchange", "kv",
+          "--features", "/data/veladraft/npu_v2/agents_eval/video/features/32k-native",
+          "--contract", "/data/veladraft/npu_v2/agents_eval/video/contract.json",
+          "--checkpoint", "/data/veladraft/npu_v2/agents_eval/checkpoints/random-init-seed42.pt",
+          "--steps", "16", "--seed", "419", "--profile-phases", "--cuda-trace-step", "4",
+          "--no-save-weights", "--out", "{out}/raw/t3-32k-allgather"
+        ],
+        "artifact": "{out}/raw/t3-32k-allgather/train_summary.json"
+      },
+      {
+        "id": "t3-32k-v2-query",
+        "tool": "train_visual_sharded",
+        "python": "/opt/veladraft-env/bin/python",
+        "status": "PENDING-VIDEO",
+        "distributed": ["--standalone", "--nproc-per-node=8"],
+        "args": [
+          "--backend", "hccl", "--context-parallel-size", "8", "--draft-dtype", "bfloat16",
+          "--visual-exchange", "query", "--fused-visual", "--frozen-visual-kv",
+          "--native-borrowed-kv", "--prefetch-native-kv",
+          "--grad-bucket-mib", "64", "--overlap-gradients",
+          "--features", "/data/veladraft/npu_v2/agents_eval/video/features/32k-native",
+          "--contract", "/data/veladraft/npu_v2/agents_eval/video/contract.json",
+          "--checkpoint", "/data/veladraft/npu_v2/agents_eval/checkpoints/random-init-seed42.pt",
+          "--steps", "16", "--seed", "419", "--profile-phases", "--cuda-trace-step", "4",
+          "--no-save-weights", "--out", "{out}/raw/t3-32k-v2-query"
+        ],
+        "artifact": "{out}/raw/t3-32k-v2-query/train_summary.json"
+      },
+      {
+        "id": "t3-64k-sdpa",
+        "tool": "benchmark_v2_training",
+        "python": "/opt/veladraft-env/bin/python",
+        "status": "PENDING-VIDEO",
+        "args": [
+          "--config", "/data/veladraft/npu_v2/agents_eval/configs/qwen3_vl_8b_npu.yaml",
+          "--features", "/data/veladraft/npu_v2/agents_eval/video/features/64k-native",
+          "--contract", "/data/veladraft/npu_v2/agents_eval/video/contract.json",
+          "--checkpoint", "/data/veladraft/npu_v2/agents_eval/checkpoints/random-init-seed42.pt",
+          "--out", "{out}/raw/t3-64k-sdpa",
+          "--warmup", "12", "--updates", "50", "--seed", "419", "--profile-optimizer",
+          "--set", "drafter.attention_backend=sdpa"
+        ],
+        "artifact": "{out}/raw/t3-64k-sdpa/result.json"
+      },
+      {
+        "id": "t3-64k-allgather",
+        "tool": "train_visual_sharded",
+        "python": "/opt/veladraft-env/bin/python",
+        "status": "PENDING-VIDEO",
+        "distributed": ["--standalone", "--nproc-per-node=8"],
+        "args": [
+          "--backend", "hccl", "--context-parallel-size", "8", "--draft-dtype", "bfloat16",
+          "--visual-exchange", "kv",
+          "--features", "/data/veladraft/npu_v2/agents_eval/video/features/64k-native",
+          "--contract", "/data/veladraft/npu_v2/agents_eval/video/contract.json",
+          "--checkpoint", "/data/veladraft/npu_v2/agents_eval/checkpoints/random-init-seed42.pt",
+          "--steps", "16", "--seed", "419", "--profile-phases", "--cuda-trace-step", "4",
+          "--no-save-weights", "--out", "{out}/raw/t3-64k-allgather"
+        ],
+        "artifact": "{out}/raw/t3-64k-allgather/train_summary.json"
+      },
+      {
+        "id": "t3-64k-v2-query",
+        "tool": "train_visual_sharded",
+        "python": "/opt/veladraft-env/bin/python",
+        "status": "PENDING-VIDEO",
+        "distributed": ["--standalone", "--nproc-per-node=8"],
+        "args": [
+          "--backend", "hccl", "--context-parallel-size", "8", "--draft-dtype", "bfloat16",
+          "--visual-exchange", "query", "--fused-visual", "--frozen-visual-kv",
+          "--native-borrowed-kv", "--prefetch-native-kv",
+          "--grad-bucket-mib", "64", "--overlap-gradients",
+          "--features", "/data/veladraft/npu_v2/agents_eval/video/features/64k-native",
+          "--contract", "/data/veladraft/npu_v2/agents_eval/video/contract.json",
+          "--checkpoint", "/data/veladraft/npu_v2/agents_eval/checkpoints/random-init-seed42.pt",
+          "--steps", "16", "--seed", "419", "--profile-phases", "--cuda-trace-step", "4",
+          "--no-save-weights", "--out", "{out}/raw/t3-64k-v2-query"
+        ],
+        "artifact": "{out}/raw/t3-64k-v2-query/train_summary.json"
+      },
+      {
+        "id": "t3-128k-sdpa",
+        "tool": "benchmark_v2_training",
+        "python": "/opt/veladraft-env/bin/python",
+        "status": "PENDING-VIDEO",
+        "args": [
+          "--config", "/data/veladraft/npu_v2/agents_eval/configs/qwen3_vl_8b_npu.yaml",
+          "--features", "/data/veladraft/npu_v2/agents_eval/video/features/128k-native",
+          "--contract", "/data/veladraft/npu_v2/agents_eval/video/contract.json",
+          "--checkpoint", "/data/veladraft/npu_v2/agents_eval/checkpoints/random-init-seed42.pt",
+          "--out", "{out}/raw/t3-128k-sdpa",
+          "--warmup", "12", "--updates", "50", "--seed", "419", "--profile-optimizer",
+          "--set", "drafter.attention_backend=sdpa"
+        ],
+        "artifact": "{out}/raw/t3-128k-sdpa/result.json"
+      },
+      {
+        "id": "t3-128k-allgather",
+        "tool": "train_visual_sharded",
+        "python": "/opt/veladraft-env/bin/python",
+        "status": "PENDING-VIDEO",
+        "distributed": ["--standalone", "--nproc-per-node=8"],
+        "args": [
+          "--backend", "hccl", "--context-parallel-size", "8", "--draft-dtype", "bfloat16",
+          "--visual-exchange", "kv",
+          "--features", "/data/veladraft/npu_v2/agents_eval/video/features/128k-native",
+          "--contract", "/data/veladraft/npu_v2/agents_eval/video/contract.json",
+          "--checkpoint", "/data/veladraft/npu_v2/agents_eval/checkpoints/random-init-seed42.pt",
+          "--steps", "16", "--seed", "419", "--profile-phases", "--cuda-trace-step", "4",
+          "--no-save-weights", "--out", "{out}/raw/t3-128k-allgather"
+        ],
+        "artifact": "{out}/raw/t3-128k-allgather/train_summary.json"
+      },
+      {
+        "id": "t3-128k-v2-query",
+        "tool": "train_visual_sharded",
+        "python": "/opt/veladraft-env/bin/python",
+        "status": "PENDING-VIDEO",
+        "distributed": ["--standalone", "--nproc-per-node=8"],
+        "args": [
+          "--backend", "hccl", "--context-parallel-size", "8", "--draft-dtype", "bfloat16",
+          "--visual-exchange", "query", "--fused-visual", "--frozen-visual-kv",
+          "--native-borrowed-kv", "--prefetch-native-kv",
+          "--grad-bucket-mib", "64", "--overlap-gradients",
+          "--features", "/data/veladraft/npu_v2/agents_eval/video/features/128k-native",
+          "--contract", "/data/veladraft/npu_v2/agents_eval/video/contract.json",
+          "--checkpoint", "/data/veladraft/npu_v2/agents_eval/checkpoints/random-init-seed42.pt",
+          "--steps", "16", "--seed", "419", "--profile-phases", "--cuda-trace-step", "4",
+          "--no-save-weights", "--out", "{out}/raw/t3-128k-v2-query"
+        ],
+        "artifact": "{out}/raw/t3-128k-v2-query/train_summary.json"
+      },
+      {
+        "id": "t3-256k-sdpa",
+        "tool": "benchmark_v2_training",
+        "python": "/opt/veladraft-env/bin/python",
+        "status": "PENDING-VIDEO",
+        "args": [
+          "--config", "/data/veladraft/npu_v2/agents_eval/configs/qwen3_vl_8b_npu.yaml",
+          "--features", "/data/veladraft/npu_v2/agents_eval/video/features/256k-native",
+          "--contract", "/data/veladraft/npu_v2/agents_eval/video/contract.json",
+          "--checkpoint", "/data/veladraft/npu_v2/agents_eval/checkpoints/random-init-seed42.pt",
+          "--out", "{out}/raw/t3-256k-sdpa",
+          "--warmup", "12", "--updates", "50", "--seed", "419", "--profile-optimizer",
+          "--set", "drafter.attention_backend=sdpa"
+        ],
+        "artifact": "{out}/raw/t3-256k-sdpa/result.json"
+      },
+      {
+        "id": "t3-256k-allgather",
+        "tool": "train_visual_sharded",
+        "python": "/opt/veladraft-env/bin/python",
+        "status": "PENDING-VIDEO",
+        "distributed": ["--standalone", "--nproc-per-node=8"],
+        "args": [
+          "--backend", "hccl", "--context-parallel-size", "8", "--draft-dtype", "bfloat16",
+          "--visual-exchange", "kv",
+          "--features", "/data/veladraft/npu_v2/agents_eval/video/features/256k-native",
+          "--contract", "/data/veladraft/npu_v2/agents_eval/video/contract.json",
+          "--checkpoint", "/data/veladraft/npu_v2/agents_eval/checkpoints/random-init-seed42.pt",
+          "--steps", "16", "--seed", "419", "--profile-phases", "--cuda-trace-step", "4",
+          "--no-save-weights", "--out", "{out}/raw/t3-256k-allgather"
+        ],
+        "artifact": "{out}/raw/t3-256k-allgather/train_summary.json"
+      },
+      {
+        "id": "t3-256k-v2-query",
+        "tool": "train_visual_sharded",
+        "python": "/opt/veladraft-env/bin/python",
+        "status": "PENDING-VIDEO",
+        "distributed": ["--standalone", "--nproc-per-node=8"],
+        "args": [
+          "--backend", "hccl", "--context-parallel-size", "8", "--draft-dtype", "bfloat16",
+          "--visual-exchange", "query", "--fused-visual", "--frozen-visual-kv",
+          "--native-borrowed-kv", "--prefetch-native-kv",
+          "--grad-bucket-mib", "64", "--overlap-gradients",
+          "--features", "/data/veladraft/npu_v2/agents_eval/video/features/256k-native",
+          "--contract", "/data/veladraft/npu_v2/agents_eval/video/contract.json",
+          "--checkpoint", "/data/veladraft/npu_v2/agents_eval/checkpoints/random-init-seed42.pt",
+          "--steps", "16", "--seed", "419", "--profile-phases", "--cuda-trace-step", "4",
+          "--no-save-weights", "--out", "{out}/raw/t3-256k-v2-query"
+        ],
+        "artifact": "{out}/raw/t3-256k-v2-query/train_summary.json"
+      }
+    ],
+    "4": [
+      {
+        "id": "shared-regen",
+        "tool": "p0_time_to_quality",
+        "python": "/opt/veladraft-env/bin/python",
+        "args": [
+          "--receipt", "{out}/regen-allocation.json",
+          "--artifact", "{out}/prepared/train/regen/target_data.jsonl",
+          "--gpu-count", "1",
+          "--", "/opt/veladraft-env/bin/python", "scripts/prepare_p0_assets.py",
+          "stage-regeneration",
+          "--config", "/data/veladraft/npu_v2/agents_eval/configs/qwen3_vl_8b_npu.yaml",
+          "--train", "/data/veladraft/npu_v2/agents_eval/train_pool",
+          "--ocrbench", "/data/veladraft/npu_v2/agents_eval/panels/textvqa",
+          "--chartqa", "/data/veladraft/npu_v2/agents_eval/panels/chartqa",
+          "--allava", "/data/veladraft/npu_v2/agents_eval/panels/docvqa",
+          "--out", "{out}/prepared"
+        ],
+        "artifact": "{out}/regen-allocation.json"
+      }
+    ]
+  }
+}

@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from scripts.benchmark_shared_visual_generate import heldout_panel
 from scripts import p0_time_to_quality as ttq
+from vlm_dflash import runtime
 from vlm_dflash.config import load_config
 from vlm_dflash.data.sharegpt import load_sharegpt, row_image_paths, row_is_multi_turn
 from vlm_dflash.utils import read_json, read_jsonl, sha256_file, sha256_json
@@ -164,17 +165,17 @@ def _scaled_commands(config, train_root, work, args, options, validation):
         if borrowed and options["pavb_mode"]:
             controls.extend(["--pavb-mode", options["pavb_mode"], "--pavb-init", options["pavb_init"]])
         commands[f"train-{arm}"] = [*train, "--run-dir", str(work / arm), "--save-every", "500", *controls]
+        eval_controls = ["--visual-selection", selection]
+        if selection == "topk_attn":
+            eval_controls.extend(["--visual-limit", budget])
         for panel, panel_plan in validation.items():
             for milestone in (*options["milestones"], "final"):
                 stage = f"eval-{arm}-{panel}" if milestone == "final" else f"eval-{arm}-{panel}-{milestone}"
                 eval_stages[stage] = {"arm": arm, "panel": panel, "milestone": milestone}
-                controls = ["--visual-selection", selection]
-                if selection == "topk_attn":
-                    controls.extend(["--visual-limit", budget])
                 commands[stage] = ["scripts/benchmark_shared_visual_generate.py", *common,
                     "--dataset-run", panel_plan["path"], "--output", str(work / f"{stage.removeprefix('eval-')}.json"),
                     "--target-layer-ids", *layers, "--visual-route-layers", *layers, "--limit", str(args.panel_size), "--new-tokens", "128",
-                    "--draft-attention-backend", "sdpa", "--warmup", "0", *controls, "--arms", key]
+                    "--draft-attention-backend", "sdpa", "--warmup", "0", *eval_controls, "--arms", key]
     return commands, eval_stages
 
 
@@ -197,8 +198,11 @@ def prepare(args):
     eligible_ids = [row.get("id") for row in eligible]
     if None in eligible_ids or len({row.get("id") for row in rows}) != len(rows):
         raise ValueError("P0 requires unique training sample IDs.")
-    if len(eligible_ids) < MIN_TRAIN:
-        raise ValueError(f"P0 needs {MIN_TRAIN:,} eligible regenerated image-text rows. Found {len(eligible_ids):,}.")
+    min_train_rows = int(getattr(args, "min_train_rows", None) or MIN_TRAIN)
+    if min_train_rows < 1 or min_train_rows > MIN_TRAIN:
+        raise ValueError(f"--min-train-rows must be between 1 and the {MIN_TRAIN:,}-row P0 floor.")
+    if len(eligible_ids) < min_train_rows:
+        raise ValueError(f"P0 needs {min_train_rows:,} eligible regenerated image-text rows. Found {len(eligible_ids):,}.")
     coverage = _source_coverage(eligible)
     if not all(coverage.values()):
         raise ValueError("P0 training needs OCR and Chart rows identified in dataset, source or ID metadata.")
@@ -216,8 +220,8 @@ def prepare(args):
     if scaled and any(not row_image_paths(row, media) for row in eligible):
         raise ValueError("Scaled P0 requires an image for every eligible regenerated training row.")
     steps = scaled["steps"] if scaled else args.steps if args.steps is not None else len(eligible_ids)
-    if not scaled and steps < MIN_TRAIN:
-        raise ValueError(f"At least {MIN_TRAIN:,} one-reference updates are needed for P0.")
+    if not scaled and steps < min_train_rows:
+        raise ValueError(f"At least {min_train_rows:,} one-reference updates are needed for P0.")
     init = work / "random-init.pt"
     common = ["--config", str(config), "--set", "drafter.attention_backend=sdpa", "--set", f"train.seed={args.seed}"]
     commands = {"init": ["scripts/init_dflash_reference.py", *common, "--seed", str(args.seed), "--output", str(init)]}
@@ -237,7 +241,8 @@ def prepare(args):
                 "--output", str(work / f"{arm}-{name}.json"), "--visual-limit", str(args.visual_budget),
                 "--target-layer-ids", *layers, "--visual-route-layers", *layers, "--limit", str(args.panel_size), "--new-tokens", "128",
                 "--draft-attention-backend", "sdpa", "--warmup", "0", "--arms", EVAL_ARMS[arm]]
-    plan = {"eligible_train_count": len(eligible_ids), "train_rows_sha256": digest(rows_path), "train_meta_sha256": digest(meta),
+    plan = {"eligible_train_count": len(eligible_ids), "min_train_rows": min_train_rows,
+            "train_rows_sha256": digest(rows_path), "train_meta_sha256": digest(meta),
             "train_rows_path": str(rows_path), "train_meta_path": str(meta), "ocr_chart_coverage": coverage,
             "config_path": str(config), "config_sha256": digest(config),
             "source_sha256": {path: digest(ROOT / path) for path in SOURCES},
@@ -337,9 +342,9 @@ def _run_scaled_stage(work, plan, stage, command, *, env=None):
         subprocess.run(command, cwd=ROOT, check=True, env=env)
         return
     cfg = load_config(plan["config_path"])
-    train_device = str((cfg.get("train") or {}).get("device", "cuda:0")).strip().lower()
-    if train_device.split(":", 1)[0] != "cuda":
-        raise ValueError("Scaled GPU-hour measurements require a CUDA training allocation.")
+    train_device = str((cfg.get("train") or {}).get("device", "cuda:0")).strip()
+    if runtime.device_type(train_device) not in ("cuda", "npu"):
+        raise ValueError("Scaled accelerator-hour measurements require a CUDA or NPU training allocation.")
     artifact_dir = artifact_pattern = None
     if stage == "prepare-reference-cache":
         artifact_dir, artifact_pattern = Path(plan["reference_prefill_cache"]), "manifest.json"
@@ -382,32 +387,89 @@ def run_stage(work, stage, *, resume=False, env=None):
     subprocess.run(command, cwd=ROOT, check=True, env=env)
 
 
-def _parallel_devices(devices, plan=None, *, visible_count=None):
-    inherited = os.environ.get("CUDA_VISIBLE_DEVICES")
-    if visible_count is None:
-        import torch
+VISIBLE_ENV = {"cuda": "CUDA_VISIBLE_DEVICES", "npu": "ASCEND_RT_VISIBLE_DEVICES"}
 
-        visible_count = torch.cuda.device_count()
-    allocated = inherited.split(",") if inherited is not None else None
-    defaults = allocated if allocated is not None else [str(index) for index in range(visible_count)]
-    selected = list(devices) if devices else defaults[:len(SCALED_ARMS)]
-    token_pattern = r"(?:0|[1-9][0-9]*|(?:GPU|MIG)-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})"
-    if not selected or any(not re.fullmatch(token_pattern, token, re.IGNORECASE) for token in selected):
-        raise ValueError("Supply visible CUDA GPU indices or GPU/MIG UUIDs.")
-    if any(token.isdecimal() for token in selected) and not all(token.isdecimal() for token in selected):
-        raise ValueError("Use either indices or UUIDs throughout to avoid aliases for the same GPU.")
-    if len(set(selected)) != len(selected):
-        raise ValueError("GPU tokens must be unique so each active arm has a different device.")
-    if (len(selected) > min(visible_count, len(SCALED_ARMS))
-            or (allocated is not None and not set(selected).issubset(allocated))
-            or (allocated is None and any(token.isdecimal() and int(token) >= visible_count for token in selected))):
-        raise ValueError("Requested GPU tokens do not fit the active CUDA allocation.")
-    if plan is not None:
+
+def _parallel_backend(plan=None):
+    """The accelerator that --devices tokens address. CPU is not a valid lane."""
+    if plan is not None and "config_path" in plan:
         cfg = load_config(plan["config_path"])
         for section in ("train", "target"):
             configured = (cfg.get(section) or {}).get("device")
-            if configured is not None and str(configured).lower() not in ("cuda", "cuda:0"):
-                raise ValueError("Parallel stages each expose one GPU as cuda:0; configure train and target accordingly.")
+            if configured:
+                kind = runtime.device_type(configured)
+                if kind not in VISIBLE_ENV:
+                    raise ValueError("Parallel P0 stages require a CUDA or NPU training device.")
+                return kind
+    for kind, name in VISIBLE_ENV.items():
+        if name in os.environ:
+            return kind
+    if runtime.cuda_available():
+        return "cuda"
+    if runtime.npu_available():
+        return "npu"
+    return "cuda"
+
+
+def _visible_device_count(kind, visible_count):
+    if visible_count is not None:
+        return visible_count
+    if kind == "npu":
+        import torch
+
+        return torch.npu.device_count() if runtime.npu_available() else 0
+    import torch
+
+    return torch.cuda.device_count()
+
+
+def _lane_environments(devices, plan=None):
+    """Export one accelerator per lane using the backend the plan was dispatched on.
+
+    ``_parallel_devices`` already validated the plan config; if a caller stubbed
+    it (tests or custom dispatchers) fall back to the exported allocation.
+    """
+    try:
+        env_name = VISIBLE_ENV[_parallel_backend(plan)]
+    except (FileNotFoundError, KeyError, ValueError):
+        env_name = VISIBLE_ENV["npu" if "ASCEND_RT_VISIBLE_DEVICES" in os.environ else "cuda"]
+    return [{**os.environ, env_name: token} for token in devices]
+
+
+def _parallel_devices(devices, plan=None, *, visible_count=None):
+    kind = _parallel_backend(plan)
+    env_name = VISIBLE_ENV[kind]
+    inherited = os.environ.get(env_name)
+    visible_count = _visible_device_count(kind, visible_count)
+    allocated = inherited.split(",") if inherited is not None else None
+    defaults = allocated if allocated is not None else [str(index) for index in range(visible_count)]
+    selected = list(devices) if devices else defaults[:len(SCALED_ARMS)]
+    uuid = r"|(?:GPU|MIG)-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}" if kind == "cuda" else ""
+    token_pattern = rf"(?:0|[1-9][0-9]*{uuid})"
+    if not selected or any(not re.fullmatch(token_pattern, token, re.IGNORECASE) for token in selected):
+        suffix = " indices or GPU/MIG UUIDs." if kind == "cuda" else f" {kind.upper()} indices."
+        raise ValueError(f"Supply visible{suffix}")
+    if any(token.isdecimal() for token in selected) and not all(token.isdecimal() for token in selected):
+        raise ValueError(f"Use either indices or UUIDs throughout to avoid aliases for the same {kind} device.")
+    if len(set(selected)) != len(selected):
+        raise ValueError(f"{kind.upper()} tokens must be unique so each active arm has a different device.")
+    if (len(selected) > min(visible_count, len(SCALED_ARMS))
+            or (allocated is not None and not set(selected).issubset(allocated))
+            or (allocated is None and any(token.isdecimal() and int(token) >= visible_count for token in selected))):
+        raise ValueError(f"Requested tokens do not fit the active {kind.upper()} allocation.")
+    if plan is not None and "config_path" in plan:
+        cfg = load_config(plan["config_path"])
+        for section in ("train", "target"):
+            configured = (cfg.get(section) or {}).get("device")
+            if configured is None:
+                continue
+            text = str(configured).strip().lower()
+            index = text.split(":", 1)[1] if ":" in text else None
+            if runtime.device_type(text) != kind or index not in (None, "0"):
+                raise ValueError(
+                    f"Parallel stages each expose one {kind} device; configure train and target "
+                    f"as {kind} or {kind}:0."
+                )
     return selected
 
 
@@ -440,7 +502,7 @@ def _evaluate_arm(work, plan, arm, env):
 
 
 def run_all(work, devices=(), *, evaluate=False, arms=()):
-    """Run independent arms on allocated GPUs with shared preparation and stage receipts."""
+    """Run independent arms on allocated accelerators with shared preparation and stage receipts."""
     selected_arms = tuple(arms) if arms else tuple(SCALED_ARMS)
     if len(set(selected_arms)) != len(selected_arms) or any(arm not in SCALED_ARMS for arm in selected_arms):
         raise ValueError("Select distinct scaled P0 arms.")
@@ -450,7 +512,7 @@ def run_all(work, devices=(), *, evaluate=False, arms=()):
     if "evaluation_stages" not in plan:
         raise ValueError("Parallel dispatch needs a scaled P0 plan.")
     devices = _parallel_devices(devices, plan)
-    environments = [{**os.environ, "CUDA_VISIBLE_DEVICES": token} for token in devices]
+    environments = _lane_environments(devices, plan)
     with (work / ".dispatch.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if not (work / "random-init.pt").is_file():
@@ -569,7 +631,8 @@ def _verified_training(work, plan, arm):
                 for row in rows for item in row["micro_batches"] if item.get("supervised_reference_slots", 0) > 0]
     supervised_ids = {row[0] for row in workload}
     count = len(supervised_ids)
-    if count < MIN_TRAIN or [row["step"] for row in rows] != list(range(1, plan["steps"] + 1)):
+    min_train_rows = int(plan.get("min_train_rows", MIN_TRAIN))
+    if count < min_train_rows or [row["step"] for row in rows] != list(range(1, plan["steps"] + 1)):
         raise ValueError(f"The {arm} arm recorded {count:,} distinct supervised training rows in {len(rows):,} updates.")
     references = {row["id"]: row for row in read_jsonl(plan["train_rows_path"])}
     if supervised_ids - references.keys() or not all(_source_coverage(references[key] for key in supervised_ids).values()):
@@ -813,6 +876,8 @@ def main():
     for name in ("config", "train", *PANELS, "work"):
         create.add_argument(f"--{name}", type=Path, required=True)
     create.add_argument("--steps", type=int)
+    create.add_argument("--min-train-rows", type=int, default=MIN_TRAIN,
+                        help="Supervised-reference floor; lower only for an explicitly declared reduced campaign.")
     create.add_argument("--scaled", action="store_true", help="Launch the full-context and attention top-k matrix.")
     create.add_argument("--grad-accumulation-steps", type=int)
     create.add_argument("--anchors", type=int)
@@ -839,7 +904,8 @@ def main():
     execute.add_argument("--resume", action="store_true")
     parallel = sub.add_parser("run-all", help="Run scaled P0 arms in parallel, binding one GPU per active arm.")
     parallel.add_argument("--work", type=Path, required=True)
-    parallel.add_argument("--devices", nargs="+", default=(), help="GPU tokens from the active CUDA allocation.")
+    parallel.add_argument("--devices", nargs="+", default=(),
+                          help="Accelerator tokens from the active CUDA/NPU allocation.")
     parallel.add_argument("--arms", nargs="+", choices=tuple(SCALED_ARMS), default=(),
                           help="Run only these scaled arms. Defaults to all four.")
     parallel.add_argument("--evaluate", action="store_true", help="Also evaluate final and reached milestone checkpoints.")

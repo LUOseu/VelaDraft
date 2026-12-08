@@ -17,7 +17,8 @@ import tempfile
 TOOLS = {
     name: [f"scripts/{name}.py"] for name in (
         "audit_native_verifier", "benchmark_native_visual_sglang", "benchmark_native_visual_vllm",
-        "benchmark_v2_training", "capture_video_features", "export_sglang_draft", "p0_time_to_quality",
+        "benchmark_shared_visual_generate", "benchmark_v2_training", "capture_video_features",
+        "export_sglang_draft", "p0_time_to_quality",
         "prepare_p0_assets", "run_p0_borrowed_pair", "run_p0_competitors", "train_visual_sharded",
     )
 }
@@ -121,6 +122,18 @@ def main():
         out.mkdir(parents=True, exist_ok=True)
         with (out / "doctor.json").open("w") as report:
             subprocess.run(command, stdout=report, check=True)
+        if device:
+            kind = device.split(":", 1)[0].strip().lower()
+            topo_command = {"npu": ["npu-smi", "info", "-t", "topo"],
+                            "cuda": ["nvidia-smi", "topo", "-m"]}.get(kind)
+            if topo_command is not None:
+                with (out / "topo.txt").open("w") as topo:
+                    try:
+                        subprocess.run(topo_command, stdout=topo, stderr=subprocess.STDOUT, check=True)
+                    except FileNotFoundError:
+                        topo.write(f"unavailable: {topo_command[0]} not found\n")
+                    except subprocess.CalledProcessError as error:
+                        topo.write(f"unavailable: {topo_command[0]} exited {error.returncode}\n")
         return
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     for table, stages in cases.items():

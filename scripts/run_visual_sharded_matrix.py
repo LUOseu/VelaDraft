@@ -22,15 +22,30 @@ FROZEN_METHOD = "query-exchange-frozen-kv"
 NATIVE_METHOD = "query-exchange-native-borrowed-kv"
 
 
-def preflight(ranks):
-    command = """import torch
+CUDA_PREFLIGHT = """import torch
 devices = torch.cuda.device_count()
 if devices < RANKS or not torch.distributed.is_nccl_available():
-    raise SystemExit(f'Require {RANKS} visible CUDA devices with NCCL, found {devices}')
+    raise SystemExit(f'Require RANKS visible CUDA devices with NCCL, found {devices}')
 for gpu in range(RANKS):
     print(gpu, torch.cuda.get_device_name(gpu), torch.cuda.mem_get_info(gpu))
-""".replace("RANKS", str(ranks))
-    subprocess.run([sys.executable, "-c", command], timeout=60, check=True)
+"""
+
+NPU_PREFLIGHT = """import torch
+from vlm_dflash import runtime
+if not runtime.npu_available():
+    raise SystemExit('Require a working torch_npu/CANN install for the HCCL matrix preflight')
+devices = torch.npu.device_count()
+if devices < RANKS or not runtime.distributed_backend_available('hccl'):
+    raise SystemExit(f'Require RANKS visible Ascend NPUs with HCCL, found {devices}')
+for npu in range(RANKS):
+    free, total = torch.npu.mem_get_info(npu)
+    print(npu, torch.npu.get_device_name(npu), free, total)
+"""
+
+
+def preflight(ranks, backend):
+    command = (NPU_PREFLIGHT if backend == "hccl" else CUDA_PREFLIGHT).replace("RANKS", str(ranks))
+    subprocess.run([sys.executable, "-c", command], cwd=ROOT, timeout=60, check=True)
 
 
 def sources(record):
@@ -67,7 +82,7 @@ def run_timed_training(command, env, log, seconds):
 def run_case(args, directory, length, record, method):
     context_ranks = 1 if method == "pure-dp" else args.ranks
     commands = ["-m", "torch.distributed.run", "--standalone", f"--nproc-per-node={args.ranks}",
-                "scripts/train_visual_sharded.py", "--backend", "nccl", "--context-parallel-size", str(context_ranks),
+                "scripts/train_visual_sharded.py", "--backend", args.backend, "--context-parallel-size", str(context_ranks),
                 "--draft-dtype", "bfloat16", "--steps", str(args.steps), "--anchors", str(args.anchors),
                 "--profile-phases", "--no-save-weights", "--save-state-every", str(args.save_state_every)]
     frozen_visual_kv = method == FROZEN_METHOD
@@ -141,7 +156,7 @@ def run_case(args, directory, length, record, method):
         report_path = output / "train_summary.json"
     report = read_json(report_path)
     data_ranks = args.ranks // context_ranks
-    if (report["backend"] != "nccl" or report["context_parallel_size"] != context_ranks
+    if (report["backend"] != args.backend or report["context_parallel_size"] != context_ranks
             or report["data_parallel_size"] != data_ranks or report.get("visual_exchange", "query") != exchange
             or report.get("frozen_visual_kv", False) != frozen_visual_kv
             or report.get("native_borrowed_kv", False) != native_borrowed_kv
@@ -183,7 +198,7 @@ def run_case(args, directory, length, record, method):
 
 
 def run(args):
-    preflight(args.ranks)
+    preflight(args.ranks, args.backend)
     root = args.out.resolve()
     root.mkdir(parents=True, exist_ok=True)
     print(f"{root}: {disk_usage(root).free / 2**30:.2f} GiB available for reports and rolling checkpoints", flush=True)
@@ -211,6 +226,7 @@ def run(args):
             "timing_scope": "Supervised slots over synchronized full training updates, including input loading and "
                             "optimizer work. Pure DP consumes one reference per rank per update.",
             "world_size": args.ranks,
+            "backend": args.backend,
             "methods": results,
         })
         return int(any(receipt["returncode"] for method in results.values() for receipt in method.values()))
@@ -221,6 +237,8 @@ if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--ranks", required=True, type=int)
+    parser.add_argument("--backend", choices=("nccl", "hccl"), default="nccl",
+                        help="NCCL on CUDA or HCCL on Ascend NPU")
     parser.add_argument("--anchors", type=int, default=64)
     parser.add_argument("--steps", type=int, default=8)
     parser.add_argument("--save-state-every", type=int, default=2)

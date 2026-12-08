@@ -42,8 +42,10 @@ def measure(command, *, cwd, receipt_path, gpu_count, artifact_dir=None, artifac
         baseline = _observed_artifacts(artifact_dir, artifact_pattern) if artifact_dir is not None else {}
         start = time.monotonic()
         attempt = {"command": command, "gpu_count": gpu_count, "wall_seconds": 0.0, "returncode": None, "artifacts": {}}
-        if env is not None and "CUDA_VISIBLE_DEVICES" in env:
-            attempt["cuda_visible_devices"] = env["CUDA_VISIBLE_DEVICES"]
+        if env is not None:
+            for name in ("CUDA_VISIBLE_DEVICES", "ASCEND_RT_VISIBLE_DEVICES"):
+                if name in env:
+                    attempt[name.lower()] = env[name]
         receipt["attempts"].append(attempt)
         write_json(receipt_path, receipt)
         last_write = start
