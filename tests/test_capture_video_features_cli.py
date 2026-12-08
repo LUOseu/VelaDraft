@@ -1,6 +1,8 @@
 import json
+from contextlib import contextmanager
 from shutil import which
 import subprocess
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
@@ -80,6 +82,87 @@ def test_vision_rope_chunks_match_native_strided_bf16_with_tail():
     assert lengths == [4, 4, 3]
     for actual, native in zip(result, expected, strict=True):
         torch.testing.assert_close(actual, native, rtol=0, atol=0)
+
+
+def test_capture_applies_chunked_vision_rope_during_generate_reference(tmp_path):
+    from scripts import capture_video_features as cli
+
+    frames, meta = write_frames(tmp_path, [0.11, 0.73, 1.7, 2.43])
+    cfg_path = tmp_path / "cfg.yaml"
+    cfg_path.write_text("capture:\n  dtype: bfloat16\n")
+    contract_path = tmp_path / "contract.json"
+    contract_path.write_text(json.dumps({
+        "target": {"model_fingerprint": "f" * 64},
+        "tokens": {"image_token_id": 151655},
+        "text": {"vocab_size": 152000, "hidden_size": 4},
+        "capture": {"layer_ids": [0]},
+    }))
+    out_dir = tmp_path / "capture_out"
+
+    active_chunks = []
+    observed = {}
+
+    @contextmanager
+    def record_chunked_rope(chunk_rows):
+        active_chunks.append(chunk_rows)
+        try:
+            yield
+        finally:
+            active_chunks.pop()
+
+    class FakeModel:
+        config = SimpleNamespace(
+            model_type="qwen3_vl",
+            video_token_id=151656,
+            text_config=SimpleNamespace(max_position_embeddings=1024),
+        )
+
+        def generate(self, **kwargs):
+            observed["generate_reference"] = list(active_chunks)
+            return torch.cat((kwargs["input_ids"], torch.tensor([[11, 12]], dtype=torch.long)), dim=1)
+
+    fake_processor = SimpleNamespace(video_processor=SimpleNamespace(merge_size=2), tokenizer=object())
+
+    def fake_encode_video(processor, pixels, media, question):
+        return {
+            "input_ids": torch.tensor([[1, 151656, 151656, 2]], dtype=torch.long),
+            "attention_mask": torch.ones((1, 4), dtype=torch.long),
+            "pixel_values_videos": torch.zeros((8, 4), dtype=torch.bfloat16),
+            "video_grid_thw": torch.tensor([[2, 2, 2]], dtype=torch.long),
+            "mm_token_type_ids": torch.tensor([[0, 2, 2, 0]], dtype=torch.long),
+        }
+
+    def fake_forward_and_capture(model, inputs, full_ids, layers, image_id, dtype, **kwargs):
+        observed["capture_features"] = list(active_chunks)
+        seq = full_ids.numel()
+        return {
+            "input_ids": full_ids,
+            "hidden": torch.ones((seq, 4), dtype=torch.bfloat16),
+            "position3": torch.arange(seq, dtype=torch.int32).repeat(3, 1),
+            "n_video_tokens": 2,
+            "video_spans": [[1, 2]],
+            "image_span": [1, 2],
+        }
+
+    args = SimpleNamespace(
+        config=cfg_path, contract=contract_path, frames=frames, media_metadata=meta, frame_count=2,
+        question="Describe the clip.", new_tokens=8, reference=None, target_head=None,
+        store_final_hidden=False, hidden_capture="selected", borrowed_visual_layers=None,
+        borrowed_visual_shards=4, summary_only=True, vision_rope_chunk_rows=4096,
+        device="cpu", out=out_dir,
+    )
+    with (
+        patch.object(cli, "load_target", return_value=(FakeModel(), fake_processor)),
+        patch.object(cli, "encode_video", side_effect=fake_encode_video),
+        patch.object(cli, "forward_and_capture", side_effect=fake_forward_and_capture),
+        patch.object(cli, "chunked_vision_rope", side_effect=record_chunked_rope),
+        patch.object(cli, "contract_capture_layer_ids", return_value=[0]),
+    ):
+        cli.capture(args)
+
+    assert observed == {"generate_reference": [4096], "capture_features": [4096]}
+    summary = json.loads((out_dir / "capture_summary.json").read_text())
+    assert summary["vision_rope_chunk_rows"] == 4096
 
 
 @pytest.mark.skipif(not which("ffmpeg") or not which("ffprobe"), reason="requires FFmpeg")
