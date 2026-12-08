@@ -93,8 +93,9 @@ def shared_visual_kv_attention(query, key_pages, value_pages, visual_slot_ids, l
     the fixed-shape metadata on the device and zeros a malformed request. Warm up
     before capture, retain all input storage, and update slot/mask buffers in place.
     Optional contiguous ``out`` uses caller-owned memory and must not alias inputs.
-    CUDA ``active_widths`` supplies the shared [visual, local] lengths in a
-    device tensor when those axes have fixed storage capacity.
+    ``active_widths`` supplies the shared [visual, local] lengths in a device
+    tensor when those axes have fixed storage capacity. Ascend NPU uses the exact
+    FP32 reference path; the Triton pager remains CUDA-only.
     """
     return _shared_visual_kv_attention(
         query, key_pages, value_pages, visual_slot_ids, local_key, local_value,
@@ -132,17 +133,18 @@ def _shared_visual_kv_attention(query, key_pages, value_pages, visual_slot_ids, 
             raise ValueError("visual_lse_bias must be floating point [Hq]")
         inputs += (visual_lse_bias,)
     if active_widths is not None:
-        if (not q.is_cuda or active_widths.shape != (2,) or active_widths.dtype != torch.int32
-                or not active_widths.is_contiguous()):
-            raise ValueError("active_widths must be a contiguous CUDA int32 [2] tensor")
+        if (q.device.type not in ("cuda", "npu") or active_widths.shape != (2,)
+                or active_widths.dtype != torch.int32 or not active_widths.is_contiguous()):
+            raise ValueError("active_widths must be a contiguous CUDA/NPU int32 [2] tensor")
         inputs += (active_widths,)
     if any(t.device != q.device for t in inputs) or any(t.dtype != q.dtype for t in (pk, pv, lk, lv)):
         raise ValueError("query and KV must share dtype; all inputs must share device")
-    if q.device.type not in ("cpu", "cuda") or not q.is_floating_point():
-        raise ValueError("shared visual KV supports floating point on CPU or NVIDIA CUDA")
-    if q.is_cuda and (torch.version.hip is not None or dim > 256 or
-                      q.dtype not in (torch.float16, torch.bfloat16, torch.float32)):
-        raise ValueError("CUDA shared visual KV supports dense fp16/bf16/fp32 pages and head dimension <= 256")
+    if q.device.type not in ("cpu", "cuda", "npu") or not q.is_floating_point():
+        raise ValueError("shared visual KV supports floating point on CPU, NVIDIA CUDA or Ascend NPU")
+    if q.device.type in ("cuda", "npu") and (torch.version.hip is not None or dim > 256 or
+                                            q.dtype not in (torch.float16, torch.bfloat16, torch.float32)):
+        raise ValueError(f"{q.device.type.upper()} shared visual KV supports dense fp16/bf16/fp32 pages "
+                         "and head dimension <= 256")
     if torch.is_grad_enabled() and any(t.requires_grad for t in inputs):
         raise ValueError("shared visual KV is an inference primitive; use torch.inference_mode() for trainable inputs")
     if scale is None:
@@ -171,6 +173,9 @@ def _shared_visual_kv_attention(query, key_pages, value_pages, visual_slot_ids, 
         if q.is_cuda:
             with torch.cuda.device(q.device):
                 capturing = torch.cuda.is_current_stream_capturing()
+        elif q.device.type == "npu":
+            check = getattr(torch.npu, "is_current_stream_capturing", None)
+            capturing = bool(check()) if callable(check) else False
         if not capturing and not bool(valid.all()):
             raise ValueError("visual slot IDs must be unique, in range or -1 padding and active widths must fit capacity")
     visual_out = torch.empty_like(out) if return_components else None

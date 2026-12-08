@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib
 import os
 from copy import deepcopy
 from importlib import metadata
@@ -220,8 +221,22 @@ def _health(tokenizer, tokens):
     }
 
 
+def _import_engine(engine):
+    """Import an inference engine with an actionable failure for blocked lanes."""
+    try:
+        return importlib.import_module(engine)
+    except ImportError as error:
+        raise RuntimeError(
+            f"The {engine} engine cannot be imported ({type(error).__name__}: {error}). "
+            "Native audit lanes require a working SGLang/vLLM deployment; on Ascend NPU these engines are "
+            "BLOCKED/PENDING under the evaluation protocol, so record the lane as blocked rather than "
+            "falling back to another backend."
+        ) from error
+
+
 def _vllm_rows(args, value, items, target, draft, report):
-    from vllm import LLM, SamplingParams
+    vllm = _import_engine("vllm")
+    LLM, SamplingParams = vllm.LLM, vllm.SamplingParams
 
     fp32 = args.mode == "vllm-fp32"
     options = vllm_options(value, target, draft, mode=args.mode)
@@ -283,8 +298,8 @@ def _vllm_rows(args, value, items, target, draft, report):
 
 
 def _sglang_rows(args, value, items, target, draft, report):
-    import sglang
-    from sglang.srt.managers.io_struct import GenerateReqInput
+    sglang = _import_engine("sglang")
+    GenerateReqInput = _import_engine("sglang.srt.managers.io_struct").GenerateReqInput
 
     options = {
         "model_path": str(target), "dtype": "bfloat16", "tp_size": 1, "max_running_requests": 1,
@@ -389,6 +404,11 @@ def _engine_sources(engine):
     else:
         paths = ["srt/entrypoints/engine.py", "srt/managers/tokenizer_manager.py", "srt/speculative/dflash_worker_v2.py"]
     package = find_spec(engine)
+    if package is None or package.origin is None:
+        raise RuntimeError(
+            f"The {engine} engine sources are unavailable, so its native audit lane cannot be audited. "
+            "Install the engine or record this lane as BLOCKED (SGLang/vLLM Ascend lanes are PENDING)."
+        )
     root = Path(package.origin).parent
     return {name: sha256_file(root / name) for name in paths}
 

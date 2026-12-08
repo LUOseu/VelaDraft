@@ -170,8 +170,6 @@ def validate_runtime_config(cfg: dict, *, require_devices: bool = False) -> None
     # Raises for an unknown backend before any expensive stage starts.
     model_attention_implementation(drafter.get("attention_backend", "flex_attention"))
     requested = str(drafter.get("attention_backend", "flex_attention"))
-    if requested == "vela_attn" and device_type(train_device) == "npu":
-        raise ValueError("vela_attn supports NVIDIA CUDA and a CPU correctness reference")
     if requested == "vela_attn" and drafter.get("attention_memory_budget_gb") not in (None, "", 0, 0.):
         raise ValueError("attention_memory_budget_gb models dense or chunked SDPA; measure vela_attn with allocator peaks instead")
     if requested == "flex_attention" and device_type(train_device) == "npu":

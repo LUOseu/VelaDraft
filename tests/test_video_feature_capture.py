@@ -58,6 +58,32 @@ def test_qwen3vl_ragged_video_capture_matches_native_mrope_and_individual_featur
         torch.testing.assert_close(record["final_hidden"], single["final_hidden"])
 
 
+@torch.inference_mode()
+def test_qwen3vl_image_borrowed_capture_matches_text_taps_and_native_kv_layout():
+    model = _tiny_model()
+    row = _prepared([61, 60, 60, 60, 60, 62, 5], [9, 10])
+    layers = [0, 2]
+    record = forward_and_capture(
+        model, row["inputs"], row["full_ids"], layers, 60, torch.float32, merge_size=2,
+        hidden_capture="selected", borrowed_visual_layers=layers,
+    )
+    full = forward_and_capture(
+        model, row["inputs"], row["full_ids"], layers, 60, torch.float32, merge_size=2,
+        hidden_capture="selected",
+    )
+    visual = row["full_ids"].eq(60).nonzero().flatten()
+    text = row["full_ids"].ne(60).nonzero().flatten()
+    assert record["visual_positions"].tolist() == visual.tolist()
+    assert record["text_positions"].tolist() == text.tolist()
+    assert set(record["visual_kv"]) == set(layers)
+    key = record["visual_kv"][layers[0]][0]
+    text_cfg = model.config.text_config
+    assert key.shape == (visual.numel(), text_cfg.num_key_value_heads, text_cfg.head_dim)
+    assert record["text_hidden"].shape == (text.numel(), text_cfg.hidden_size * len(layers))
+    assert torch.isfinite(key).all() and torch.isfinite(record["text_hidden"]).all()
+    torch.testing.assert_close(record["text_hidden"], full["hidden"].index_select(0, text), rtol=0, atol=0)
+
+
 def test_video_probe_ranks_video_placeholder_positions():
     model = _tiny_model()
     row = _video_row(2)

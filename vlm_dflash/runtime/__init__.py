@@ -15,10 +15,12 @@ import random
 import re
 import sys
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Iterable
 
 import torch
+from torch import distributed as dist
 
 _DEVICE_RE = re.compile(r"^(?P<type>[a-zA-Z]+)(?::(?P<index>\d+))?$")
 
@@ -172,6 +174,50 @@ def synchronize_devices(devices: Iterable[str | torch.device]) -> None:
         synchronize(device)
 
 
+def default_distributed_backend(device: str | torch.device | None = None) -> str:
+    """The collective backend matching this device: nccl, hccl or gloo.
+
+    With no device, prefer an available accelerator and fall back to gloo.
+    Importing this module never imports ``torch_npu``; an NPU is probed only
+    when it is explicitly selected or when no CUDA device is visible.
+    """
+    kind = device_type(device) if device is not None else None
+    if kind == "npu":
+        return "hccl"
+    if kind == "cuda":
+        return "nccl"
+    if kind == "cpu":
+        return "gloo"
+    if cuda_available():
+        return "nccl"
+    if npu_available():
+        return "hccl"
+    return "gloo"
+
+
+def distributed_backend_available(backend: str) -> bool:
+    """Whether ``torch.distributed`` can initialise the named backend."""
+    if not dist.is_available():
+        return False
+    name = str(backend).lower()
+    if name == "gloo":
+        return bool(dist.is_gloo_available())
+    if name == "nccl":
+        return bool(dist.is_nccl_available())
+    if name == "hccl":
+        if not npu_available():
+            return False
+        checker = getattr(dist, "is_hccl_available", None)
+        if callable(checker):
+            return bool(checker())
+        try:
+            dist.Backend(name)
+        except Exception:
+            return False
+        return True
+    return False
+
+
 def _api_for(device: str | torch.device):
     kind = device_type(device)
     if kind == "cuda":
@@ -242,6 +288,96 @@ def device_name(device: str | torch.device) -> str | None:
         return str(function(device))
     except Exception:
         return None
+
+
+def _accelerator_api(device: str | torch.device, *, purpose: str):
+    api = _api_for(device)
+    if api is None or device_type(device) == "cpu":
+        raise DeviceResolutionError(
+            f"{purpose} requires a CUDA or NPU device, got {device!r}."
+        )
+    return api
+
+
+def create_stream(device: str | torch.device):
+    """Create a stream on an accelerator device (``torch.cuda`` or ``torch.npu``)."""
+    resolved = torch.device(device)
+    api = _accelerator_api(resolved, purpose="create_stream")
+    with api.device(resolved):
+        try:
+            return api.Stream(device=resolved)
+        except TypeError:
+            return api.Stream()
+
+
+def current_stream(device: str | torch.device):
+    resolved = torch.device(device)
+    return _accelerator_api(resolved, purpose="current_stream").current_stream(resolved)
+
+
+@contextmanager
+def stream_context(device: str | torch.device, stream):
+    """Run the enclosed section on ``stream`` of ``device``."""
+    resolved = torch.device(device)
+    api = _accelerator_api(resolved, purpose="stream_context")
+    if stream is None:
+        yield
+        return
+    with api.device(resolved), api.stream(stream):
+        yield
+
+
+def synchronize_stream(device: str | torch.device, stream) -> None:
+    if stream is None:
+        synchronize(device)
+        return
+    stream.synchronize()
+
+
+def create_event(device: str | torch.device, enable_timing: bool = True):
+    """Create a timing-capable event on an accelerator device."""
+    resolved = torch.device(device)
+    api = _accelerator_api(resolved, purpose="create_event")
+    with api.device(resolved):
+        return api.Event(enable_timing=enable_timing)
+
+
+def max_memory_reserved(device: str | torch.device) -> int | None:
+    api = _api_for(device)
+    function = getattr(api, "max_memory_reserved", None) if api is not None else None
+    if function is None:
+        return None
+    try:
+        return int(function(device))
+    except Exception:
+        return None
+
+
+def get_rng_state(device: str | torch.device):
+    """Current accelerator RNG state, or None when the backend has no such API."""
+    api = _api_for(device)
+    function = getattr(api, "get_rng_state", None) if api is not None else None
+    if function is None:
+        return None
+    try:
+        return function(device)
+    except Exception:
+        return None
+
+
+def set_rng_state(state, device: str | torch.device) -> bool:
+    """Restore an accelerator RNG state; returns False when it cannot be applied."""
+    if state is None:
+        return False
+    api = _api_for(device)
+    function = getattr(api, "set_rng_state", None) if api is not None else None
+    if function is None:
+        return False
+    try:
+        function(state, device)
+    except Exception:
+        return False
+    return True
 
 
 @dataclass
@@ -456,14 +592,21 @@ __all__ = [
     "TimingRun",
     "accelerator_devices",
     "capture_rng_state",
+    "create_event",
+    "create_stream",
     "cuda_available",
+    "current_stream",
+    "default_distributed_backend",
     "device_memory_info",
     "device_name",
     "device_report",
     "device_type",
+    "distributed_backend_available",
     "ensure_runtime_device",
     "environment_report",
+    "get_rng_state",
     "max_memory_allocated",
+    "max_memory_reserved",
     "memory_allocated",
     "npu_available",
     "package_version",
@@ -473,6 +616,9 @@ __all__ = [
     "resolve_device",
     "restore_rng_state",
     "seed_all",
+    "set_rng_state",
+    "stream_context",
     "synchronize",
     "synchronize_devices",
+    "synchronize_stream",
 ]

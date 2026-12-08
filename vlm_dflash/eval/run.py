@@ -240,6 +240,10 @@ def run_checkpoints(
     all_results, equivalence_runs, per_sample_rows = {}, {}, []
     for checkpoint_name in checkpoint_names:
         draft, checkpoint_metadata = algorithm.load_decoder(run_dir / "train" / checkpoint_name)
+        if runtime.device_type(device) == "npu":
+            draft_cfg = getattr(draft, "config", None)
+            if getattr(draft_cfg, "_attn_implementation", None) == "flex_attention":
+                draft_cfg._attn_implementation = "sdpa"
         draft.to(device=device, dtype=draft_dtype)
         draft.eval()
         samples, equivalent_flags = [], []
@@ -539,6 +543,10 @@ def _run_parallel_diagnostic(
     from .equivalence import cut_at_first_stop
 
     draft, _ = algorithm.load_decoder(run_dir / "train" / eval_cfg_checkpoint(cfg))
+    if runtime.device_type(model.device) == "npu":
+        draft_cfg = getattr(draft, "config", None)
+        if getattr(draft_cfg, "_attn_implementation", None) == "flex_attention":
+            draft_cfg._attn_implementation = "sdpa"
     draft.to(model.device, dtype=torch.bfloat16)
     draft.eval()
     mismatches = []
