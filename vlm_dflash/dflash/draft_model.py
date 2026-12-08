@@ -503,7 +503,8 @@ class Qwen3DFlashAttention(nn.Module):
             backend_info = {"requested_backend": "hf_shared_visual_kv",
                             "effective_backend": ("frozen_visual_shard" if getattr(borrowed_visual_kv, "frozen_prefix", None) is not None else
                                                   "gathered_sdpa" if borrowed_visual_kv.materialize_reference else
-                                                  "shared_visual_triton" if q.is_cuda else "shared_visual_cpu"),
+                                                  "shared_visual_triton" if q.is_cuda else
+                                                  "shared_visual_npu" if q.device.type == "npu" else "shared_visual_cpu"),
                             "chunks": 0, "activation_checkpointing": False, "fallback_reason": None}
             if self.pavb is not None:
                 if borrowed_visual_kv.materialize_reference and borrowed_visual_kv.frozen_prefix is None:
@@ -2155,7 +2156,7 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
                 "parallel",
                 past_key_values_target.get_seq_length(),
             )
-            acceptance_length = (round_block_ids[:, 1:] == posterior[:, :-1]).cumprod(dim=1).sum(dim=1)[0].item()
+            acceptance_length = (round_block_ids[:, 1:] == posterior[:, :-1]).long().cumprod(dim=1).sum(dim=1)[0].item()
             verified_target_hidden = extract_context_feature(output.hidden_states, self.target_layer_ids)
 
             min_decision_margin = float("inf")

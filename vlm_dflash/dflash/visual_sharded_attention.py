@@ -10,6 +10,71 @@ from torch.distributed.nn import functional as dist_nn
 from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
+_NATIVE_COLLECTIVE_BACKENDS = ("nccl", "hccl")
+
+# Measured on 910B3 at 128K visual rows: 16K-row chunks cut the fused state to
+# 192 ms forward + 780 ms backward with a 7.7 GiB peak, versus 44x longer and
+# 15 GiB at the 256-row CUDA default (the number of autograd chunk states, not
+# the chunk itself, drives the memory).
+NPU_VISUAL_CHUNK_ROWS = 16384
+
+
+def _group_backend(group) -> str:
+    try:
+        return str(dist.get_backend(group)).lower()
+    except Exception:
+        return ""
+
+
+def _uses_native_collectives(group) -> bool:
+    return _group_backend(group) in _NATIVE_COLLECTIVE_BACKENDS and hasattr(dist, "all_gather_into_tensor")
+
+
+class _GatherInto(torch.autograd.Function):
+    """Differentiable all-gather with a native reduce-scatter backward."""
+
+    @staticmethod
+    def forward(ctx, local, group):
+        world = dist.get_world_size(group)
+        gathered = local.new_empty((world, *local.shape))
+        dist.all_gather_into_tensor(gathered, local.contiguous(), group=group)
+        ctx.group = group
+        ctx.rank = dist.get_rank(group)
+        return gathered
+
+    @staticmethod
+    def backward(ctx, gradients):
+        local = torch.empty_like(gradients[ctx.rank])
+        dist.reduce_scatter_tensor(local, gradients.contiguous(), group=ctx.group)
+        return local, None
+
+
+class _ReduceScatterSum(torch.autograd.Function):
+    """Differentiable native reduce-scatter (SUM) for NCCL and HCCL."""
+
+    @staticmethod
+    def forward(ctx, state, group):
+        world = dist.get_world_size(group)
+        out = torch.empty_like(state[0])
+        dist.reduce_scatter_tensor(out, state.contiguous(), group=group)
+        ctx.group = group
+        ctx.world = world
+        return out
+
+    @staticmethod
+    def backward(ctx, gradient):
+        gathered = torch.empty((ctx.world, *gradient.shape), dtype=gradient.dtype, device=gradient.device)
+        dist.all_gather_into_tensor(gathered, gradient.contiguous(), group=ctx.group)
+        return gathered, None
+
+
+def _reduce_scatter_owner(state, group, rank):
+    """Sum the first axis onto its owner, differentiating through the gather."""
+    if _uses_native_collectives(group):
+        return _ReduceScatterSum.apply(state, group)
+    # The caller only reaches this path when the world size exceeds one.
+    return dist_nn.all_reduce(state, group=group)[rank]
+
 
 def _attention_scores(query, key, visible, scale):
     world, heads, rows, dim = query.shape
@@ -55,8 +120,9 @@ class _GatheredShards(torch.autograd.Function):
     def backward(ctx, gradients):
         chunks = list(gradients.unbind())
         local = chunks[ctx.rank]
-        if dist.get_backend(ctx.group) == "nccl":
-            grad = dist_nn.reduce_scatter(torch.empty_like(local), chunks, group=ctx.group)
+        if _uses_native_collectives(ctx.group):
+            grad = torch.empty_like(local)
+            dist.reduce_scatter_tensor(grad, gradients.contiguous(), group=ctx.group)
         elif ctx.group is not None:
             # The Gloo all-to-all emulation assumes global source ranks.
             # Reduce within the subgroup and take the local owner's slice.
@@ -99,7 +165,10 @@ def _exchange_visual_kv(key, value, positions, group, world, rank, local_inputs)
     local = torch.stack((F.pad(key, (0, 0, 0, width - key.size(1))),
                          F.pad(value, (0, 0, 0, width - value.size(1)))))
     gathered = local.new_empty((world, *local.shape))
-    dist.all_gather(list(gathered.unbind()), local.detach(), group=group)
+    if _uses_native_collectives(group):
+        dist.all_gather_into_tensor(gathered, local.detach().contiguous(), group=group)
+    else:
+        dist.all_gather(list(gathered.unbind()), local.detach(), group=group)
     if 1 in modes:
         # Even a rank with a frozen shard must contribute the gradients from
         # its local queries to peers whose visual K/V are trainable. Register
@@ -110,7 +179,10 @@ def _exchange_visual_kv(key, value, positions, group, world, rank, local_inputs)
         gathered = _GatheredShards.apply(local, gathered, group, rank, dependency)
     local_positions = F.pad(positions, (0, width - positions.numel()))
     global_positions = positions.new_empty((world, width))
-    dist.all_gather(list(global_positions.unbind()), local_positions, group=group)
+    if _uses_native_collectives(group):
+        dist.all_gather_into_tensor(global_positions, local_positions.contiguous(), group=group)
+    else:
+        dist.all_gather(list(global_positions.unbind()), local_positions, group=group)
     packed = torch.cat([shard[:, :, :length] for shard, length in zip(gathered, lengths, strict=True)], dim=2)
     positions = torch.cat([shard[:length] for shard, length in zip(global_positions, lengths, strict=True)])
     return packed[0], packed[1], positions
@@ -270,10 +342,18 @@ def visual_sharded_attention(
         all_cutoffs = cutoff.new_empty((world, width))
         # The packed collective inputs stay live, and neither output is read
         # before both Work handles have completed on the caller's stream.
+        native = _uses_native_collectives(group)
         with ExitStack() as exchanges:
-            query_work = dist.all_gather(list(all_queries.unbind()), padded.detach(), group=group, async_op=True)
+            if native:
+                query_work = dist.all_gather_into_tensor(all_queries, padded.detach().contiguous(),
+                                                         group=group, async_op=True)
+            else:
+                query_work = dist.all_gather(list(all_queries.unbind()), padded.detach(), group=group, async_op=True)
             exchanges.callback(query_work.wait)
-            cutoff_work = dist.all_gather(list(all_cutoffs.unbind()), cutoff, group=group, async_op=True)
+            if native:
+                cutoff_work = dist.all_gather_into_tensor(all_cutoffs, cutoff, group=group, async_op=True)
+            else:
+                cutoff_work = dist.all_gather(list(all_cutoffs.unbind()), cutoff, group=group, async_op=True)
             exchanges.callback(cutoff_work.wait)
             private_key = local_key.to(precision)
             private_scores = _attention_scores(private_query, private_key, private_visibility, scale)
@@ -283,6 +363,9 @@ def visual_sharded_attention(
         all_queries, all_cutoffs = shared_query.unsqueeze(0), cutoffs.unsqueeze(0)
     use_fused = (fused_visual and query.is_cuda and torch.version.hip is None and precision == torch.float32
                  and query.size(-1) <= 256 and visual_positions.numel() > 0)
+    use_npu_fused = (fused_visual and query.device.type == "npu" and precision == torch.float32
+                     and query.size(-1) <= 256 and visual_positions.numel() > 0)
+    visual_out, visual_lse = None, None
     if use_fused:
         from ._visual_sharded_triton import cuda_visual_shard_state
 
@@ -290,8 +373,23 @@ def visual_sharded_attention(
         # kernel uses the native visual K/V dtype for Tensor Core operands.
         visual_out, visual_lse = cuda_visual_shard_state(all_queries, visual_key, visual_value, all_cutoffs,
                                                        visual_positions, scale)
-    else:
-        visual_out, visual_lse = None, None
+    elif use_npu_fused:
+        try:
+            from ._visual_sharded_npu import npu_visual_shard_state
+
+            # The gathered queries stay FP32 for the merge; the Ascend kernel
+            # only takes half precision, so hand it the K/V native dtype.
+            kernel_queries = all_queries if all_queries.dtype == visual_key.dtype else all_queries.to(
+                visual_key.dtype)
+            visual_out, visual_lse = npu_visual_shard_state(
+                kernel_queries, visual_key, visual_value, all_cutoffs, visual_positions, scale,
+                chunk_rows=max(chunk_rows, NPU_VISUAL_CHUNK_ROWS),
+            )
+        except RuntimeError:
+            # An unsupported shape/dtype or a torch_npu without the fused
+            # operator falls back to the exact chunked PyTorch path below.
+            visual_out = None
+    if visual_out is None:
         for key, value, pos in zip(
             visual_key.split(chunk_rows, dim=1),
             visual_value.split(chunk_rows, dim=1),
@@ -323,10 +421,8 @@ def visual_sharded_attention(
     global_peak = global_peak.masked_fill(global_peak == -torch.inf, 0)
     weights = (visual_lse - global_peak).exp()
     state = torch.cat((visual_out * weights[..., None], weights[..., None]), dim=-1)
-    if world > 1 and dist.get_backend(group) == "nccl":
-        owner = dist_nn.reduce_scatter(torch.empty_like(state[rank]), list(state.unbind()), group=group)
-    elif world > 1:
-        owner = dist_nn.all_reduce(state, group=group)[rank]
+    if world > 1:
+        owner = _reduce_scatter_owner(state, group, rank)
     else:
         owner = state[rank]
     normalizer = owner[:, :rows, -1]

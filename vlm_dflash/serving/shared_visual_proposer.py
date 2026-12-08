@@ -274,8 +274,7 @@ def _measure_round(draft, target, state, ids, anchor, mapping, slots, *, warmup,
         pair = {}
         for mode in (modes if repeat % 2 == 0 else reversed(modes)):
             runtime.synchronize(device)
-            if device.type == "cuda":
-                torch.cuda.reset_peak_memory_stats(device)
+            runtime.reset_peak_memory_stats(device)
             start = time.perf_counter()
             hidden = draft_with_borrowed_visual_kv(draft, target, state, ids, anchor, mapping, visual_slots=slots,
                                                   materialize_reference=mode == "gathered_sdpa")
@@ -284,8 +283,7 @@ def _measure_round(draft, target, state, ids, anchor, mapping, slots, *, warmup,
             runtime.synchronize(device)
             elapsed = (time.perf_counter() - start) * 1000
             if repeat >= 0:
-                pair[mode] = dict(wall_ms=elapsed, peak_allocated_bytes=(torch.cuda.max_memory_allocated(device)
-                                                                         if device.type == "cuda" else None))
+                pair[mode] = dict(wall_ms=elapsed, peak_allocated_bytes=runtime.max_memory_allocated(device))
             if repeat == 0:
                 snapshots[mode] = (hidden.float().cpu(), logits.float().cpu(), proposals.cpu())
             del hidden, logits, proposals

@@ -157,7 +157,8 @@ def _reference_ce_rows(ids, anchors, loss_mask, horizon):
     positions = anchors[:, None] + torch.arange(1, horizon + 1, device=ids.device)
     safe = positions.clamp(max=ids.size(1) - 1)
     present = (positions < ids.size(1)) & loss_mask.to(device=ids.device, dtype=torch.bool)[safe]
-    return ids[0, safe], present.cumprod(dim=-1).bool()
+    # NPU aclnnCumprod rejects bool inputs; int64 prefix products are identical.
+    return ids[0, safe], present.long().cumprod(dim=-1).bool()
 
 
 def _prefill(model, model_inputs, candidates, probe_config, priority, *, replay_anchors, hidden_layer_ids=None,
@@ -781,10 +782,14 @@ def _shared_training_device(cfg):
     target = (cfg.get("target") or {}).get("device") or train
 
     def placement(value):
-        device = torch.device(str(value).strip().lower())
+        # Parse the configured string without materialising a torch.device:
+        # building one for an NPU requires torch_npu to be imported first.
+        text = str(value).strip().lower()
+        kind = runtime.device_type(text)
+        index = text.split(":", 1)[1] if ":" in text else None
         # The runtime resolves an unspecified accelerator index to zero and
         # all CPU spellings to its single host device.
-        return device.type, 0 if device.type == "cpu" else device.index or 0
+        return kind, 0 if kind == "cpu" or index is None else int(index)
 
     if placement(train) != placement(target):
         raise ValueError(f"train.device={train} and target.device={target} must identify one device for the shared head.")

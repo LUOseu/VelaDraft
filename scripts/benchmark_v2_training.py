@@ -36,7 +36,7 @@ def main(argv=None):
     p.add_argument("--updates", type=int, default=50)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--profile-optimizer", action="store_true",
-                   help="record CUDA stream time for each complete FP32-master optimizer phase")
+                   help="record CUDA/NPU stream time for each complete FP32-master optimizer phase")
     p.add_argument("--set", action="append", default=[])
     args = p.parse_args(argv)
     if args.updates < 1 or args.warmup < 0:
@@ -76,16 +76,16 @@ def main(argv=None):
     gc.collect()
     args.out.mkdir(parents=True, exist_ok=False)
     device = torch.device(cfg["train"].get("device", "cuda:0"))
-    if args.profile_optimizer and device.type != "cuda":
-        p.error("--profile-optimizer requires a CUDA training device")
+    if args.profile_optimizer and device.type not in ("cuda", "npu"):
+        p.error("--profile-optimizer requires a CUDA or NPU training device")
     runtime.seed_all(args.seed)
     optimizer_events = []
     original_step = train._step_with_master_weights
 
     def timed_step(*args, **kwargs):
-        start = torch.cuda.Event(enable_timing=True)
-        end = torch.cuda.Event(enable_timing=True)
-        stream = torch.cuda.current_stream(device)
+        start = runtime.create_event(device)
+        end = runtime.create_event(device)
+        stream = runtime.current_stream(device)
         start.record(stream)
         norm = original_step(*args, **kwargs)
         end.record(stream)
@@ -127,7 +127,7 @@ def main(argv=None):
     }
     if optimizer_events:
         # The training loop synchronizes at the end of its measurement window.
-        report["optimizer_cuda_ms"] = [
+        report["optimizer_event_ms"] = [
             start.elapsed_time(end) for start, end in optimizer_events[args.warmup:]
         ]
     if int(cfg["train"].get("num_workers", 0)) == 0:

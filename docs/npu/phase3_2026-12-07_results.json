@@ -1,0 +1,141 @@
+{
+  "artifact": "npu-v2-phase3-results-v1",
+  "date": "2026-12-07",
+  "branch": "feat/npu-v2-hccl-and-operators",
+  "software": {
+    "cann": "9.0.0",
+    "torch": "2.10.0+cpu",
+    "torch_npu": "2.10.0",
+    "transformers": "5.12.1",
+    "python": "3.10.12",
+    "venv": "/opt/veladraft-env"
+  },
+  "hardware": {
+    "node_a": {"host": "ascend910b3-node-a", "npus": 8, "device": "Ascend910B3", "hbm_gib": 61.0},
+    "node_b": {"host": "ascend910b3-node-b", "npus": 4, "device": "Ascend910B3", "hbm_gib": 61.0},
+    "intra_node": "HCCS 113.08 GB/s bus at 8 ranks (64 MiB all-reduce, Phase 2c)"
+  },
+  "a1_production_scaling": {
+    "artifact": "runs/phase3/node_a_scaling/node_a_scaling.json",
+    "geometry": {"hidden_size": 4096, "intermediate_size": 12288, "layers": 5, "heads": 32, "kv_heads": 8, "head_dim": 128, "block_size": 16, "anchors": 64, "target_layers": [17, 25, 33]},
+    "steps": 2,
+    "status": "12/12 ok, boundaries: []",
+    "query_frozen_vs_kv": [
+      {"visual_rows": 16384, "query_s": 0.586, "kv_s": 0.334, "kv_speedup": 1.75, "query_peak_gib": 23.25, "kv_peak_gib": 23.25},
+      {"visual_rows": 32768, "query_s": 0.861, "kv_s": 0.320, "kv_speedup": 2.69, "query_peak_gib": 23.30, "kv_peak_gib": 23.30},
+      {"visual_rows": 65536, "query_s": 1.350, "kv_s": 0.367, "kv_speedup": 3.68, "query_peak_gib": 25.10, "kv_peak_gib": 23.40},
+      {"visual_rows": 131072, "query_s": 3.141, "kv_s": 0.558, "kv_speedup": 5.63, "query_peak_gib": 33.72, "kv_peak_gib": 23.58}
+    ],
+    "overlap_per_rank": {"gradient_overlapped_calls": 32, "gradient_all_reduce_calls": 42, "gradient_max_pack_bytes": 33554432, "contexts": [16384, 32768, 65536, 131072]},
+    "kv_per_rank": {"gradient_overlapped_calls": 0, "gradient_all_reduce_calls": 58},
+    "cp_mesh": [
+      {"visual_rows": 32768, "cp8_dp1_s": 0.861, "cp8_dp1_peak_gib": 23.30, "cp4_dp2_s": 1.695, "cp4_dp2_peak_gib": 25.47},
+      {"visual_rows": 65536, "cp8_dp1_s": 1.350, "cp8_dp1_peak_gib": 25.10, "cp4_dp2_s": 2.990, "cp4_dp2_peak_gib": 34.11}
+    ],
+    "finding": "KV-Exchange is 1.75-5.63x faster at one steady update; CP=8/DP=1 beats CP=4/DP=2 on both latency and peak HBM."
+  },
+  "a2_qwen3vl8b_pavb": {
+    "target": {"model": "Qwen3-VL-8B-Instruct", "fingerprint": "3925a38557fb5f5f21e0ee2b003a9bafe0ac452d8aac2e6ee702e2288b31a1ac"},
+    "capture": {
+      "artifact": "runs/phase3/q3vl8b_pavb/capture_images/capture_summary.json",
+      "device": "Ascend910B3", "dtype": "bfloat16", "samples": 48,
+      "borrowed_layer_ids": [17, 25, 33], "visual_shards": 8,
+      "capture_seconds_mean": 0.1962, "image_tokens": [72, 1024], "seq_tokens": [278, 2048],
+      "text_hidden_width": 12288, "peak_allocated_bytes": 17859706368,
+      "features_digest": "d7c01eb0559ab886eaf93e535e5b2c202b579d5ef41c6ab582574c1b9c35d654"
+    },
+    "training": {
+      "artifact": "runs/phase3/q3vl8b_pavb/train_npu8_sdpa/train_summary.json",
+      "backend": "hccl", "context_parallel_size": 8, "updates": 32,
+      "loss_first": 12.898, "loss_last": 7.454, "loss_min": 6.929,
+      "steady_update_seconds_median": 0.219, "first_update_seconds": 4.102,
+      "peak_allocated_gib_per_rank": 15.3, "supervised_slots_total": 13825,
+      "nan_or_inf": false
+    },
+    "export": {
+      "artifact": "runs/phase3/q3vl8b_pavb/hf_draft_sdpa.json",
+      "method": "dflash", "adapter": "qwen3_vl",
+      "trainable_parameters": 629179136, "safetensors_bytes": 2516720392,
+      "draft_layers": 3, "block_size": 8, "mask_token_id": 151669,
+      "target_layer_ids": [1, 17, 33], "attention_backend": "sdpa",
+      "training_attention_backend": "visual_sharded"
+    },
+    "cpu_check": {
+      "artifact": "runs/phase3/q3vl8b_pavb/hf_draft_sdpa/cpu_check.json",
+      "host": "macOS CPU (venv without torch_npu)", "python": "3.12.13", "torch": "2.10.0",
+      "torch_npu_imported": false, "torch_device_backend_autoload": "0",
+      "output_shape": [1, 16, 4096], "output_finite": true,
+      "output_abs_mean": 0.797072, "seconds": 9.234
+    }
+  },
+  "b1_operators_node_b": {
+    "tri_attention": {
+      "artifact": "runs/phase3/node_b_ops/tri_short.json, tri_mid_gqa.json, tri_long_gqa.json",
+      "parity_passed": true, "atol": 0.04, "rtol": 0.04,
+      "cases": [
+        {"case": "short", "context": 256, "heads": "8/2", "dense_ms": 2.145, "fused_ms": 158.586, "dense_peak_mb": 17.7, "fused_peak_mb": 39.5, "out_max_abs": 0.0078125, "out_rel_l2": 0.003047},
+        {"case": "mid_gqa", "context": 2048, "heads": "32/8", "dense_ms": 2.665, "fused_ms": 158.770, "dense_peak_mb": 342.0, "fused_peak_mb": 106.9, "out_max_abs": 0.00390625, "out_rel_l2": 0.003150},
+        {"case": "long_gqa", "context": 8192, "heads": "32/8", "dense_ms": 8.318, "fused_ms": 168.386, "dense_peak_mb": 1228.4, "fused_peak_mb": 202.2, "out_max_abs": 0.0009765625, "out_rel_l2": 0.003196}
+      ],
+      "finding": "Functional parity; fused path is 19-70x slower end-to-end than dense SDPA at these shapes."
+    },
+    "visual_sharding_bf16": {
+      "artifact": "runs/phase3/node_b_ops/visual_sharding_bf16.json",
+      "query_rows": 512, "anchors": 32, "block_size": 16, "parity_finite": true,
+      "cases": [
+        {"visual_rows": 32768, "grads": "q", "fused_fwd_ms": 11.692, "fused_bwd_ms": 62.472, "chunked_fwd_ms": 30.861, "chunked_bwd_ms": 28.751, "fused_peak_mb": 1042.2, "chunked_peak_mb": 2533.2, "out_rel_l2": 0.015051},
+        {"visual_rows": 32768, "grads": "qkv", "fused_fwd_ms": 11.013, "fused_bwd_ms": 75.015, "chunked_fwd_ms": 30.704, "chunked_bwd_ms": 31.920, "fused_peak_mb": 1187.9, "chunked_peak_mb": 2541.2, "out_rel_l2": 0.015051},
+        {"visual_rows": 65536, "grads": "q", "fused_fwd_ms": 22.046, "fused_bwd_ms": 124.725, "chunked_fwd_ms": 61.332, "chunked_bwd_ms": 57.688, "fused_peak_mb": 1252.5, "chunked_peak_mb": 4694.5, "out_rel_l2": 0.019499},
+        {"visual_rows": 65536, "grads": "qkv", "fused_fwd_ms": 22.895, "fused_bwd_ms": 155.973, "chunked_fwd_ms": 61.100, "chunked_bwd_ms": 64.187, "fused_peak_mb": 1526.2, "chunked_peak_mb": 4702.5, "out_rel_l2": 0.019499},
+        {"visual_rows": 131072, "grads": "q", "fused_fwd_ms": 44.917, "fused_bwd_ms": 246.931, "chunked_fwd_ms": 122.605, "chunked_bwd_ms": 115.929, "fused_peak_mb": 1673.0, "chunked_peak_mb": 9017.2, "out_rel_l2": 0.024941},
+        {"visual_rows": 131072, "grads": "qkv", "fused_fwd_ms": 48.381, "fused_bwd_ms": 347.353, "chunked_fwd_ms": 122.821, "chunked_bwd_ms": 130.253, "fused_peak_mb": 2202.8, "chunked_peak_mb": 9025.2, "out_rel_l2": 0.024941}
+      ],
+      "finding": "Forward 2.5-2.7x faster and peak HBM 2.4-5.5x lower, but fused backward is 1.6-2.7x slower, so total time is 1.24-1.56x slower than chunked."
+    },
+    "v2_training": {
+      "artifact": "runs/phase3/node_b_ops/v2_training/result.json",
+      "scope": "offline complete optimizer updates at lr=0; fixed-weight execution probe",
+      "updates": 8, "samples": 16, "update_ms": 34.02,
+      "samples_per_s": 58.79, "effective_positions_per_s": 1569.03,
+      "peak_allocated_bytes": 40144896, "device": "npu:0", "backend": "sdpa"
+    }
+  },
+  "b2_speculative_decode": {
+    "artifact": "runs/phase3/q3vl8b_pavb/b2/generate_topk128.json",
+    "dataset": {"validation_prompts": 8, "train_rows": 16, "image_overlap": 0},
+    "max_new_tokens": 24, "block_size": 8,
+    "visual_route": {"selection": "topk_attn", "limit": 128, "route_layers": [24, 28, 33], "available_visual_tokens": [160, 300], "route_prep_seconds": [0.120, 0.194]},
+    "token_exact": {"all_arms": true, "pairs": 16, "baseline": "target-only greedy, HF parity attention backend"},
+    "arms": [
+      {"name": "projected_kv", "accepted": 16, "draft_tokens": 1990, "mean_al": 1.0526, "median_wall_s": 1.935, "median_peak_increment_bytes": 254886400, "max_peak_increment_bytes": 296364032, "draft_seconds_sum": 3.2725},
+      {"name": "borrowed_kv", "accepted": 26, "draft_tokens": 1924, "mean_al": 1.0843, "median_wall_s": 2.024, "median_peak_increment_bytes": 254889984, "max_peak_increment_bytes": 296368128, "draft_seconds_sum": 4.6628},
+      {"name": "projected_budget", "accepted": 10, "draft_tokens": 2032, "mean_al": 1.0345, "median_wall_s": 1.927, "median_peak_increment_bytes": 254889984, "max_peak_increment_bytes": 296368128, "draft_seconds_sum": 3.3366}
+    ],
+    "full_borrow_control": {"artifact": "runs/phase3/q3vl8b_pavb/b2/generate_full.json", "route_prep_seconds": 0.0, "projected_median_wall_s": 1.979, "borrowed_median_wall_s": 2.097, "accepted": [16, 26]},
+    "pilot": {"artifact": "runs/phase3/q3vl8b_pavb/b2/pilot.json", "prompts": 2, "max_new_tokens": 16, "mean_al_all_arms": 1.1429, "median_wall_s_range": [1.36, 1.41], "median_peak_increment_bytes": 213185024},
+    "finding": "All arms 100% token-exact; borrowed 0-KV raises AL (1.084 vs 1.053) but is marginally slower end-to-end and does not reduce peak HBM at 8B. Low AL reflects a 32-step/48-sample draft."
+  },
+  "c1_cross_node_hccl": {
+    "artifact": "runs/phase3/hccl12/hccl12_probe.json",
+    "status": "boundary",
+    "topology": {"world_size": 12, "node_a_ranks": [0, 7], "node_b_ranks": [8, 11], "master_addr": "172.24.97.188", "container_netdevs": ["eth0", "lo", "tunl0"], "eth0_mtu": 1480, "roce": {"hns_0": "ACTIVE", "hns_1": "ACTIVE", "hns_2": "DOWN", "hns_3": "DOWN"}, "hns_netdev_in_container": false},
+    "attempts": [
+      {"connect_timeout_s": 60, "outcome": "rendezvous established; rank0 hcclGetRootInfo error code 1; EI0001 invalid HCCL_CONNECT_TIMEOUT (valid 120-7200)"},
+      {"connect_timeout_s": 300, "outcome": "hung in init_process_group; killed at 240/230 s (exit 124)"},
+      {"connect_timeout_s": 120, "outcome": "hung past minimum valid timeout; killed at 200/190 s (exit 124)"}
+    ],
+    "node_b_rank9_error": "store->get('0') failed to recv; broadcastMasterID/createHCCLCommOrigin; ERR02005 DIST internal error",
+    "leftover_processes": 0,
+    "intra_node_hccl": "green: 4-card and 8-card collectives and training (Phase 2c, A1, A2)"
+  },
+  "boundaries": [
+    "Cross-node HCCL blocked by container networking despite TCP reachability and ACTIVE RoCE ports",
+    "KV-Exchange faster than Query-Exchange at 1 steady update; query arm peak HBM higher at 64K/128K",
+    "Fused visual sharding: forward/memory win, total-time loss on backward",
+    "Tri fused attention: parity passes, 19-70x slower than dense SDPA at measured shapes",
+    "Low speculative AL (1.03-1.14) from a 32-step/48-sample draft",
+    "0-KV does not reduce peak HBM at 8B; target allocation dominates",
+    "flex_attention export not CPU-checkable; sdpa export verified without torch_npu",
+    "Qwen3.5/3.6-MoE remains NPU_UNVERIFIED"
+  ]
+}

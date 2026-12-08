@@ -33,8 +33,7 @@ from vlm_dflash.utils import read_json, sha256_file, sha256_json, write_json, wr
 @contextmanager
 def measured_phase(readings, name, device):
     runtime.synchronize(device)
-    if device.type == "cuda":
-        torch.cuda.reset_peak_memory_stats(device)
+    runtime.reset_peak_memory_stats(device)
     started = time.perf_counter()
     yield
     runtime.synchronize(device)
@@ -133,9 +132,7 @@ def write_borrowed_store(out, record, model, dtype, contract, layers, report, ol
 def capture(args):
     cfg = load_config(args.config)
     contract = read_json(args.contract)
-    device = torch.device(args.device)
-    if device.type not in ("cpu", "cuda"):
-        raise ValueError("The native video capture entry supports CPU and CUDA.")
+    device = runtime.resolve_device(args.device, context="capture device")
     if args.out.exists():
         raise FileExistsError(args.out)
     borrowed_layers = getattr(args, "borrowed_visual_layers", None)

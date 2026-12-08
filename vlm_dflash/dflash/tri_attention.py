@@ -171,7 +171,14 @@ def tri_attention_backend(query: torch.Tensor) -> str:
         if query.dtype not in (torch.float16, torch.bfloat16, torch.float32) or query.shape[-1] > 256:
             raise ValueError("CUDA VelaAttn supports fp16, bf16 or fp32 and head dimension at most 256")
         return "triton"
-    raise ValueError(f"VelaAttn supports NVIDIA CUDA and the CPU oracle, got {query.device}")
+    if query.device.type == "npu":
+        if query.dtype not in (torch.float16, torch.bfloat16, torch.float32):
+            raise ValueError("Ascend VelaAttn supports fp16, bf16 or fp32; float64 uses the torch oracle")
+        if query.shape[-1] > 256:
+            raise ValueError("Ascend VelaAttn supports head dimension at most 256")
+        # The fused path is validated on half precision; FP32 uses the exact oracle.
+        return "npu" if query.dtype in (torch.float16, torch.bfloat16) else "torch"
+    raise ValueError(f"VelaAttn supports NVIDIA CUDA, Ascend NPU and the CPU oracle, got {query.device}")
 
 
 def _reference(q, k, v, spec, scale):
@@ -256,12 +263,27 @@ def tri_attention(
     if query.numel() == 0:
         return query + (key.sum() + value.sum()) * 0
     scale = dim ** -0.5 if scale is None else float(scale)
-    if tri_attention_backend(query) == "torch":
-        if frozen_visual_kv and spec.ctx_len:
-            mask = torch.nn.functional.pad(spec.image_mask, (0, rows))[:, None, :, None]
-            key, value = (torch.where(mask, t.detach(), t) if t.requires_grad else t for t in (key, value))
-        return _reference(query, key, value, spec, scale)
+    backend = tri_attention_backend(query)
+    if backend == "torch":
+        return tri_attention_reference(query, key, value, spec, scale=scale, frozen_visual_kv=frozen_visual_kv)
+    if backend == "npu":
+        from ._tri_attention_npu import npu_tri_attention
+
+        return npu_tri_attention(query, key, value, spec, scale=scale, grouped_forward=grouped_forward,
+                                 frozen_visual_kv=frozen_visual_kv)
     from ._tri_attention_triton import cuda_tri_attention
 
     return cuda_tri_attention(query, key, value, spec, scale, grouped_forward=grouped_forward,
                               frozen_visual_kv=frozen_visual_kv, forward_tile=forward_tile)
+
+
+def tri_attention_reference(query: torch.Tensor, key: torch.Tensor, value: torch.Tensor,
+                            spec: TriAttentionSpec, *, scale: float | None = None,
+                            frozen_visual_kv: bool = False) -> torch.Tensor:
+    """The exact floating-point oracle, usable on any device (CPU/CUDA/NPU)."""
+    rows = query.size(2)
+    scale = query.size(-1) ** -0.5 if scale is None else float(scale)
+    if frozen_visual_kv and spec.ctx_len:
+        mask = torch.nn.functional.pad(spec.image_mask, (0, rows))[:, None, :, None]
+        key, value = (torch.where(mask, t.detach(), t) if t.requires_grad else t for t in (key, value))
+    return _reference(query, key, value, spec, scale)

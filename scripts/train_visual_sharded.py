@@ -160,17 +160,18 @@ def _native_record_shard(record, *, capture_layers, draft_layers, borrowed_layer
 
 
 class _NativeKVPrefetch:
-    """One pinned host read and CUDA copy in flight, ready before the next update."""
+    """One pinned host read and device copy in flight, ready before the next update."""
 
     def __init__(self, data, build, device):
         self.data, self.build, self.device = data, build, device
-        self.stream = torch.cuda.Stream(device=device)
+        self.stream = runtime.create_stream(device)
+        self.pinned = runtime.pin_memory_supported(device)
         self.worker = ThreadPoolExecutor(max_workers=1)
         self.future = None
 
     def _read(self, index, seed):
-        host = self.data.load(index, pin_memory=True)
-        with torch.cuda.device(self.device), torch.cuda.stream(self.stream):
+        host = self.data.load(index, pin_memory=self.pinned)
+        with runtime.stream_context(self.device, self.stream):
             batch = self.build(host, seed=seed, non_blocking=True)
             ready = self.stream.record_event()
         return host, batch, ready
@@ -274,8 +275,8 @@ def _update_cuda_trace(path, device):
 
 
 def _profile_rank_update(batch, step, block_size, device, sample_id, started, train_started, finished):
-    peak_allocated = torch.cuda.max_memory_allocated(device) if device.type == "cuda" else None
-    peak_reserved = torch.cuda.max_memory_reserved(device) if device.type == "cuda" else None
+    peak_allocated = runtime.max_memory_allocated(device)
+    peak_reserved = runtime.max_memory_reserved(device)
     sequence_tokens = batch.input_ids.numel()
     labels = batch.anchors[:, None] + torch.arange(1, block_size, device=device)
     valid = (labels < sequence_tokens) & (batch.loss_mask[labels.clamp(max=sequence_tokens - 1)] > 0)
@@ -332,7 +333,7 @@ def _summarize_update_profiles(rank_profiles, context_size=None, first_step=1):
         "timing_scope": "Maximum per-rank device-synchronized wall time for each phase. "
         "For offline inputs, input time includes mapped reads and materialization; "
         "synthetic inputs reuse the prebuilt rank-local batch.",
-        "memory_scope": "CUDA allocator peaks over input materialization and training for each update.",
+        "memory_scope": "CUDA/NPU allocator peaks over input materialization and training for each update.",
         "updates": updates,
         "rank_updates": [
             [{"step": step_number, **row} for step_number, row in enumerate(rank, start=first_step)]
@@ -355,7 +356,7 @@ def _context_group(rank, world, context_size):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--backend", choices=("gloo", "nccl"), default="gloo")
+    parser.add_argument("--backend", choices=("gloo", "nccl", "hccl"), default="gloo")
     parser.add_argument("--cpu-threads", type=int, default=1, help="PyTorch compute threads per Gloo rank")
     parser.add_argument("--context-parallel-size", type=int,
                         help="ranks per reference sequence, defaulting to the entire training world")
@@ -368,8 +369,22 @@ def main(argv=None):
     parser.add_argument("--visual-rows", type=int, default=129)
     parser.add_argument("--anchors", type=int, default=3)
     parser.add_argument("--steps", type=int, default=2)
+    parser.add_argument("--synthetic-hidden-size", type=int, default=32,
+                        help="Synthetic draft hidden width (production runs set 4096)")
+    parser.add_argument("--synthetic-intermediate-size", type=int, default=64)
+    parser.add_argument("--synthetic-layers", type=int, default=2)
+    parser.add_argument("--synthetic-heads", type=int, default=4)
+    parser.add_argument("--synthetic-kv-heads", type=int, default=2)
+    parser.add_argument("--synthetic-head-dim", type=int, default=8)
+    parser.add_argument("--synthetic-block-size", type=int, default=4)
+    parser.add_argument("--synthetic-vocab-size", type=int, default=65)
+    parser.add_argument("--synthetic-mask-token", type=int, default=64)
+    parser.add_argument("--synthetic-target-layers", type=int, nargs="+", default=[0, 1])
+    parser.add_argument("--synthetic-spatial-rope-sections", type=int, nargs=3, default=None,
+                        help="MRoPE split; default derives [head_dim/4, head_dim/8, head_dim/8]")
     parser.add_argument("--visual-chunk-rows", type=int, default=256)
-    parser.add_argument("--fused-visual", action="store_true", help="Use the Triton visual prefix state on NVIDIA CUDA")
+    parser.add_argument("--fused-visual", action="store_true",
+                        help="Use the Triton (CUDA) or npu_fusion_attention (NPU) visual prefix state")
     parser.add_argument("--visual-exchange", choices=("query", "kv"), default="query",
                         help="Exchange queries or all-gather visual K/V before dense SDPA")
     parser.add_argument("--frozen-visual-kv", action="store_true",
@@ -379,7 +394,7 @@ def main(argv=None):
     parser.add_argument("--native-borrowed-kv", action="store_true",
                         help="Read frozen target K/V shards and project only text and noise rows")
     parser.add_argument("--prefetch-native-kv", action="store_true",
-                        help="Read and stage the next native shard from pinned memory on a CUDA stream")
+                        help="Read and stage the next native shard from host memory on a CUDA/NPU stream")
     parser.add_argument("--ce-chunk-rows", type=int, default=128)
     parser.add_argument("--seed", type=int, default=419)
     parser.add_argument("--features", type=Path, help="captured offline feature store")
@@ -426,8 +441,8 @@ def main(argv=None):
     offline = args.features is not None
     if args.native_borrowed_kv and (not offline or args.visual_exchange != "query"):
         parser.error("--native-borrowed-kv requires offline features and Query-Exchange")
-    if args.prefetch_native_kv and (not args.native_borrowed_kv or args.backend != "nccl"):
-        parser.error("--prefetch-native-kv requires native borrowed K/V and NCCL/CUDA")
+    if args.prefetch_native_kv and (not args.native_borrowed_kv or args.backend not in ("nccl", "hccl")):
+        parser.error("--prefetch-native-kv requires native borrowed K/V and NCCL/CUDA or HCCL/NPU")
     if args.length_bucket_steps and not offline:
         parser.error("--length-bucket-steps requires captured offline features")
     if any(p is not None for p in (args.features, args.contract, args.checkpoint)) and not all(
@@ -437,6 +452,33 @@ def main(argv=None):
     rate = args.learning_rate if args.learning_rate is not None else (2e-5 if offline else 1e-3)
     if not math.isfinite(rate) or rate <= 0 or any(token < 0 for token in args.visual_token_id):
         parser.error("the learning rate must be positive and the visual token IDs nonnegative")
+    rope_sections = args.synthetic_spatial_rope_sections
+    if rope_sections is None:
+        if args.synthetic_head_dim % 8:
+            parser.error(
+                "--synthetic-spatial-rope-sections is required when the synthetic head dim is not a multiple of 8"
+            )
+        rope_sections = [args.synthetic_head_dim // 4, args.synthetic_head_dim // 8, args.synthetic_head_dim // 8]
+    if (
+        min(
+            args.synthetic_hidden_size, args.synthetic_intermediate_size, args.synthetic_layers,
+            args.synthetic_heads, args.synthetic_kv_heads, args.synthetic_head_dim,
+            args.synthetic_block_size, args.synthetic_mask_token,
+        ) < 1
+        or args.synthetic_vocab_size <= args.synthetic_mask_token
+        or args.synthetic_heads % args.synthetic_kv_heads
+        or min(args.synthetic_target_layers) < 0
+        or len(set(args.synthetic_target_layers)) != len(args.synthetic_target_layers)
+        or 2 * sum(rope_sections) != args.synthetic_head_dim
+        or any(
+            axis + 3 * (section - 1) >= args.synthetic_head_dim // 2
+            for axis, section in ((1, rope_sections[1]), (2, rope_sections[2]))
+        )
+    ):
+        parser.error(
+            "Synthetic geometry needs positive widths, heads divisible by KV heads, a mask token below the "
+            "vocab, unique nonnegative target layers, and an interleaved MRoPE split whose doubled sum is head_dim"
+        )
     if args.backend == "nccl":
         if not dist.is_nccl_available() or not torch.cuda.is_available():
             parser.error(
@@ -444,6 +486,13 @@ def main(argv=None):
             )
         device = torch.device("cuda", int(os.environ["LOCAL_RANK"]))
         torch.cuda.set_device(device)
+    elif args.backend == "hccl":
+        if not runtime.distributed_backend_available("hccl"):
+            parser.error("HCCL requires a working torch_npu/CANN install and an Ascend NPU per rank")
+        try:
+            device = runtime.resolve_device(f"npu:{int(os.environ['LOCAL_RANK'])}", context="LOCAL_RANK")
+        except runtime.DeviceResolutionError as error:
+            parser.error(str(error))
     else:
         if not dist.is_gloo_available():
             parser.error("this PyTorch build does not include Gloo")
@@ -469,21 +518,21 @@ def main(argv=None):
         torch.manual_seed(args.seed)
         dtype = getattr(torch, args.draft_dtype)
         config = Qwen3Config(
-            vocab_size=65,
-            hidden_size=32,
-            intermediate_size=64,
-            num_hidden_layers=2,
-            num_attention_heads=4,
-            num_key_value_heads=2,
-            head_dim=8,
-            num_target_layers=2,
-            block_size=4,
+            vocab_size=args.synthetic_vocab_size,
+            hidden_size=args.synthetic_hidden_size,
+            intermediate_size=args.synthetic_intermediate_size,
+            num_hidden_layers=args.synthetic_layers,
+            num_attention_heads=args.synthetic_heads,
+            num_key_value_heads=args.synthetic_kv_heads,
+            head_dim=args.synthetic_head_dim,
+            num_target_layers=len(args.synthetic_target_layers),
+            block_size=args.synthetic_block_size,
             dflash_config={
-                "mask_token_id": 64,
-                "target_layer_ids": [0, 1],
+                "mask_token_id": args.synthetic_mask_token,
+                "target_layer_ids": list(args.synthetic_target_layers),
                 "spatial_rope_enabled": True,
                 "spatial_rope_mode": "replace",
-                "spatial_rope_sections": [2, 1, 1],
+                "spatial_rope_sections": list(rope_sections),
                 "spatial_rope_interleaved": True,
             },
         )
@@ -598,12 +647,11 @@ def main(argv=None):
             if args.prefetch_native_kv and resumed_from < args.steps:
                 prefetcher = _NativeKVPrefetch(data, build_native, device)
                 prefetcher.stage(eligible[cursor % len(eligible)], args.seed + cursor)
-                synchronize_profile = torch.cuda.current_stream(device).synchronize
+                synchronize_profile = runtime.current_stream(device).synchronize
         for update in range(resumed_from, args.steps):
             if args.profile_phases:
                 synchronize_profile()
-                if device.type == "cuda":
-                    torch.cuda.reset_peak_memory_stats(device)
+                runtime.reset_peak_memory_stats(device)
                 started = time.perf_counter()
             if args.native_borrowed_kv:
                 if prefetcher is None:
@@ -715,6 +763,19 @@ def main(argv=None):
             }
             if data_size > 1 and offline:
                 summary["sample_ids_per_data_group"] = rank_records[::context_size]
+            if not offline:
+                summary["synthetic_geometry"] = {
+                    "hidden_size": config.hidden_size,
+                    "intermediate_size": config.intermediate_size,
+                    "draft_layers": config.num_hidden_layers,
+                    "heads": config.num_attention_heads,
+                    "kv_heads": config.num_key_value_heads,
+                    "head_dim": config.head_dim,
+                    "block_size": config.block_size,
+                    "vocab_size": config.vocab_size,
+                    "target_layer_ids": list(draft.target_layer_ids),
+                    "spatial_rope_sections": list(draft.spatial_rope_sections),
+                }
             if args.visual_exchange != "query":
                 summary["visual_exchange"] = args.visual_exchange
             if args.frozen_visual_kv:

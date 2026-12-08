@@ -177,6 +177,8 @@ def run(args) -> int:
         raise FileExistsError(args.output)
     panel, media_dir, data_provenance = heldout_panel(args.dataset_run, args.limit)
     cfg = apply_overrides(load_config(args.config), args.set)
+    if args.device is None:
+        args.device = str((cfg.get("target") or {}).get("device") or "cuda:0")
     require_single_device_target(cfg, "shared visual generation")
     contract = resolve_contract(cfg["target"]["model"], contract_defaults_from_config(cfg))
     identity = identity_from_contract(contract)
@@ -235,10 +237,12 @@ def run(args) -> int:
         "config_overrides": args.set,
         "source_sha256": {path: sha256_file(ROOT / path) for path in SOURCES},
         "device": str(device),
+        "device_backend": runtime.device_type(device),
         "device_name": runtime.device_name(device),
         "dtype": str(dtype),
         "torch": str(torch.__version__),
         "cuda_runtime": torch.version.cuda,
+        "torch_npu": runtime.package_version("torch_npu"),
         "transformers": version("transformers"),
         "target_attention_backend": model.config._attn_implementation,
         "draft_attention_backend": draft.config._attn_implementation,
@@ -343,7 +347,8 @@ def main() -> int:
     parser.add_argument("--dataset-run", required=True, type=Path, help="Prepared run with data/data.jsonl and data/val.jsonl.")
     parser.add_argument("--checkpoint", required=True, type=Path, help="Local published DFlash training checkpoint.")
     parser.add_argument("--output", "--out", required=True, type=Path, help="New JSON report path.")
-    parser.add_argument("--device", default="cuda:0", help="Device hosting both target and draft.")
+    parser.add_argument("--device", default=None,
+                        help="Device hosting both target and draft. Defaults to target.device from --config.")
     parser.add_argument("--limit", type=int, default=16, help="Number of image-disjoint validation prompts.")
     parser.add_argument("--new-tokens", "--max-new-tokens", type=int, default=32, help="Greedy generation cap per request.")
     parser.add_argument("--target-layer-ids", type=int, nargs="+", help="Ordered native KV source layer per draft layer.")

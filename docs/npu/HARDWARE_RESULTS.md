@@ -1,11 +1,112 @@
-# Ascend hardware results — 2026-10-20
+# Ascend hardware results
+
+Updated: 2026-12-07. V2 adds a second four-card container and production-scale
+runs on the eight-card container; V1 two-card bring-up results follow in
+section 2. Compact machine-readable results:
+[phase3_2026-12-07_results.json](phase3_2026-12-07_results.json). Full
+write-up: [Phase 3 report](../../reports/PHASE3_NPU_V2_BENCHMARK_REPORT.md).
+
+## 1. V2 — 12×910B3 (2026-12-07)
+
+Stack: CANN 9.0.0, torch 2.10.0+cpu, torch-npu 2.10.0, Transformers 5.12.1,
+Python 3.10.12, `/opt/veladraft-env`. Node A: 8×910B3 (172.24.97.188);
+Node B: 4×910B3 (172.24.74.66). Intra-node HCCS; 8-card 64 MiB all-reduce
+measured 113.08 GB/s bus in Phase 2c.
+
+### 1.1 Visual-sharded training and HCCL
+
+Phase 2c equivalence (2 steps, BF16 draft + FP32 masters) passed at CP=4/DP=1
+and CP=2/DP=2 on 4 cards, and CP=8/DP=1, CP=4/DP=2, CP=2/DP=4 on 8 cards:
+loss relative difference ≤ 3.15e-5, weight max-abs ≤ 7.37e-5; frozen vs
+frozen+64 MiB async bit-exact; `npu_rng` + `torch_rng` resume bitwise on
+8 cards.
+
+### 1.2 Production scaling (A1)
+
+Geometry: hidden 4096, intermediate 12288, 5 layers, 32/8 heads, head_dim 128,
+block 16, 64 anchors; 2 steps. Steady = warmed update; 12/12 cases ok, no OOM.
+
+| Visual rows | Query-Frozen + 64 MiB overlap (s) | KV-Exchange (s) | KV speedup | Query peak (GiB) | KV peak (GiB) |
+|---:|---:|---:|---:|---:|---:|
+| 16K | 0.586 | 0.334 | 1.75× | 23.25 | 23.25 |
+| 32K | 0.861 | 0.320 | 2.69× | 23.30 | 23.30 |
+| 64K | 1.350 | 0.367 | 3.68× | 25.10 | 23.40 |
+| 128K | 3.141 | 0.558 | 5.63× | 33.72 | 23.58 |
+
+Async overlap counters per rank on the query arm (all contexts):
+`overlapped_calls = 32`, `all_reduce_calls = 42`, max pack 32 MiB; the KV arm
+has 0 overlapped and 58 all-reduce calls. Mesh comparison (query arm): 32K
+CP8/DP1 0.861 s / 23.30 GiB vs CP4/DP2 1.695 s / 25.47 GiB; 64K 1.350 s /
+25.10 GiB vs 2.990 s / 34.11 GiB.
+
+### 1.3 Real Qwen3-VL-8B-Instruct Borrowed PAVB (A2)
+
+48 real single-image rows, borrowed visual K/V at layers [17,25,33],
+BF16 draft + FP32 masters.
+
+| Stage | Measured |
+|---|---|
+| Capture (`npu:0`) | 0.196 s/sample mean; 72–1024 image tokens; 17.86 GB peak |
+| 8-card HCCL train | 32 updates; loss 12.898→7.454 (min 6.929); 0.219 s steady; 15.3 GiB/rank |
+| Export | 629 179 136 params; 2.52 GB safetensors; `attention_backend: sdpa` |
+| CPU check (no torch_npu) | `torch_npu_imported: false`; [1,16,4096] finite; 9.234 s |
+
+### 1.4 Operator benchmarks (Node B)
+
+Tri attention (dense SDPA vs NPU-fused, parity atol=rtol=0.04): at context
+256/2048/8192 the fused arm is 158.6/158.8/168.4 ms versus 2.15/2.67/8.32 ms
+for dense, with lower peak HBM at mid/long (106.9 vs 342.0 MB; 202.2 vs
+1228.4 MB). Parity max-abs output ≤ 7.8e-3.
+
+Visual sharding BF16 (fused vs chunked PyTorch): forward 2.5–2.7× faster and
+peak HBM 2.4–5.5× lower, but total forward+backward 1.24–1.56× slower because
+the fused backward is 1.6–2.7× slower; 32K–128K, q and qkv gradients.
+
+V2 offline training execution (lr=0 probe): 34.02 ms/update, 58.79 samples/s,
+1569 effective positions/s, 40.1 MB peak on `npu:0`.
+
+### 1.5 Speculative decode on real multimodal prompts (B2)
+
+8 real validation prompts, 24 new tokens, exported A2 draft (block 8).
+All arms 100% token-exact versus target-only greedy.
+
+| Arm (topk-128 route) | Accepted/draft | Mean AL | Median wall | Peak increment |
+|---|---:|---:|---:|---:|
+| projected_kv | 16/1990 | 1.0526 | 1.935 s | 254.9 MB |
+| borrowed_kv (0-KV) | 26/1924 | 1.0843 | 2.024 s | 254.9 MB |
+| projected_budget | 10/2032 | 1.0345 | 1.927 s | 254.9 MB |
+
+Sparse routing borrows 128 of 160–300 visual tokens in 0.120–0.194 s; full
+borrow has 0 s route prep. Peak increments match within 8 KB, so 0-KV does
+not reduce HBM at 8B; the low AL reflects a 32-step/48-sample draft.
+
+### 1.6 Cross-node HCCL boundary (C1)
+
+12-rank probe (8+4) with static torchrun and `HCCL_SOCKET_IFNAME=eth0`. TCP
+rendezvous established, but the HCCL cross-server communicator never
+completed. Attempt 1 was rejected for `HCCL_CONNECT_TIMEOUT=60` (valid
+120–7200 s); attempts 2–3 with 300 s and 120 s hung in `init_process_group`
+and were killed at the wall clock. Containers expose only `eth0` `/32`
+(MTU 1480), `lo`, `tunl0`; `hns_0/1` RoCE ports are ACTIVE but `hns_2/3` are
+DOWN and no hns netdev exists in the container. Intra-node 4/8-card HCCL is
+independently green. Evidence: `runs/phase3/hccl12/hccl12_probe.json` and six
+attempt logs.
+
+### 1.7 V2 boundaries
+
+Cross-node HCCL blocked; KV-Exchange wins at production geometry; fused
+operator backward/throughput gaps; AL 1.03–1.14 is not convergence; 0-KV has
+no HBM win at 8B; `flex_attention` is not CPU-checkable (use `sdpa`);
+Qwen3.5/3.6-MoE remains NPU_UNVERIFIED.
+
+## 2. V1 — Two-card bring-up (2026-10-20)
 
 The supported single-process training pipeline was exercised on two Ascend
 910B3 cards (64 GiB each), aarch64 Linux, driver 26.0.rc1, CANN 9.0.0 toolkit
 and 910b ops, Python 3.10.14, torch/TorchNPU 2.10.0 and Transformers 5.12.1.
 [Exact environment](evidence/2026-10-20/environment.json) · [install](INSTALL.md).
 
-## Scope and results
+### Scope and results
 
 The seven method runs below used `train_recipe: null`. They establish each
 method's default objective only; they do not validate DSpark's
@@ -61,7 +162,7 @@ Additional executed cases:
 - A real NPU-trained DFlash export was copied to macOS and loaded/run on CPU
   with no `torch_npu` import. [Portable-export result](evidence/2026-10-20/portable_export.json).
 
-## Operator, resume and continuity gates
+### Operator, resume and continuity gates
 
 - [H0](evidence/2026-10-20/H0.json): allocation, matrix multiplication/backward,
   RNG save/restore, memory accounting and SDPA.
@@ -85,7 +186,7 @@ DSpark/DFlash2 trainable lookup gradients showed bit-level differences on NPU;
 ordinary CLI training retains PyTorch's default determinism policy. Do not
 interpret this harness result as bitwise determinism for default BF16 runs.
 
-## Hardware-discovered fixes
+### Hardware-discovered fixes
 
 - Domino's native DynamicGRUV2 rejected FP32 weights. The NPU trainer now uses
   the existing differentiable GRU-cell equations over each block. Forward,
@@ -107,7 +208,7 @@ interpret this harness result as bitwise determinism for default BF16 runs.
   cannot produce a passing aggregate; exported smoke metadata uses actual steps,
   losses and histories instead of placeholder values.
 
-## Reproduce
+### Reproduce
 
 After [installing the tested environment](INSTALL.md), the generic hardware
 commands are in [HARDWARE_BRINGUP.md](HARDWARE_BRINGUP.md). To reproduce the

@@ -221,9 +221,30 @@ def forward_and_capture_batch(
         raise ValueError("hidden_capture must be 'all' or 'selected'.")
     video_records = _video_capture_metadata(model, prepared_list, image_token_id, merge_size)
     borrowed = borrowed_visual_layers is not None
-    if borrowed and (video_records is None or len(prepared_list) != 1 or hidden_capture != "selected"
+    if borrowed and (len(prepared_list) != 1 or hidden_capture != "selected"
                      or visual_probe is not None or store_final_hidden or model.training):
-        raise ValueError("Borrowed visual capture requires one native video in eval mode and text-only hidden taps.")
+        raise ValueError(
+            "Borrowed visual capture requires one sample in eval mode and text-only hidden taps."
+        )
+    borrowed_image = borrowed and video_records is None
+    if borrowed_image:
+        item = prepared_list[0]
+        inputs, ids = item["inputs"], item["full_ids"]
+        grid = inputs.get("image_grid_thw")
+        if (model.config.model_type != "qwen3_vl"
+                or inputs.get("pixel_values") is None
+                or inputs.get("pixel_values_videos") is not None
+                or grid is None or grid.ndim != 2 or grid.shape != (1, 3)):
+            raise ValueError(
+                "Borrowed image capture requires one native Qwen3-VL image row with a single image grid."
+            )
+        merge = int(model.config.vision_config.spatial_merge_size)
+        expected = int(grid[0, 0]) * int(grid[0, 1]) * int(grid[0, 2]) // merge**2
+        visual_mask = ids.eq(image_token_id)
+        rows = visual_mask.nonzero().flatten()
+        if (rows.numel() != expected or not torch.equal(rows[1:], rows[:-1] + 1)
+                or ids.eq(model.config.video_token_id).any()):
+            raise ValueError("Borrowed image capture needs exactly one contiguous image span matched to its grid.")
     device = next(model.parameters()).device
     lengths = [int(item["full_ids"].numel()) for item in prepared_list]
     max_length = max(lengths)
@@ -286,7 +307,8 @@ def forward_and_capture_batch(
     if borrowed:
         from .borrowed_visual_capture import BorrowedVisualCapture
 
-        visual = prepared_list[0]["full_ids"].eq(model.config.video_token_id)
+        visual_token_id = image_token_id if borrowed_image else model.config.video_token_id
+        visual = prepared_list[0]["full_ids"].eq(visual_token_id)
         text_positions = (~visual).nonzero().flatten()
         visual_positions = visual.nonzero().flatten()
         native_cache = BorrowedVisualCapture(model.config.text_config, borrowed_visual_layers, visual_positions)

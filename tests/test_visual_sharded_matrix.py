@@ -54,7 +54,7 @@ def test_explicit_matrix_arms_preserve_mesh_and_report_actual_capture_rows(tmp_p
     manifest = tmp_path / "manifest.json"
     write_json(manifest, {"32768": record})
     monkeypatch.setattr(matrix, "CONTEXTS", (32768,))
-    monkeypatch.setattr(matrix, "preflight", lambda ranks: None)
+    monkeypatch.setattr(matrix, "preflight", lambda ranks, backend: None)
     launched = []
 
     def launch(command, *, cwd, env, stdout, stderr, check):
@@ -82,7 +82,7 @@ def test_explicit_matrix_arms_preserve_mesh_and_report_actual_capture_rows(tmp_p
 
     monkeypatch.setattr(matrix.subprocess, "run", launch)
     args = SimpleNamespace(out=tmp_path / "out", ranks=2, steps=2, anchors=64, save_state_every=2, fused_visual=True,
-                           capture_manifest=manifest, method=list(matrix.METHODS))
+                           backend="nccl", capture_manifest=manifest, method=list(matrix.METHODS))
     assert matrix.run(args) == 0
     assert len(launched) == 3
 
@@ -143,7 +143,7 @@ def test_matrix_timeout_terminates_only_its_worker_group_and_preserves_resume(tm
     monkeypatch.setattr(matrix.subprocess, "Popen", HangingTraining)
     monkeypatch.setattr(matrix.os, "killpg", lambda group, sig: signals.append((group, sig)))
     args = SimpleNamespace(ranks=2, steps=8, anchors=32, save_state_every=2, fused_visual=False,
-                           case_timeout_seconds=1)
+                           backend="nccl", case_timeout_seconds=1)
     out = tmp_path / "result"
     result = matrix.run_case(args, out, 32768, None, "pure-dp")
     assert result["returncode"] == 124 and result["timed_out"] is True

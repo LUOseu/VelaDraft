@@ -1,6 +1,6 @@
 # NPU status
 
-Updated: 2026-10-20. Hardware: two Ascend 910B3 devices.
+Updated: 2026-12-08. Hardware: two containers, 8× and 4× Ascend 910B3 (CANN 9.0.0, PyTorch 2.10.0, TorchNPU 2.10.0).
 
 | Scope | Evidence |
 |---|---|
@@ -11,21 +11,48 @@ Updated: 2026-10-20. Hardware: two Ascend 910B3 devices.
 | DFlash: 200 synthetic steps with exact midpoint resume and memory samples | NPU_SMOKE_PASSED |
 | DFlash: 200 real-target feature steps | NPU_SMOKE_PASSED |
 | DFlash: online, cross-device teacher/drafter, sharded target | NPU_SMOKE_PASSED |
-| Optional fused-attention operator forward/backward | NPU_SMOKE_PASSED |
+| Fused `npu_fusion_attention` + `npu_fusion_attention_grad` (`BNSD` & 3-launch `TND`, `grad_fallback_calls=0`) | NPU_VERIFIED (Sprint 1) |
+| HCCL CP/DP visual-sharded training equivalence, 4 and 8 cards | NPU_VERIFIED (Phase 2c & Sprint 1) |
+| AGENTS.md Table 3: 8-card 32K–256K scaling (V2 vs KV-Exchange vs 1× SDPA/chunked) + 32K real `Qwen3-VL-8B` native-borrowed loop | NPU_VERIFIED (Sprint 2b) |
+| AGENTS.md Table 2 & 4: `Qwen3-VL-8B` matched P0 pair (2,048 refs, 256 updates, 480 held-out images, 4,000-rep bootstrap CI) | NPU_VERIFIED (Sprint 2b) |
+| AGENTS.md Table 1: Exclusive `npu:0` AR vs Projected vs Borrowed 0-KV (64 img × 64 tok × 3 repeats, 100% token-exact) | NPU_VERIFIED (Sprint 2b) |
+| AGENTS.md Table 1 Supplement: Zero-retrain GPU-200K `DFlash` & `DSpark` on `npu:0` (`2.157×` / `2.289×` vs AR, `31.0 / 33.1 tok/s`) | NPU_VERIFIED (Sprint 2b) |
+| 12-card cross-node HCCL | BLOCKED by container networking (measured boundary, Phase 3 C1 & Sprint 2b) |
 
-Exact model/method/mode scopes, extended-model results, commands and measurements
-are in [HARDWARE_RESULTS.md](HARDWARE_RESULTS.md). Machine-readable evidence is
-linked from [support_matrix.json](support_matrix.json).
+Exact model/method/mode scopes, commands and measurements are in
+[HARDWARE_RESULTS.md](HARDWARE_RESULTS.md). Machine-readable evidence:
+[phase3_2026-12-07_results.json](phase3_2026-12-07_results.json),
+[agents_table3_npu.json](agents_table3_npu.json),
+[agents_tables124_npu.json](agents_tables124_npu.json), and reports
+[Sprint 1](../../reports/SPRINT1_NPU_PERF_REPORT.md),
+[AGENTS Table 3](../../reports/AGENTS_NPU_TABLE3_REPORT.md), and
+[AGENTS Tables 1/2/4](../../reports/AGENTS_NPU_TABLES124_REPORT.md).
 
 Remaining boundaries:
 
-- No DDP launcher or multi-node training; two-device placement is not data
-  parallelism. No HCCL collective validation is claimed.
-- Qwen3.5/3.6-MoE has a PyTorch reference adaptation and CPU coverage, but no
-  full-weight 35B-A3B NPU run. Its pre-existing speculative-evaluation guard
-  remains because recurrent-cache rollback is unsupported.
-- No CUDA hardware regression ran in this session.
-- No production-scale convergence, matched GPU/NPU performance comparison, or
-  end-to-end fused-attention training benchmark.
+- Cross-node HCCL is blocked: containers expose only `eth0` `/32` over an
+  overlay; TCP rendezvous works, but the HCCL cross-server communicator never
+  establishes (`EI0001`). Intra-node 4/8-card HCCL is verified (`52.81 / 113.19 GB/s`).
+- After Sprint 1 (`npu_fusion_attention_grad` + `NPU_VISUAL_CHUNK_ROWS=16384`),
+  8-card `VelaDraft V2` beats `KV-Exchange` at 128K (`0.3625` vs `0.3932 s`, 8.5% faster)
+  and 256K (`0.5331` vs `0.6444 s`, 20.9% faster, `26.25` vs `27.96 GiB`), while
+  single-card dense SDPA and 16K-chunked SDPA both OOM at 256K. Visual sharding
+  BF16 fused fwd+bwd is `1.38–2.62×` faster than chunked PyTorch; 3-launch TND
+  tri-attention is `3.26–4.77×` faster than Phase 3 (`33.3–51.7 ms`) but remains
+  `6.3–15.0×` slower than dense SDPA at small shapes.
+- In AGENTS Table 2 (256 updates on 2,048 rows), `borrowed_topk` exceeds
+  `projected_topk` by `+0.0685` Macro AL (`1.1980` vs `1.1295`, 95% CI
+  `[0.0643, 0.0727]`, 960/960 token-exact); in Table 1 (`npu:0` eager TorchNPU),
+  native AR reaches `14.96/14.19 tok/s` vs 256-update Projected `12.48` and Borrowed
+  `11.36` (under sequential verify at AL `1.13–1.20`), whereas zero-retrain GPU-200K
+  checkpoints achieve **`2.157×`** (`200K DFlash`, `AL=3.2757`, `31.00 tok/s`) and
+  **`2.289×`** (`200K DSpark`, `AL=3.6013`, `33.12 tok/s`) under `parallel` verify,
+  and **100% token-exact** (`192/192`, `AL=3.2903`) under `sequential` verify.
+- SGLang, vLLM-Ascend, `Qwen3.6-35B-A3B` serving, and `Video-MME` / `LongVideoBench`
+  long-video panels remain `BLOCKED` / `PENDING` on this stack.
+- `flex_attention` is not routed on NPU and exported drafts use `sdpa` for
+  portable CPU loading without `torch_npu`.
+- No CUDA hardware regression ran in this session; no matched GPU/NPU
+  speedup comparison is claimed.
 - Bitwise resume was checked with deterministic operators in the acceptance
   harness. Default CLI BF16 training is not claimed bitwise deterministic.
