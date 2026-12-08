@@ -20,6 +20,14 @@ _GPT_ROLES = ("gpt", "assistant", "model")
 #: ``VLMAdapter.finalize_processor``; see docs/REFERENCE.md).
 CHAT_TEMPLATE_KWARGS_ATTR = "vlm_dflash_chat_template_kwargs"
 
+#: Tokens a capturable prompt must leave free inside ``capture.seq_length``.
+#: A regenerated row is only usable downstream when
+#: ``len(prompt_ids) + PROMPT_HEADROOM_TOKENS <= capture.seq_length``: capture
+#: truncates the answer to the rest of the window, so a prompt that fills it
+#: leaves no supervision behind. Capture and the P0 planner both reject such a
+#: row outright, so regen now drops it at production time instead.
+PROMPT_HEADROOM_TOKENS = 8
+
 
 def _apply_chat_template(processor, messages: list[dict], *, add_generation_prompt: bool) -> str:
     kwargs = getattr(processor, CHAT_TEMPLATE_KWARGS_ATTR, {})

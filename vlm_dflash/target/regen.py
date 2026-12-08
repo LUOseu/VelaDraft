@@ -43,6 +43,7 @@ from ..provenance import identity_from_contract, record_stage
 from ..utils import ensure_dir, log, sha256_text, write_json, write_jsonl
 from .load import load_target
 from .prompts import (
+    PROMPT_HEADROOM_TOKENS,
     encode_prompt,
     messages_from_row,
     multimodal_token_ids,
@@ -103,6 +104,7 @@ def _regen_single_turn_rows(
     max_new_tokens: int,
     min_response_tokens: int,
     batch_size: int,
+    max_prompt_tokens: int | None = None,
 ) -> tuple[list[dict], list[dict]]:
     """v1 batch path: one image, one greedy answer per row. Unchanged semantics."""
     out_rows, skipped = [], []
@@ -134,6 +136,16 @@ def _regen_single_turn_rows(
             attention = inputs["attention_mask"][offset]
             unpadded_prompt_ids = inputs["input_ids"][offset][attention.bool()].tolist()
             answer_ids = _cut_at_stop(generated[offset, prompt_len:].tolist(), stop_ids)
+            if max_prompt_tokens is not None and len(unpadded_prompt_ids) > max_prompt_tokens:
+                skipped.append(
+                    {
+                        "id": row.get("id"),
+                        "reason": "prompt_too_long",
+                        "prompt_tokens": len(unpadded_prompt_ids),
+                        "max_prompt_tokens": max_prompt_tokens,
+                    }
+                )
+                continue
             if len(answer_ids) < min_response_tokens:
                 skipped.append({"id": row.get("id"), "reason": "too_short", "answer_tokens": len(answer_ids)})
                 continue
@@ -360,6 +372,13 @@ def run_regen(cfg: dict, run_dir: str | Path, contract: dict, limit: int | None 
     max_new_tokens = int(regen_cfg.get("max_new_tokens", 160))
     min_response_tokens = int(regen_cfg.get("min_response_tokens", 128))
     batch_size = int(regen_cfg.get("batch_size", 8))
+    # A prompt that does not fit the capture window makes the row unusable:
+    # sample_capture and the P0 planner both reject it, and they do so after
+    # the whole regeneration has already been paid for. Drop it here instead,
+    # alongside the other skip reasons. Configs that do not declare
+    # capture.seq_length keep the historical behaviour (no prompt bound).
+    seq_length = cfg.get("capture", {}).get("seq_length")
+    max_prompt_tokens = int(seq_length) - PROMPT_HEADROOM_TOKENS if seq_length is not None else None
     multi_turn_mode = str(regen_cfg.get("multi_turn_mode", DEFAULT_MULTI_TURN_MODE)).strip().lower()
     if multi_turn_mode not in MULTI_TURN_MODES:
         raise ValueError(
@@ -399,6 +418,7 @@ def run_regen(cfg: dict, run_dir: str | Path, contract: dict, limit: int | None 
             max_new_tokens=max_new_tokens,
             min_response_tokens=min_response_tokens,
             batch_size=batch_size,
+            max_prompt_tokens=max_prompt_tokens,
         )
         out_rows.extend(kept)
         skipped.extend(dropped)
@@ -431,6 +451,19 @@ def run_regen(cfg: dict, run_dir: str | Path, contract: dict, limit: int | None 
             v2_skipped.append(drop)
             skipped.append(drop)
             continue
+        # Capture and the P0 planner bound the LAST turn's prompt, since that is
+        # the one the drafter is conditioned on.
+        last_prompt_tokens = len(record["regen"]["turns"][-1]["prompt_ids"])
+        if max_prompt_tokens is not None and last_prompt_tokens > max_prompt_tokens:
+            dropped = {
+                "id": row.get("id"),
+                "reason": "prompt_too_long",
+                "prompt_tokens": last_prompt_tokens,
+                "max_prompt_tokens": max_prompt_tokens,
+            }
+            v2_skipped.append(dropped)
+            skipped.append(dropped)
+            continue
         total = sum(turn_tokens)
         if total < min_response_tokens:
             dropped = {"id": row.get("id"), "reason": "too_short", "answer_tokens": total}
@@ -453,9 +486,13 @@ def run_regen(cfg: dict, run_dir: str | Path, contract: dict, limit: int | None 
         "num_input": len(rows),
         "num_kept": len(out_rows),
         "num_skipped": len(skipped),
-        "skip_reasons": {"too_short": sum(1 for entry in skipped if entry["reason"] == "too_short")},
+        "skip_reasons": {
+            "too_short": sum(1 for entry in skipped if entry["reason"] == "too_short"),
+            "prompt_too_long": sum(1 for entry in skipped if entry["reason"] == "prompt_too_long"),
+        },
         "max_new_tokens": max_new_tokens,
         "min_response_tokens": min_response_tokens,
+        "max_prompt_tokens": max_prompt_tokens,
         "batch_size": batch_size,
         "greedy": True,
         # Effective token-selection protocol, pinned explicitly at every
@@ -520,5 +557,7 @@ def run_regen(cfg: dict, run_dir: str | Path, contract: dict, limit: int | None 
         },
     )
     if not out_rows:
-        raise RuntimeError("Regen kept zero samples; check max_new_tokens/min_response_tokens.")
+        raise RuntimeError(
+            "Regen kept zero samples; check max_new_tokens/min_response_tokens/capture.seq_length."
+        )
     return stats

@@ -23,7 +23,12 @@ from vlm_dflash.data.schema import normalize_row
 from vlm_dflash.data.sharegpt import row_image_turns, row_is_multi_turn
 from vlm_dflash.dflash.features import FeatureDataset, collate_features
 from vlm_dflash.target import regen as regen_module
-from vlm_dflash.target.prompts import messages_from_row, render_conversation, render_prompt
+from vlm_dflash.target.prompts import (
+    PROMPT_HEADROOM_TOKENS,
+    messages_from_row,
+    render_conversation,
+    render_prompt,
+)
 from vlm_dflash.target.sample_capture import (
     build_sample_record,
     locate_image_span,
@@ -438,6 +443,97 @@ def test_regen_multi_turn_skips_empty_answer(tmp_path):
     )
     assert record is None
     assert drop["reason"] == "empty_answer"
+
+
+def _single_turn_row(sample_id: str = "v1") -> dict:
+    return {
+        "id": sample_id,
+        "conversations": [{"from": "human", "value": "<image>\nq"}, {"from": "gpt", "value": "old"}],
+        "images": ["a.png"],
+    }
+
+
+def test_regen_single_turn_skips_prompt_over_capture_window(tmp_path):
+    """A prompt that does not fit capture.seq_length is dropped, not emitted.
+
+    sample_capture and scripts/run_p0_borrowed_pair.py both raise on such a
+    row, so emitting it only defers the failure until after the whole
+    regeneration has been paid for.
+    """
+    _write_media(tmp_path, ["a.png"])
+    processor = _FakeChatProcessor()
+    row = _single_turn_row()
+    common = dict(
+        stop_ids={_END},
+        device=torch.device("cpu"),
+        max_new_tokens=16,
+        min_response_tokens=1,
+        batch_size=1,
+    )
+
+    kept, dropped = regen_module._regen_single_turn_rows(
+        _StubLM([[ord("a"), _END]]), processor, [row], tmp_path, max_prompt_tokens=1, **common
+    )
+    assert kept == []
+    assert dropped[0]["reason"] == "prompt_too_long"
+    assert dropped[0]["max_prompt_tokens"] == 1
+    assert dropped[0]["prompt_tokens"] > 1
+
+    # The same row passes once the window is wide enough, so the bound is the
+    # only thing that rejected it.
+    kept, dropped = regen_module._regen_single_turn_rows(
+        _StubLM([[ord("a"), _END]]), processor, [row], tmp_path, max_prompt_tokens=10_000, **common
+    )
+    assert [entry["id"] for entry in kept] == ["v1"] and dropped == []
+
+    # No declared bound keeps the historical behaviour.
+    kept, dropped = regen_module._regen_single_turn_rows(
+        _StubLM([[ord("a"), _END]]), processor, [row], tmp_path, **common
+    )
+    assert [entry["id"] for entry in kept] == ["v1"] and dropped == []
+
+
+def test_run_regen_reports_prompt_too_long_from_capture_seq_length(monkeypatch, tmp_path):
+    """capture.seq_length reaches regen and is accounted for in the stats."""
+    run_dir = tmp_path / "run"
+    (run_dir / "data").mkdir(parents=True)
+    (run_dir / "data" / "meta.json").write_text(json.dumps({"media_dir": "images"}), encoding="utf-8")
+    images_dir = run_dir / "data" / "images"
+    images_dir.mkdir()
+    _write_media(images_dir, ["a.png"])
+    write_jsonl(run_dir / "data" / "data.jsonl", [_single_turn_row("keep"), _single_turn_row("drop")])
+
+    processor = _FakeChatProcessor()
+    model = _StubLM([[ord("a"), _END], [ord("b"), _END]])
+    monkeypatch.setattr(regen_module, "load_target", lambda cfg, contract: (model, processor))
+
+    rendered = processor(text=[render_prompt(processor, "<image>\nq")], images=[Image.open(images_dir / "a.png")])
+    prompt_tokens = len(rendered["input_ids"][0])
+    contract = {
+        "target": {"model_path": "/models/tiny-vl", "model_type": "qwen2_5_vl", "model_fingerprint": "f" * 64, "processor_fingerprint": "p" * 64},
+        "image": {"min_pixels": 196, "max_pixels": 196 * 1024, "merge_size": 2},
+        "rope": {"sections": [2, 1, 1]},
+        "layers": {"draft_layer_ids": [0, 1], "num_draft_layers": 2, "num_target_layers": 2},
+        "tokens": {"image_token_id": 500},
+        "mask": {"token_id": 255},
+        "text": {"hidden_size": 8},
+        "head": {"tie_word_embeddings": True},
+    }
+    cfg = {
+        "regen": {"max_new_tokens": 16, "min_response_tokens": 1, "batch_size": 1},
+        "capture": {"seq_length": prompt_tokens + PROMPT_HEADROOM_TOKENS},
+    }
+    stats = regen_module.run_regen(cfg, run_dir, contract)
+    assert stats["max_prompt_tokens"] == prompt_tokens
+    assert stats["num_kept"] == 2 and stats["skip_reasons"]["prompt_too_long"] == 0
+
+    # One token tighter and every row falls outside the capture window.
+    cfg["capture"]["seq_length"] = prompt_tokens + PROMPT_HEADROOM_TOKENS - 1
+    model.calls = 0
+    with pytest.raises(RuntimeError, match="kept zero samples"):
+        regen_module.run_regen(cfg, run_dir, contract)
+    skipped = read_jsonl(run_dir / "regen" / "skipped.jsonl")
+    assert [entry["reason"] for entry in skipped] == ["prompt_too_long", "prompt_too_long"]
 
 
 @pytest.mark.parametrize("reuse_target", [False, True])

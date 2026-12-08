@@ -21,6 +21,7 @@ from scripts import p0_time_to_quality as ttq
 from vlm_dflash import runtime
 from vlm_dflash.config import load_config
 from vlm_dflash.data.sharegpt import load_sharegpt, row_image_paths, row_is_multi_turn
+from vlm_dflash.target.prompts import PROMPT_HEADROOM_TOKENS
 from vlm_dflash.utils import read_json, read_jsonl, sha256_file, sha256_json
 
 
@@ -58,13 +59,13 @@ def _eligible(row, seq_length):
         turns, full, spans = regen.get("turns"), regen.get("full_ids"), regen.get("answer_spans")
         if not (turns and full and spans and turns[-1].get("prompt_ids")):
             raise ValueError(f"Missing regenerated multi-turn inputs for {row.get('id')!r}.")
-        if len(turns[-1]["prompt_ids"]) + 8 > seq_length:
+        if len(turns[-1]["prompt_ids"]) + PROMPT_HEADROOM_TOKENS > seq_length:
             raise ValueError(f"Regenerated prompt exceeds capture.seq_length for {row.get('id')!r}.")
         return any(0 < start < min(end, seq_length, len(full)) for start, end in spans)
     prompt, answer = regen.get("prompt_ids"), regen.get("answer_ids")
     if not prompt or not isinstance(answer, list):
         raise ValueError(f"Missing regenerated prompt/answer tokens for {row.get('id')!r}.")
-    if len(prompt) + 8 > seq_length:
+    if len(prompt) + PROMPT_HEADROOM_TOKENS > seq_length:
         raise ValueError(f"Regenerated prompt exceeds capture.seq_length for {row.get('id')!r}.")
     return bool(answer)
 

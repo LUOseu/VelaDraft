@@ -24,7 +24,14 @@ import torch
 from PIL import Image
 
 from ..data.sharegpt import row_image_path, row_image_paths, row_is_multi_turn, row_question
-from .prompts import encode_conversation, encode_prompt, messages_from_row, multimodal_token_ids, same_text_render
+from .prompts import (
+    PROMPT_HEADROOM_TOKENS,
+    encode_conversation,
+    encode_prompt,
+    messages_from_row,
+    multimodal_token_ids,
+    same_text_render,
+)
 from .visual_probe import SinglePassVisualProbe, VisualProbeConfig, predecessor_positions
 
 
@@ -478,7 +485,7 @@ def _prepare_single_turn(
         )
     answer_ids = row["regen"]["answer_ids"]
     prompt_len = len(stored_prompt)
-    if prompt_len + 8 > seq_length:
+    if prompt_len + PROMPT_HEADROOM_TOKENS > seq_length:
         raise RuntimeError(f"Prompt of sample {row.get('id')} ({prompt_len} tokens) exceeds seq_length.")
     answer_len = min(len(answer_ids), seq_length - prompt_len)
     full_ids = torch.tensor(stored_prompt + answer_ids[:answer_len], dtype=torch.long)
@@ -585,7 +592,7 @@ def _prepare_multi_turn(
                 f"Answer span mismatch for sample {row.get('id')}: stored answer ids do not match full_ids."
             )
     prompt_len_last = len(turns[-1]["prompt_ids"])
-    if prompt_len_last + 8 > seq_length:
+    if prompt_len_last + PROMPT_HEADROOM_TOKENS > seq_length:
         raise RuntimeError(f"Final prompt of sample {row.get('id')} ({prompt_len_last} tokens) exceeds seq_length.")
     keep = min(len(stored_full_ids), seq_length)
     full_ids = torch.tensor(stored_full_ids[:keep], dtype=torch.long)
