@@ -8,7 +8,7 @@ Machine-readable artifact: `docs/npu/sprint3_node_a_video_pavb.json`
 ## 验收摘要
 
 - **A1（0-KV + PAVB 热身）**：在 910B3 上完成 256 步 warm-start（run256）与 512 步续训（run768，从 200K checkpoint 起累计 768 步），导出 CPU 可严格加载的 safetensors。64 图 docvqa 顺序验证 **64/64 token_exact**，drafter 私有视觉 KV **0 字节**；并行验证 192 对中 171 对精确，实测 **1.53×**（中位 1.47×），**未达到 >2.0× 目标**；strict_parallel（margin=2.0）恢复精确性 13/16 与 57/64，仍非 100%；64 图顺序端到端 **0.845×**（未加速），如实记录。
-- **A2-1（8 卡真实长视频训练）**：32K / 64K / 128K 真实 Video-MME 三档 × 三种视觉数据策略（native borrowed、projected query、projected KV exchange），共 9 个单元在 8×910B3 HCCL 上全部 rc=0、loss 全程有限；稳态步时 32K 0.20–0.31 s、64K 0.28–0.48 s、128K 0.58–0.73 s；峰值分配 16.57–20.06 GiB/卡。
+- **A2-1（8 卡真实长视频训练）**：32K / 64K / 128K 真实 Video-MME 三档 × 三种视觉数据策略（native borrowed、projected query、projected KV exchange），共 9 个单元在 8×910B3 HCCL 上全部 rc=0、loss 全程有限；稳态步时 32K 0.26–0.35 s、64K 0.41–0.54 s、128K 0.73–0.94 s；峰值分配 16.67–20.06 GiB/卡。
 - **A2-2（单卡推理）**：npu:0 独占完成 8K/16K/32K × 两套 checkpoint（PAVB run768、200K projected）的全部对照；PAVB 各臂私有视觉 KV 均为 0，相对 Native AR 加速 **1.075–1.375×**；200K projected_full 在 8K/16K 为 1.325×/1.177×，32K 因 13.42 s prefill 降至 **0.677×**，同档 borrowed 仍 1.048×；64K 单卡 speculative 出现**真实 OOM**（AR 仍可 24.4 s 完成），已记录分配边界。
 - **门禁**：目标 pytest 29 passed / 4 skipped（仅 CUDA / CUDA Graph 用例），rc=0；`scripts/check_docs.py` 通过；JSON 合法；脱敏命中 0；Node A 8 卡空闲。未改动冻结文档 `docs/npu/STATUS.md` 与 `docs/npu/HARDWARE_RESULTS.md`。
 
@@ -126,20 +126,20 @@ Steady s/update is the mean of all updates after the first (compile/warm-up). Hi
 
 | Cell | Updates | Seq tok | Visual rows | First (s) | Steady (s) | Loss first → last | Peak alloc / reserved (GiB) | Hidden MiB/rank | Native KV MiB/rank |
 | --- | ---: | ---: | ---: | ---: | ---: | --- | --- | ---: | ---: |
-| 32K borrowed | 10 | 34,211 | 32,928 | 4.389 | 0.302 | 3.259 → 0.074 | 16.573 / 17.301 | 60.1 | 96.5 |
-| 32K projected query | 10 | 34,211 | 32,928 | 4.224 | 0.310 | 2.773 → 0.030 | 16.667 / 17.515 | 253.1 | 0.0 |
-| 32K projected KV | 10 | 34,211 | 32,928 | 4.176 | 0.201 | 2.773 → 0.030 | 16.667 / 17.187 | 253.1 | 0.0 |
-| 64K borrowed | 10 | 68,025 | 65,562 | 4.782 | 0.475 | 3.333 → 0.097 | 16.723 / 17.882 | 115.5 | 192.1 |
-| 64K projected query | 10 | 68,025 | 65,562 | 4.025 | 0.412 | 2.945 → 0.068 | 16.910 / 18.329 | 499.6 | 0.0 |
-| 64K projected KV | 10 | 68,025 | 65,562 | 3.826 | 0.285 | 2.945 → 0.068 | 16.910 / 19.826 | 499.6 | 0.0 |
-| 128K borrowed | 8 | 135,635 | 130,830 | 5.257 | 0.725 | 3.005 → 0.204 | 17.018 / 18.898 | 225.2 | 383.3 |
-| 128K projected query | 8 | 135,635 | 130,830 | 4.478 | 0.631 | 2.726 → 0.129 | 17.393 / 20.033 | 991.8 | 0.0 |
-| 128K projected KV | 8 | 135,635 | 130,830 | 3.848 | 0.580 | 2.726 → 0.129 | 20.062 / 24.534 | 991.8 | 0.0 |
+| 32K borrowed | 10 | 34,211 | 32,928 | 4.459 | 0.302 | 3.259 → 0.074 | 16.727 / 17.301 | 60.1 | 96.5 |
+| 32K projected query | 10 | 34,211 | 32,928 | 4.326 | 0.347 | 2.773 → 0.030 | 16.668 / 17.516 | 253.1 | 0.0 |
+| 32K projected KV | 10 | 34,211 | 32,928 | 4.328 | 0.257 | 2.773 → 0.030 | 16.668 / 17.186 | 253.1 | 0.0 |
+| 64K borrowed | 10 | 68,025 | 65,562 | 4.910 | 0.475 | 3.333 → 0.097 | 17.026 / 17.881 | 115.5 | 192.1 |
+| 64K projected query | 10 | 68,025 | 65,562 | 6.346 | 0.535 | 2.945 → 0.068 | 16.910 / 18.326 | 499.6 | 0.0 |
+| 64K projected KV | 10 | 68,025 | 65,562 | 4.170 | 0.413 | 2.945 → 0.068 | 16.910 / 19.824 | 499.6 | 0.0 |
+| 128K borrowed | 8 | 135,635 | 130,830 | 5.539 | 0.725 | 3.005 → 0.204 | 17.620 / 18.898 | 225.2 | 383.3 |
+| 128K projected query | 8 | 135,635 | 130,830 | 8.536 | 0.936 | 2.726 → 0.129 | 17.394 / 20.031 | 991.8 | 0.0 |
+| 128K projected KV | 8 | 135,635 | 130,830 | 4.345 | 0.846 | 2.726 → 0.129 | 20.060 / 24.535 | 991.8 | 0.0 |
 
 All nine cells completed with rc=0 and all losses finite. Observations:
 
-- KV-exchange is the fastest steady path at every context: 32K 0.201 s vs 0.302–0.310 s; 64K 0.285 s vs 0.412–0.475 s; 128K 0.580 s vs 0.631–0.725 s.
-- The exchange path buys that speed with HBM at 128K: 20.062 GiB allocated / 24.534 GiB reserved, versus 17.018 / 18.898 for native borrowed (about 5.6 GiB more reserved for roughly 20% lower step time).
+- KV exchange is the fastest steady path at 32K (0.257 s vs 0.302 s borrowed and 0.347 s projected query) and 64K (0.413 s vs 0.475 s and 0.535 s). At 128K native borrowed is fastest (0.725 s), ahead of KV exchange (0.846 s) and projected query (0.936 s), so the KV-exchange advantage does not extend to the longest context on this layout.
+- The exchange path buys its 32K/64K speed with HBM at 128K: 20.060 GiB allocated / 24.535 GiB reserved, versus 17.620 / 18.898 for native borrowed (about 5.6 GiB more reserved for a step that is also slower than borrowed).
 - Native borrowed carries target visual KV per rank (96.5 → 383.3 MiB) and prefetches it; projected carries hidden states per rank (253.1 → 991.8 MiB) and no native KV.
 - Query and KV cells share identical losses at each context because supervision is identical and only visual-KV delivery differs.
 - These are 8–10 update throughput/feasibility probes, not convergence runs.
