@@ -229,3 +229,52 @@ def test_event_timer_records_both_boundaries_on_selected_device(monkeypatch):
     assert recorded == [selected, selected]
     assert current[0].index == 1
 
+
+def test_timing_run_events_cover_every_device_and_take_the_max(monkeypatch):
+    devices = [torch.device("privateuseone", 0), torch.device("privateuseone", 1)]
+    current = [None]
+    recorded = []
+
+    @contextmanager
+    def device_context(device):
+        previous = current[0]
+        current[0] = device
+        try:
+            yield
+        finally:
+            current[0] = previous
+
+    class Event:
+        def __init__(self, *, enable_timing):
+            assert enable_timing
+            self.device = current[0]
+
+        def record(self):
+            recorded.append(self.device)
+
+        def elapsed_time(self, other):
+            return 100.0 if self.device.index == 0 else 300.0
+
+    api = types.SimpleNamespace(Event=Event, device=device_context)
+    monkeypatch.setattr(runtime, "_api_for", lambda device: api)
+    monkeypatch.setattr(runtime, "synchronize", lambda device: None)
+
+    timer = runtime.TimingRun.start(devices[0], devices=devices)
+    # One start and one stop event per participating device; a cross-card
+    # region is as long as its slowest device, never the first card alone.
+    assert timer.elapsed_seconds() == 0.3
+    assert recorded == [devices[0], devices[1], devices[0], devices[1]]
+    assert current[0] is None
+
+
+def test_timing_run_multi_device_falls_back_to_synchronized_wall_clock(monkeypatch):
+    devices = [torch.device("cpu"), torch.device("cuda", 0)]
+    synced = []
+    monkeypatch.setattr(runtime, "_api_for", lambda device: None)
+    monkeypatch.setattr(runtime, "synchronize", lambda device: synced.append(device))
+
+    timer = runtime.TimingRun.start(devices[0], devices=devices)
+    assert timer.start_events == ()
+    assert timer.elapsed_seconds() >= 0.0
+    assert set(synced) == set(devices)
+

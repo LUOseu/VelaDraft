@@ -14,7 +14,7 @@ from ..adapters import adapter_for_contract, adapter_for_model, require_cache_cr
 from ..algorithms import get_algorithm
 from ..data.sharegpt import load_sharegpt, row_image_path, row_image_paths, row_is_multi_turn, row_question
 from ..provenance import assert_identity, identity_from_contract, record_stage
-from ..target.load import load_target, require_single_device_target
+from ..target.load import load_target
 from ..target.prompts import encode_prompt, messages_from_row, render_conversation
 from ..utils import ensure_dir, log, sha256_json, write_json, write_jsonl
 from .accept import summarize_samples
@@ -157,9 +157,20 @@ def load_eval_rows(prompt_source: dict | None, run_dir: Path, default_split: str
     raise ValueError(f"Unknown prompt_source type {kind!r} (expected 'run_val' or 'sharegpt_jsonl').")
 
 
-def prepare_prompts(model, processor, rows, media_dir, *, max_new_tokens: int, device, label: str = "eval") -> list[dict]:
+def prepare_prompts(
+    model,
+    processor,
+    rows,
+    media_dir,
+    *,
+    max_new_tokens: int,
+    device,
+    label: str = "eval",
+    sync_devices=None,
+) -> list[dict]:
     """Target-only greedy anchors: the equivalence reference for each row."""
     log(f"{label}: target-only greedy on {len(rows)} prompts")
+    sync_devices = list(sync_devices) if sync_devices is not None else [device]
     prompts = []
     for row in rows:
         if row_is_multi_turn(row):
@@ -180,13 +191,13 @@ def prepare_prompts(model, processor, rows, media_dir, *, max_new_tokens: int, d
             image = Image.open(row_image_path(row, media_dir)).convert("RGB")
             inputs = encode_prompt(processor, row_question(row), image)
         inputs = {key: value.to(device) for key, value in inputs.items()}
-        runtime.synchronize(device)
+        runtime.synchronize_devices(sync_devices)
         started = time.perf_counter()
         with torch.inference_mode():
             generated = model.generate(
                 **inputs, max_new_tokens=max_new_tokens, do_sample=False, repetition_penalty=1.0
             )
-        runtime.synchronize(device)
+        runtime.synchronize_devices(sync_devices)
         wall = time.perf_counter() - started
         prompt_len = int(inputs["input_ids"].shape[1])
         prompts.append(
@@ -199,6 +210,36 @@ def prepare_prompts(model, processor, rows, media_dir, *, max_new_tokens: int, d
             }
         )
     return prompts
+
+
+def target_only_summary(prompts: list[dict]) -> dict:
+    """AR baseline statistics from the target-only greedy pass.
+
+    ``per_sample`` keeps each prompt's wall time and decode rate so a report can
+    pair the native/target-only arm with the speculative arms prompt by prompt;
+    the aggregate fields keep the earlier mean/decode-rate definitions.
+    """
+    total_wall = sum(entry["wall_seconds"] for entry in prompts)
+    total_tokens = sum(len(entry["tokens"]) for entry in prompts)
+    per_sample = []
+    for entry in prompts:
+        wall = entry["wall_seconds"]
+        tokens = len(entry["tokens"])
+        per_sample.append(
+            {
+                "id": entry.get("id"),
+                "prompt_len": entry.get("prompt_len"),
+                "new_tokens": tokens,
+                "wall_seconds": wall,
+                "decode_tokens_per_second": (tokens / wall) if wall > 0 else None,
+            }
+        )
+    return {
+        "mean_new_tokens": (total_tokens / len(prompts)) if prompts else None,
+        "wall_seconds_per_sample": (total_wall / len(prompts)) if prompts else None,
+        "decode_tokens_per_second": (total_tokens / total_wall) if total_wall > 0 else None,
+        "per_sample": per_sample,
+    }
 
 
 def run_checkpoints(
@@ -227,6 +268,12 @@ def run_checkpoints(
     opt-in and never mixed into correctness tables).
     """
     device = next(model.parameters()).device
+    # A sharded target spans every device that owns a parameter or buffer; the
+    # draft sits on the first target device. Timing must join all of them, not
+    # just the device the prompt tensors happen to live on.
+    timing_devices = runtime.accelerator_devices(model) or [device]
+    if device not in timing_devices:
+        timing_devices = sorted({*timing_devices, device}, key=lambda item: (item.type, item.index or 0))
     eval_adapter = adapter_for_model(model)
     if stop_ids is None:
         stop_ids = set(_stops(model))
@@ -254,7 +301,7 @@ def run_checkpoints(
         for entry in prompts:
             inputs = entry["inputs"]
             target_kwargs = eval_adapter.forward_kwargs_from_inputs(inputs)
-            runtime.synchronize(inputs["input_ids"].device)
+            runtime.synchronize_devices(timing_devices)
             started = time.perf_counter()
             with torch.inference_mode():
                 output_ids, stats = draft.spec_generate(
@@ -267,8 +314,9 @@ def run_checkpoints(
                     return_stats=True,
                     sequential_target_verification=sequential_verification,
                     strict_parallel_margin=strict_parallel_margin,
+                    timing_devices=tuple(timing_devices),
                 )
-            runtime.synchronize(inputs["input_ids"].device)
+            runtime.synchronize_devices(timing_devices)
             wall = time.perf_counter() - started
             strict_rounds += float(stats.get("strict_parallel_rounds", 0.0) or 0.0)
             strict_fallbacks += float(stats.get("strict_fallback_rounds", 0.0) or 0.0)
@@ -383,8 +431,6 @@ def evaluate(
     prompt_source: dict | None = None,
     workload: str | None = None,
 ) -> dict:
-    require_single_device_target(cfg, "eval")
-    require_cache_crop_rollback(adapter_for_contract(contract), "eval")
     run_dir = Path(run_dir)
     eval_cfg = cfg.get("eval", {})
     num_prompts = int(num_prompts if num_prompts is not None else eval_cfg.get("num_prompts", 64))
@@ -398,6 +444,13 @@ def evaluate(
             "eval.verification must be one of 'sequential', 'parallel' or 'strict_parallel', "
             f"got {verification!r}"
         )
+    # Only strict_parallel promises token-exactness through a crop-and-reverify
+    # fallback, so only it requires a target cache that can roll back. A
+    # sequential run never feeds a rejected token to the target (exact even for
+    # hybrid recurrent layers) and a parallel run reports its own token_exact
+    # rate instead of claiming parity.
+    if verification == "strict_parallel":
+        require_cache_crop_rollback(adapter_for_contract(contract), "eval")
     sequential_verification = verification == "sequential"
     strict_parallel_margin = (
         float(eval_cfg.get("strict_parallel_margin", 2.0)) if verification == "strict_parallel" else None
@@ -412,6 +465,9 @@ def evaluate(
     rows = rows[:num_prompts]
     model, processor = load_target(cfg, contract)
     device = next(model.parameters()).device
+    target_devices = runtime.accelerator_devices(model) or [device]
+    for target_device in target_devices:
+        runtime.reset_peak_memory_stats(target_device)
     target_tied_head = _target_head_is_tied(model)
     contract_tied = contract.get("head", {}).get("tie_word_embeddings")
     if contract_tied is not None and bool(contract_tied) != target_tied_head:
@@ -429,9 +485,15 @@ def evaluate(
     )
 
     prompts = prepare_prompts(
-        model, processor, rows, media_dir, max_new_tokens=max_new_tokens, device=device, label="eval"
+        model,
+        processor,
+        rows,
+        media_dir,
+        max_new_tokens=max_new_tokens,
+        device=device,
+        label="eval",
+        sync_devices=target_devices,
     )
-    target_only_wall = sum(entry["wall_seconds"] for entry in prompts) / max(1, len(prompts))
 
     all_results, equivalence_runs, per_sample_rows, parallel_diagnostic = run_checkpoints(
         model,
@@ -478,6 +540,17 @@ def evaluate(
             "target_tie_word_embeddings": target_tied_head,
             "record_acceptance_events": bool(eval_cfg.get("record_acceptance_events")),
         },
+        "device_memory": {
+            "target_devices": [str(item) for item in target_devices],
+            # Peak allocated (not reserved) on every device that owns target
+            # weights, measured after the target load and reset there; a
+            # 2×NPU shard must be reported as a pair, never a single card.
+            "peak_allocated_gb": {
+                str(item): round(peak / 1e9, 3)
+                for item in target_devices
+                if (peak := runtime.max_memory_allocated(item)) is not None
+            },
+        },
         "equivalence_check": {
             "num_prompts": len(rows),
             "token_exact": bool(equivalence_runs) and all(run["token_exact"] for run in equivalence_runs.values()),
@@ -500,13 +573,7 @@ def evaluate(
         "runs": all_results,
         "target_only": {
             "role": "output/speed reference (no drafter; AL is undefined without draft proposals)",
-            "mean_new_tokens": sum(len(entry["tokens"]) for entry in prompts) / len(prompts),
-            "wall_seconds_per_sample": target_only_wall,
-            "decode_tokens_per_second": (
-                sum(len(entry["tokens"]) for entry in prompts) / sum(entry["wall_seconds"] for entry in prompts)
-                if sum(entry["wall_seconds"] for entry in prompts) > 0
-                else None
-            ),
+            **target_only_summary(prompts),
         },
     }
     eval_dir = ensure_dir(run_dir / "eval")

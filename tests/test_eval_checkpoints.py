@@ -94,3 +94,27 @@ def test_warm_start_eval_baseline_reports_checkpoint_provenance(monkeypatch, tmp
     assert initial["role"] == "acceptance baseline (initial checkpoint)"
     assert initial["checkpoint_step"] == 75000
     assert len(initial["per_slot_acceptance"]) == (8 if sample_from_anchor else 7)
+
+
+def test_target_only_summary_reports_per_sample_rates():
+    from vlm_dflash.eval.run import target_only_summary
+
+    prompts = [
+        {"id": "a", "prompt_len": 5, "tokens": [1, 2, 3], "wall_seconds": 1.5},
+        {"id": "b", "prompt_len": 7, "tokens": [4, 5], "wall_seconds": 0.5},
+        {"id": "c", "prompt_len": 9, "tokens": [], "wall_seconds": 0.0},
+    ]
+    summary = target_only_summary(prompts)
+    assert summary["mean_new_tokens"] == pytest.approx(5 / 3)
+    assert summary["wall_seconds_per_sample"] == pytest.approx(2 / 3)
+    assert summary["decode_tokens_per_second"] == pytest.approx(5 / 2)
+    assert [row["decode_tokens_per_second"] for row in summary["per_sample"]] == [2.0, 4.0, None]
+    assert summary["per_sample"][0] == {
+        "id": "a", "prompt_len": 5, "new_tokens": 3, "wall_seconds": 1.5, "decode_tokens_per_second": 2.0,
+    }
+    assert target_only_summary([]) == {
+        "mean_new_tokens": None,
+        "wall_seconds_per_sample": None,
+        "decode_tokens_per_second": None,
+        "per_sample": [],
+    }
