@@ -1,0 +1,291 @@
+{
+  "artifact": "npu-v2-agents-table3-results-v1",
+  "date": "2026-12-08",
+  "scope": "AGENTS Table 3 Panel A/B on ascend910b3-node-a (8x Ascend 910B3), Node B not touched",
+  "software": {
+    "cann": "9.0.0",
+    "torch": "2.10.0+cpu",
+    "torch_npu": "2.10.0",
+    "transformers": "5.12.1",
+    "python": "3.10.12",
+    "venv": "/opt/veladraft-env"
+  },
+  "hardware": {
+    "host": "ascend910b3-node-a",
+    "npus": 8,
+    "device": "Ascend910B3",
+    "hbm_gib_per_card": 60.96,
+    "cpu_count": 192,
+    "intra_node": "HCCS full mesh (8 ranks, topo.txt)"
+  },
+  "preflight": {
+    "doctor": "ok",
+    "backend_status": "NPU_UNVERIFIED",
+    "visible_devices": 8,
+    "env": {
+      "VELA_CLUSTER_PYTHON": "/opt/veladraft-env/bin/python",
+      "VELA_CLUSTER_DEVICE": "npu:0",
+      "VELA_CLUSTER_TARGET": "assets/models/Qwen3-VL-8B-Instruct"
+    },
+    "artifacts": ["doctor.json", "topo.txt"]
+  },
+  "protocol": {
+    "driver": "table3_driver.py (one repo script scripts/train_visual_sharded.py for every row)",
+    "geometry": {
+      "anchors": 64,
+      "hidden_size": 4096,
+      "intermediate_size": 12288,
+      "draft_layers": 5,
+      "heads": 32,
+      "kv_heads": 8,
+      "head_dim": 128,
+      "block_size": 16,
+      "vocab_size": 151936,
+      "mask_token_id": 151669,
+      "target_layers": [1, 17, 33],
+      "dtype": "bfloat16"
+    },
+    "input": "single synthetic reference per case, identical order across arms",
+    "steps": 6,
+    "warmup_steps": 2,
+    "repeats": 2,
+    "measured_updates_per_cell": 8,
+    "timing_boundary": "device-synchronized per-update train_step_seconds; peak allocator bytes per rank",
+    "classification": "ok / oom / failed / nonfinite / timeout from return code, train_summary.json and log regex"
+  },
+  "panel_a": {
+    "description": "Attention/topology arms at 32K/64K/128K/256K. Cells are median steady-state seconds per update / peak allocator GiB per rank; repeats are independent processes.",
+    "rows": [
+      {
+        "row": "1",
+        "arm": "sdpa-dense",
+        "world": 1,
+        "context_parallel_size": 1,
+        "path": "PyTorch SDPA, dense bool mask over the full context (--visual-exchange kv)",
+        "cells": {
+          "32768": {"median_seconds": 0.3787, "peak_allocated_gib": 23.96, "status": "ok", "repeats_seconds": [0.3785, 0.3789]},
+          "65536": {"median_seconds": 0.5905, "peak_allocated_gib": 26.57, "status": "ok", "repeats_seconds": [0.5906, 0.5904]},
+          "131072": {"median_seconds": 1.0065, "peak_allocated_gib": 35.87, "status": "ok", "repeats_seconds": [1.0066, 1.0063]},
+          "262144": {"status": "oom", "repeats": 2, "error": "NPU out of memory. Tried to allocate 4.02 GiB; 41.53 GiB already allocated; 3.56 GiB free; 56.83 GiB reserved"}
+        }
+      },
+      {
+        "row": "2",
+        "arm": "sdpa-chunked",
+        "world": 1,
+        "context_parallel_size": 1,
+        "path": "PyTorch sdpa_chunked, 256-row query chunks, full K/V softmax (--visual-exchange query)",
+        "cells": {
+          "32768": {"median_seconds": 3.9015, "peak_allocated_gib": 54.95, "status": "ok", "repeats_seconds": [3.9225, 3.8805]},
+          "65536": {"status": "oom", "repeats": 2, "error": "NPU out of memory. Tried to allocate 34.00 MiB; 57.85 GiB already allocated; 5.48 MiB free; 60.53 GiB reserved"},
+          "131072": {"status": "oom", "repeats": 2},
+          "262144": {"status": "oom", "repeats": 2}
+        }
+      },
+      {
+        "row": "2b",
+        "arm": "sdpa-chunked-16k",
+        "world": 1,
+        "context_parallel_size": 1,
+        "diagnostic_only": true,
+        "path": "Same chunked path with the Sprint-1 tuned 16384-row chunk",
+        "cells": {
+          "32768": {"median_seconds": 1.9492, "peak_allocated_gib": 34.04, "status": "ok", "repeats_seconds": [1.9470, 1.9513]},
+          "65536": {"median_seconds": 3.6506, "peak_allocated_gib": 38.75, "status": "ok", "repeats_seconds": [3.6498, 3.6514]},
+          "131072": {"median_seconds": 7.1322, "peak_allocated_gib": 48.18, "status": "ok", "repeats_seconds": [7.1258, 7.1385]},
+          "262144": {"status": "oom", "repeats": 2, "error": "NPU out of memory. Tried to allocate 2.00 GiB; 55.42 GiB already allocated; 1.73 GiB free; 58.78 GiB reserved"}
+        }
+      },
+      {
+        "row": "3",
+        "arm": "cp8-kv",
+        "world": 8,
+        "context_parallel_size": 8,
+        "path": "--backend hccl --visual-exchange kv (all-gather K/V, dense SDPA)",
+        "gradient_all_reduce_calls_per_rank": 58,
+        "gradient_overlapped_calls_per_rank": 0,
+        "cells": {
+          "32768": {"median_seconds": 0.2339, "peak_allocated_gib": 23.30, "status": "ok", "repeats_seconds": [0.2326, 0.2352]},
+          "65536": {"median_seconds": 0.2858, "peak_allocated_gib": 23.39, "status": "ok", "repeats_seconds": [0.2864, 0.2851]},
+          "131072": {"median_seconds": 0.3932, "peak_allocated_gib": 23.58, "status": "ok", "repeats_seconds": [0.3920, 0.3943]},
+          "262144": {"median_seconds": 0.6444, "peak_allocated_gib": 27.96, "status": "ok", "repeats_seconds": [0.6443, 0.6444]}
+        }
+      },
+      {
+        "row": "4",
+        "arm": "cp8-v2",
+        "world": 8,
+        "context_parallel_size": 8,
+        "path": "--visual-exchange query --fused-visual --frozen-visual-kv --grad-bucket-mib 64 --overlap-gradients",
+        "gradient_all_reduce_calls_per_rank": 42,
+        "gradient_overlapped_calls_per_rank": 32,
+        "gradient_max_pack_bytes_per_rank": 33554432,
+        "gradient_input_bytes_per_rank": 2516716544,
+        "cells": {
+          "32768": {"median_seconds": 0.2578, "peak_allocated_gib": 23.42, "status": "ok", "repeats_seconds": [0.2585, 0.2570]},
+          "65536": {"median_seconds": 0.2867, "peak_allocated_gib": 23.59, "status": "ok", "repeats_seconds": [0.2853, 0.2881]},
+          "131072": {"median_seconds": 0.3625, "peak_allocated_gib": 24.40, "status": "ok", "repeats_seconds": [0.3624, 0.3625]},
+          "262144": {"median_seconds": 0.5331, "peak_allocated_gib": 26.25, "status": "ok", "repeats_seconds": [0.5333, 0.5329]}
+        }
+      }
+    ],
+    "v2_vs_kv_time_ratio_kv_over_v2": {"32768": 0.907, "65536": 0.997, "131072": 1.085, "262144": 1.209},
+    "v2_vs_kv_peak_ratio_kv_over_v2": {"32768": 0.995, "65536": 0.992, "131072": 0.966, "262144": 1.065},
+    "single_card_dense_vs_chunked_32k": {"time_ratio": 10.30, "peak_ratio": 2.29}
+  },
+  "panel_b": {
+    "description": "Strong scaling of the VelaDraft arm (query exchange + fused visual + frozen visual K/V, no overlap so CP<world stays legal) at 32K/64K; medians of 2 independent runs.",
+    "arm": "cpN-v2",
+    "cells": [
+      {"arm": "cp1-v2", "world": 1, "cp": 1, "cells": {
+        "32768": {"median_seconds": 0.4692, "peak_allocated_gib": 25.26, "repeats_seconds": [0.4690, 0.4693]},
+        "65536": {"median_seconds": 0.7102, "peak_allocated_gib": 30.09, "repeats_seconds": [0.7105, 0.7099]}}},
+      {"arm": "cp2-v2", "world": 2, "cp": 2, "cells": {
+        "32768": {"median_seconds": 0.5104, "peak_allocated_gib": 23.95, "repeats_seconds": [0.5108, 0.5100]},
+        "65536": {"median_seconds": 0.6336, "peak_allocated_gib": 24.66, "repeats_seconds": [0.6334, 0.6337]}}},
+      {"arm": "cp4-v2", "world": 4, "cp": 4, "cells": {
+        "32768": {"median_seconds": 0.3274, "peak_allocated_gib": 23.59, "repeats_seconds": [0.3271, 0.3276]},
+        "65536": {"median_seconds": 0.3857, "peak_allocated_gib": 23.94, "repeats_seconds": [0.3846, 0.3868]}}},
+      {"arm": "cp8dp1-v2", "world": 8, "cp": 8, "data_parallel": 1, "cells": {
+        "32768": {"median_seconds": 0.2586, "peak_allocated_gib": 23.42, "repeats_seconds": [0.2561, 0.2610]},
+        "65536": {"median_seconds": 0.2804, "peak_allocated_gib": 23.59, "repeats_seconds": [0.2799, 0.2808]}}},
+      {"arm": "cp4dp2-v2", "world": 8, "cp": 4, "data_parallel": 2, "cells": {
+        "32768": {"median_seconds": 0.2769, "peak_allocated_gib": 23.59, "repeats_seconds": [0.2771, 0.2766]},
+        "65536": {"median_seconds": 0.3307, "peak_allocated_gib": 23.94, "repeats_seconds": [0.3312, 0.3302]}}}
+    ],
+    "strong_scaling_vs_cp1": {
+      "32768": {"cp2": {"speedup": 0.919, "efficiency": 0.460}, "cp4": {"speedup": 1.433, "efficiency": 0.358}, "cp8": {"speedup": 1.814, "efficiency": 0.227}},
+      "65536": {"cp2": {"speedup": 1.121, "efficiency": 0.560}, "cp4": {"speedup": 1.841, "efficiency": 0.460}, "cp8": {"speedup": 2.533, "efficiency": 0.317}}
+    },
+    "cp8dp1_vs_cp4dp2": {
+      "32768": {"cp8dp1_seconds": 0.2586, "cp4dp2_seconds": 0.2769, "cp8dp1_speedup": 1.071},
+      "65536": {"cp8dp1_seconds": 0.2804, "cp4dp2_seconds": 0.3307, "cp8dp1_speedup": 1.180}
+    }
+  },
+  "hccs": {
+    "probe": "hccl/hccl_smoke_fixed.py (shipped probe fixed for torch 2.10 all-gather shapes; bandwidth formulas unchanged), 20 iterations, 5 warmup, 64 MiB and 8 MiB all-reduce",
+    "results": [
+      {"world": 2, "all_gather_matches": true, "reduce_scatter_matches": true, "all_reduce_matches": true,
+       "all_reduce_8MiB": {"seconds": 0.00049399, "bus_gb_s": 16.98, "algorithm_gb_s": 16.98},
+       "all_reduce_64MiB": {"seconds": 0.0036629, "bus_gb_s": 18.32, "algorithm_gb_s": 18.32}},
+      {"world": 4, "all_gather_matches": true, "reduce_scatter_matches": true, "all_reduce_matches": true,
+       "all_reduce_8MiB": {"seconds": 0.00032072, "bus_gb_s": 39.23, "algorithm_gb_s": 26.16},
+       "all_reduce_64MiB": {"seconds": 0.0019063, "bus_gb_s": 52.81, "algorithm_gb_s": 35.20}},
+      {"world": 8, "all_gather_matches": true, "reduce_scatter_matches": true, "all_reduce_matches": true,
+       "all_reduce_8MiB": {"seconds": 0.00027072, "bus_gb_s": 54.23, "algorithm_gb_s": 30.99},
+       "all_reduce_64MiB": {"seconds": 0.0010375, "bus_gb_s": 113.19, "algorithm_gb_s": 64.68}}
+    ],
+    "phase2c_archive": {"artifact": "runs/hccl_collectives_node_a.json", "world": 8,
+      "all_reduce_8MiB_bus_gb_s": 59.20, "all_reduce_64MiB_bus_gb_s": 113.08},
+    "finding": "Fresh probe reproduces the Phase 2c reference points: 52.81 GB/s at 4 ranks and 113.19 GB/s at 8 ranks (64 MiB all-reduce bus)."
+  },
+  "row5_real_capture": {
+    "input": {
+      "sample_id": "table3-real32k-assembled-panel-images",
+      "source": "224 distinct real held-out panel images (TextVQA/ChartQA/DocVQA) resized to 448x672, ordered by file name",
+      "honesty_note": "No natural video asset exists in the isolated environment; this is an assembled image sequence labelled as such in media_metadata.json, not a captured natural video.",
+      "frames": 224,
+      "height": 448,
+      "width": 672,
+      "expected_visual_tokens": 32928,
+      "video_sha256": "7012e5c0864393ea5381d03f3ff2c600cfc9e1d768a39877ad70185e7e2bf0a0",
+      "frames_sha256": "11ba4c5638ed9da55e1f0c9d28e10c2d2d2dd10d9bf68d395ad71c7922fd0a76",
+      "question": "Describe the images in this sequence."
+    },
+    "captures": {
+      "native_borrowed": {
+        "store": "real_32k_store",
+        "borrowed_visual_layers": [17, 25, 33],
+        "borrowed_visual_shards": 8,
+        "capture_layers": [1, 17, 33],
+        "video_tokens": 32928,
+        "sequence_tokens": 33961,
+        "prompt_tokens": 33913,
+        "answer_tokens": 48,
+        "video_span_count": 112,
+        "video_grid_thw": [[112, 28, 42]],
+        "visual_kv_shape": [32928, 8, 128],
+        "vision_rope_chunk_rows": 0,
+        "store_size": "2.8 GiB",
+        "timing": {"read_decoded_frames": 0.711, "load_model": 22.986, "encode_video": 1.340, "generate_reference": 12.317, "capture_features": 8.477},
+        "peak_allocated_gib": 26.67,
+        "device": "npu:0"
+      },
+      "projected_control": {
+        "store": "real_32k_store_projected",
+        "reference": "real_32k_store/capture_summary.json",
+        "reused_target_head": "real_32k_store/features/target_head.pt",
+        "video_tokens": 32928,
+        "sequence_tokens": 33961,
+        "prompt_tokens": 33913,
+        "answer_tokens": 48,
+        "answer_ids_equal_to_native": true,
+        "prompt_ids_sha256_equal_to_native": true,
+        "hidden_shape": [33961, 12288],
+        "store_size": "797 MiB",
+        "timing": {"read_decoded_frames": 0.317, "load_model": 20.910, "encode_video": 1.849, "capture_features": 10.104},
+        "peak_allocated_gib": 23.99,
+        "note": "Feature-only timing: the teacher answer is reused from the native capture via --reference, so no generate_reference phase ran."
+      }
+    },
+    "training": {
+      "config": "8 ranks, CP=8, DP=1, bf16 draft, 8 updates, anchors requested 64, seed 419, --grad-bucket-mib 64 --overlap-gradients, synthetic contract identity matched to ckpt_init.pt",
+      "visual_rows_per_rank": [4116, 4116, 4116, 4116, 4116, 4116, 4116, 4116],
+      "anchor_blocks_per_rank": [5, 5, 5, 5, 5, 5, 5, 6],
+      "effective_anchor_blocks_total": 41,
+      "anchor_note": "64 anchors requested; the 48-token teacher answer yields only 41 eligible block-8 anchors, so the candidate pool saturates at 41 (no synthetic padding).",
+      "arms": [
+        {
+          "arm": "native-borrowed",
+          "flags": ["--visual-exchange query", "--fused-visual", "--frozen-visual-kv", "--native-borrowed-kv", "--prefetch-native-kv"],
+          "losses": [12.0487, 11.8922, 6.9746, 6.5477, 5.5998, 5.1121, 4.7469, 4.3939],
+          "all_finite": true,
+          "updated_draft": true,
+          "train_step_seconds": [3.8553, 0.2563, 0.1937, 0.1909, 0.2004, 0.1859, 0.1941, 0.1588],
+          "input_seconds": [0.0564, 0.0002, 0.0001, 0.0001, 0.0001, 0.0001, 0.0001, 0.0001],
+          "steady_median_train_seconds": 0.1937,
+          "steady_median_end_to_end_seconds": 0.1938,
+          "peak_allocated_gib": 15.42,
+          "peak_reserved_gib": 16.11,
+          "gradient_all_reduce_calls": 26,
+          "gradient_overlapped_calls": 16,
+          "gradient_max_pack_bytes": 33554432,
+          "gradient_input_bytes": 2516716544
+        },
+        {
+          "arm": "kv-exchange",
+          "flags": ["--visual-exchange kv"],
+          "losses": [13.8244, 11.1273, 6.9850, 6.1765, 6.8762, 5.2244, 4.7743, 5.0935],
+          "all_finite": true,
+          "updated_draft": true,
+          "train_step_seconds": [4.2532, 0.2414, 0.1741, 0.1616, 0.1592, 0.1605, 0.1595, 0.1610],
+          "input_seconds": [0.9993, 0.0391, 0.0427, 0.0429, 0.0432, 0.0428, 0.0430, 0.0430],
+          "steady_median_train_seconds": 0.1610,
+          "steady_median_end_to_end_seconds": 0.2040,
+          "peak_allocated_gib": 15.39,
+          "peak_reserved_gib": 16.28,
+          "gradient_all_reduce_calls": 26,
+          "gradient_overlapped_calls": 16,
+          "gradient_max_pack_bytes": 33554432,
+          "gradient_input_bytes": 2516716544
+        }
+      ],
+      "finding": "Both arms converge on finite losses with identical gradients, geometry, and optimizer settings. Native borrowed K/V hides the per-update host read behind prefetch (0.0001 s vs 0.043 s visible input) and is 1.05x faster end-to-end at steady state; the visible train_step alone is 0.161 s for KV exchange vs 0.194 s for native."
+    }
+  },
+  "boundaries": [
+    {"id": "single-card-256k-dense", "status": "OOM", "detail": "sdpa-dense 256K on one NPU: tried 4.02 GiB; 41.53 GiB allocated, 3.56 GiB free, 56.83 GiB reserved"},
+    {"id": "chunked-256row-64k-plus", "status": "OOM", "detail": "256-row query chunking: 64K/128K/256K all OOM (64K at 57.85 GiB allocated, 5.48 MiB free, 60.53 GiB reserved)"},
+    {"id": "chunked-16k-256k", "status": "OOM", "detail": "16384-row chunking reaches 128K (7.13 s, 48.18 GiB); 256K OOM at 55.42 GiB allocated, 1.73 GiB free, 58.78 GiB reserved"},
+    {"id": "flex-attention", "status": "not routed", "detail": "flex_attention is not routed on NPU (COMPATIBILITY.md); Row 2 uses the exact Python sdpa_chunked path"},
+    {"id": "cross-node-12-card", "status": "BLOCKED", "detail": "12-rank cross-node HCCL rendezvous succeeds but collective setup fails with EI0001/hang; container eth0/32 without cross-pod RoCE/HCCS; leftover processes 0. Per Round constraints Node B was not touched; this boundary is carried from the Phase 3 record."}
+  ],
+  "artifacts": {
+    "root": "agents_eval/runs/node_a_table3",
+    "driver": "table3_driver.py",
+    "results": ["results.jsonl", "a/1", "a/2", "a/2b", "a/3", "a/4", "b/cp1-v2", "b/cp2-v2", "b/cp4-v2", "bdp/cp8dp1-v2", "bdp/cp4dp2-v2"],
+    "hccl": "hccl/hccl_smoke_fixed.py + hccl/w{2,4,8}.log + archived runs/hccl_collectives_node_a.json",
+    "row5": ["real_32k_store", "real_32k_store_projected", "real32k_train_native/train_summary.json", "real32k_train_kv/train_summary.json",
+             "media: agents_eval/video/frames_224x448x672.npy + media_metadata.json + contract.json"]
+  }
+}

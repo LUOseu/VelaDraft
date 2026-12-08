@@ -1,0 +1,453 @@
+{
+  "artifact": "npu-v2-agents-tables124-results-v1",
+  "date": "2026-12-08",
+  "scope": "AGENTS Tables 1/2/4 on ascend910b3-node-b (4x Ascend 910B3); Node A (Table 3) not touched",
+  "software": {
+    "cann": "9.0.0",
+    "torch": "2.10.0+cpu",
+    "torch_npu": "2.10.0",
+    "transformers": "5.12.1",
+    "python": "3.10.12",
+    "venv": "/opt/veladraft-env"
+  },
+  "hardware": {
+    "host": "ascend910b3-node-b",
+    "npus": 4,
+    "device": "Ascend910B3",
+    "hbm_gib_per_card": 60.96,
+    "interconnect": "HCCS (intra-node)"
+  },
+  "preflight": {
+    "doctor": "ok",
+    "backend_status": "NPU_UNVERIFIED",
+    "selected_device": {"requested": "npu:0", "resolved": "npu:0", "name": "Ascend910B3", "total_gb": 65.45},
+    "visible_devices": 4,
+    "artifacts": ["doctor.json", "topo.txt"]
+  },
+  "protocol": {
+    "plan": "p0_campaign/plan.json (sealed; regenerated only for the pinned trainer hash)",
+    "config": "configs/qwen3_vl_8b_npu.yaml",
+    "config_sha256": "387d751dac4a2be7bd91ef8edf979ba410b10fd62cb806b7fcbaa1f9196b6edc",
+    "pinned_train_opd_sha256": "98a3b719727d98f97a8c9f768599cec7e0688e2724e570ae069786d01d5e3f49",
+    "note_npu_fix": "train_opd._reference_ce_rows uses int64 cumprod for the aclnnCumprod bool limitation; CPU-equivalent, pytest 3/3 green",
+    "target": {
+      "model": "Qwen3-VL-8B-Instruct",
+      "fingerprint": "3925a38557fb5f5f21e0ee2b003a9bafe0ac452d8aac2e6ee702e2288b31a1ac",
+      "processor_fingerprint": "2c7327c5b8f51cf4ea8f5ec5396f9f4885996c32d59fb6cb6661c090a8a7885b",
+      "dtype": "bfloat16",
+      "image_min_pixels": 65536,
+      "image_max_pixels": 1048576,
+      "mask_token_id": 151669
+    },
+    "training": {
+      "initialization": {"mode": "random", "seed": 42, "sha256": "5941943b85a9a31acb6ec8bdc2a5ca9137c74696ddc1aabb0b04d8d1b4032ff0"},
+      "references": 2048,
+      "references_per_update": 8,
+      "optimizer_updates": 256,
+      "epochs": 1,
+      "grad_accumulation_steps": 8,
+      "anchors": 32,
+      "visual_budget": 128,
+      "visual_route_layers": [17, 25, 33],
+      "native_kv_layers": [17, 25, 33],
+      "pavb_mode": "cross_head",
+      "pavb_init": "draft",
+      "pavb_target_layers": [17, 25, 33],
+      "reference_kl_weight": 0.3,
+      "projected_feature_capture_layers": [1, 17, 33]
+    },
+    "heldout_panels": {
+      "ocrbench": {"source": "docvqa", "images": 160, "train_overlap": 0},
+      "chartqa": {"source": "chartqa", "images": 160, "train_overlap": 0},
+      "allava": {"source": "textvqa", "images": 160, "train_overlap": 0}
+    },
+    "evaluation": {
+      "max_new_tokens": 128,
+      "verification": "sequential target verification",
+      "quality_metric": "generated tokens per speculative verification round",
+      "bootstrap": "clustered paired over images, 4000 draws, seed 42 + panel index"
+    }
+  },
+  "table2_matched_p0_pair": {
+    "arms": {
+      "projected_topk": {
+        "status": "evaluated",
+        "stop_reason": "steps",
+        "checkpoint_sha256": "9e5592fc453a00596b21c66a3bd8ff4c12a75ba6037dde2c09823c1caf0aec51",
+        "training_gpu_hours": 0.224246,
+        "allocated_gpu_hours_to_checkpoint": 0.530445,
+        "gpu_hours_through_evaluation": 2.6939,
+        "macro_mean_al": 1.129498,
+        "panels": {
+          "ocrbench": {
+            "new_tokens": 10160,
+            "verify_steps": 8986,
+            "mean_al": 1.130648,
+            "evaluation_gpu_hours": 0.494877,
+            "selected_visual_route_sha256": "59b1251a0a215eb9d71b8dc23b55235603508508c879330038b86e77c333d27c"
+          },
+          "chartqa": {
+            "new_tokens": 19201,
+            "verify_steps": 16918,
+            "mean_al": 1.134945,
+            "evaluation_gpu_hours": 0.895833,
+            "selected_visual_route_sha256": "94796cb2cac3a364dbac1323c9f79f7767cc8d06d9f65ee96b6f63693404fdd1"
+          },
+          "allava": {
+            "new_tokens": 16784,
+            "verify_steps": 14947,
+            "mean_al": 1.122901,
+            "evaluation_gpu_hours": 0.772696,
+            "selected_visual_route_sha256": "982615bab61ad42454843dfaa34ec9d37e500c46aba045d748c5aaea26a43945"
+          }
+        }
+      },
+      "borrowed_topk": {
+        "status": "evaluated",
+        "stop_reason": "steps",
+        "checkpoint_sha256": "aa324a6377dd31e876a71f6da08d10b056d2ee519de903322cda688f7a5a4833",
+        "training_gpu_hours": 0.223909,
+        "allocated_gpu_hours_to_checkpoint": 0.530107,
+        "gpu_hours_through_evaluation": 2.7492,
+        "macro_mean_al": 1.197973,
+        "panels": {
+          "ocrbench": {
+            "new_tokens": 10160,
+            "verify_steps": 8478,
+            "mean_al": 1.198396,
+            "evaluation_gpu_hours": 0.506294,
+            "selected_visual_route_sha256": "59b1251a0a215eb9d71b8dc23b55235603508508c879330038b86e77c333d27c"
+          },
+          "chartqa": {
+            "new_tokens": 19201,
+            "verify_steps": 15985,
+            "mean_al": 1.201189,
+            "evaluation_gpu_hours": 0.898888,
+            "selected_visual_route_sha256": "94796cb2cac3a364dbac1323c9f79f7767cc8d06d9f65ee96b6f63693404fdd1"
+          },
+          "allava": {
+            "new_tokens": 16784,
+            "verify_steps": 14053,
+            "mean_al": 1.194336,
+            "evaluation_gpu_hours": 0.813945,
+            "selected_visual_route_sha256": "982615bab61ad42454843dfaa34ec9d37e500c46aba045d748c5aaea26a43945"
+          }
+        }
+      }
+    },
+    "paired_delta_projected_minus_borrowed": {
+      "per_panel": {
+        "ocrbench": {"delta": -0.06774817391757249, "paired_image_95pct": [-0.07657754039087417, -0.059107115940840727]},
+        "chartqa": {"delta": -0.06624358536269614, "paired_image_95pct": [-0.07245387525632041, -0.06012878903142704]},
+        "allava": {"delta": -0.07143481245394345, "paired_image_95pct": [-0.07763348940657999, -0.06495524618215631]}
+      },
+      "macro_delta": -0.06847552391140403,
+      "macro_paired_image_95pct": [-0.07265144877317953, -0.06426185890873544],
+      "draws": 4000
+    },
+    "controls": {
+      "rollouts": 960,
+      "token_exact_fraction": 1.0,
+      "cache_geometry_verified": true,
+      "backends": {"projected_topk": ["sdpa", "sdpa", "sdpa"], "borrowed_topk": ["pavb_reference", "pavb_reference", "pavb_reference"]},
+      "same_visual_route_between_arms": true,
+      "same_generated_tokens_between_arms": true
+    }
+  },
+  "table4_cache_and_training": {
+    "reference_cache": {
+      "artifact": "p0_campaign/reference_cache/manifest.json",
+      "references": 2048,
+      "cache_hit_every_micro_batch": true,
+      "committed_wall_seconds": 1020.737,
+      "receipt_wall_seconds": 1102.315,
+      "logical_bytes": 64164968128,
+      "physical_nfs_bytes_du_sb": 192495500178,
+      "preparation_gpu_hours": 0.306199
+    },
+    "training": {
+      "projected_topk": {
+        "updates": 256,
+        "epochs": 1,
+        "distinct_references": 2048,
+        "mean_update_seconds": 1.574,
+        "update_clock_seconds": 402.944,
+        "process_wall_seconds": 601.517,
+        "failed_attempt_wall_seconds": [143.128, 62.641],
+        "gpu_hours_including_failed_attempts": 0.224246,
+        "gpu_hours_successful_run": 0.167088,
+        "peak_allocated_bytes": 32651587584,
+        "peak_allocated_gib": 30.41,
+        "update_mean_loss_first": 17.474,
+        "update_mean_loss_last": 8.77,
+        "update_mean_loss_min": 6.803
+      },
+      "borrowed_topk": {
+        "updates": 256,
+        "epochs": 1,
+        "distinct_references": 2048,
+        "mean_update_seconds": 1.572,
+        "update_clock_seconds": 402.429,
+        "process_wall_seconds": 604.836,
+        "failed_attempt_wall_seconds": [142.902, 58.333],
+        "gpu_hours_including_failed_attempts": 0.223909,
+        "gpu_hours_successful_run": 0.16801,
+        "peak_allocated_bytes": 33861025792,
+        "peak_allocated_gib": 31.535,
+        "update_mean_loss_first": 16.822,
+        "update_mean_loss_last": 8.588,
+        "update_mean_loss_min": 6.478
+      }
+    },
+    "exports": {
+      "projected_topk": {
+        "directory": "p0_campaign/exports/projected_topk",
+        "parameters": 629179136,
+        "model_safetensors_bytes": 1258362136,
+        "attention_backend": "sdpa",
+        "pavb": null
+      },
+      "borrowed_topk": {
+        "directory": "p0_campaign/exports/borrowed_topk",
+        "parameters": 679510784,
+        "model_safetensors_bytes": 1359025808,
+        "attention_backend": "sdpa",
+        "pavb": {"mode": "cross_head", "target_layer_ids": [17, 25, 33], "separate_query": false}
+      },
+      "cpu_check": {
+        "artifact": "p0_campaign/cpu_load_check.json",
+        "torch_device_backend_autoload": "0",
+        "torch_npu_stubbed_unavailable": true,
+        "torch_npu_imported": false,
+        "devices": ["cpu"],
+        "dtype": "torch.float32",
+        "both_loaded": true
+      }
+    },
+    "evaluation": {
+      "panel_wall_seconds": {
+        "projected_topk": {"ocrbench": 1781.6, "chartqa": 3225.0, "allava": 2781.7},
+        "borrowed_topk": {"ocrbench": 1822.7, "chartqa": 3236.0, "allava": 2930.2}
+      },
+      "evaluation_gpu_hours": {"projected_topk": 2.163406, "borrowed_topk": 2.219127},
+      "note": "six stages ran concurrently; walls include packed-lane sharing, quality is unaffected"
+    },
+    "time_to_quality": {
+      "milestones": {},
+      "quality_target": null,
+      "measured_point": "final (steps-capped at 256)",
+      "allocated_gpu_hours_to_final_checkpoint": {"projected_topk": 0.530445, "borrowed_topk": 0.530107},
+      "gpu_hours_through_480_image_evaluation": {"projected_topk": 2.6939, "borrowed_topk": 2.7492}
+    },
+    "private_visual_kv_at_128_rows": {
+      "projected_topk_bytes": 1572864,
+      "borrowed_topk_bytes": 0,
+      "derivation": "128 rows x 3 layers x (K+V) x 8 kv heads x 128 head_dim x 2 bytes"
+    }
+  },
+  "table1_exclusive_single_card": {
+    "controls": {
+      "device": "npu:0 only (ASCEND_RT_VISIBLE_DEVICES=0, exclusive)",
+      "omp_num_threads": 4,
+      "other_cards_idle": "npu-smi: 0% AICore and no processes on NPU 1-3 before each arm",
+      "idle_snapshots": ["table1/idle_before_projected.txt", "table1/idle_before_borrowed.txt", "table1/idle_after.txt"],
+      "images": 64,
+      "dataset": "held-out docvqa panel (first 64 image-disjoint rows)",
+      "max_new_tokens": 64,
+      "repeats_per_image": 3,
+      "warmup_pairs": 0,
+      "visual_selection": "topk_attn",
+      "visual_limit": 128,
+      "route_layers": [17, 25, 33],
+      "timing_scope": "synchronized spec_generate wall; preprocessing and route prefill excluded and reported separately"
+    },
+    "native_ar_bf16": {
+      "tokens": 3412,
+      "wall_seconds_by_run": [228.15, 240.37],
+      "throughput_tok_s_by_run": [14.955, 14.195],
+      "per_request_p50_seconds": [4.028, 4.231],
+      "per_token_p50_ms_including_prefill": [66.13, 70.05],
+      "token_exact_reference": true
+    },
+    "arms": {
+      "projected_budget": {
+        "artifact": "table1/table1_projected.json",
+        "rollouts": 192,
+        "new_tokens": 10236,
+        "verify_steps": 9036,
+        "throughput_tok_s": 12.484,
+        "vs_own_ar": 0.834763,
+        "mean_al": 1.132802,
+        "tpot_p50_ms": 75.024,
+        "prefill_p50_ms": 207.75,
+        "wall_p50_seconds": 4.862,
+        "route_prefill_p50_ms": 214.33,
+        "route_prefill_mean_ms": 248.48,
+        "peak_total_hbm_gib_max": 18.357,
+        "peak_increment_allocated_gib_median": 0.803,
+        "drafter_visual_kv_bytes": 1572864,
+        "backends": ["sdpa", "sdpa", "sdpa"],
+        "token_exact": true,
+        "cache_geometry_verified": true
+      },
+      "borrowed_sdpa": {
+        "artifact": "table1/table1_borrowed.json",
+        "rollouts": 192,
+        "new_tokens": 10236,
+        "verify_steps": 8505,
+        "throughput_tok_s": 11.355,
+        "vs_own_ar": 0.799939,
+        "mean_al": 1.203527,
+        "tpot_p50_ms": 82.801,
+        "prefill_p50_ms": 274.49,
+        "wall_p50_seconds": 5.365,
+        "route_prefill_p50_ms": 282.22,
+        "route_prefill_mean_ms": 255.10,
+        "peak_total_hbm_gib_max": 18.451,
+        "peak_increment_allocated_gib_median": 0.803,
+        "drafter_visual_kv_bytes": 0,
+        "backends": ["pavb_reference", "pavb_reference", "pavb_reference"],
+        "token_exact": true,
+        "cache_geometry_verified": true
+      }
+    },
+    "borrowed_vs_projected_throughput_ratio": 0.909572,
+    "caveats": [
+      "Neither speculative arm beats native AR at 64-token outputs with 1.13-1.20 mean AL on this geometry.",
+      "page_summary visual selection is not exposed by the harness (only full/topk_attn/prefix); not measured.",
+      "Single-request greedy numbers do not extrapolate to batched serving."
+    ]
+  },
+  "table1_gpu200k_cross_device_supplement": {
+    "controls": {
+      "device": "npu:0 only (ASCEND_RT_VISIBLE_DEVICES=0, exclusive)",
+      "omp_num_threads": 4,
+      "dataset": "held-out docvqa panel (first 64 image-disjoint rows)",
+      "max_new_tokens": 64,
+      "zero_retrain_gpu_to_npu": true,
+      "portability_fixes": [
+        "vlm_dflash/eval/run.py: override saved flex_attention -> sdpa when loading GPU checkpoints on NPU",
+        "vlm_dflash/dflash/draft_model.py: .long().cumprod(...) for Ascend aclnnCumprod DT_BOOL restriction"
+      ]
+    },
+    "runs": {
+      "gpu200k_dflash_sequential": {
+        "checkpoint": "khazic/veladraft-qwen3vl8b-200k-dflash",
+        "artifact": "table1_gpu200k/table1_gpu200k_dflash_seq.json",
+        "verification": "sequential",
+        "rollouts": 192,
+        "new_tokens": 10236,
+        "mean_al": 3.2903,
+        "acceptance_rate": 0.3466,
+        "per_slot_acceptance": [0.8054, 0.6349, 0.4192, 0.2408, 0.1375, 0.0794, 0.0484],
+        "wall_seconds_per_sample": 3.9921,
+        "draft_seconds_per_sample": 0.1621,
+        "target_verify_seconds_per_sample": 3.462,
+        "target_prefill_seconds_per_sample": 0.2297,
+        "target_forwards_per_round": 3.3828,
+        "token_exact": true,
+        "cache_geometry_verified": true
+      },
+      "gpu200k_dflash_strict_parallel": {
+        "checkpoint": "khazic/veladraft-qwen3vl8b-200k-dflash",
+        "artifact": "table1_gpu200k/eval_dflash_strict_parallel/eval/eval_result_npu_gpu200k_dflash_strict_parallel.json",
+        "verification": "strict_parallel",
+        "num_prompts": 64,
+        "mean_al": 3.2776,
+        "acceptance_rate": 0.3448,
+        "per_slot_acceptance": [0.8122, 0.6274, 0.4155, 0.2388, 0.1329, 0.079, 0.0462],
+        "speedup_vs_target_only": 1.1353,
+        "spec_tok_s": 16.795,
+        "ar_tok_s": 14.793,
+        "spec_wall_s": 3.1743,
+        "ar_wall_s": 3.6038,
+        "draft_s": 0.1736,
+        "verify_s": 2.6737,
+        "prefill_s": 0.2057,
+        "target_forwards_per_round": 2.3833,
+        "exact_count": 57,
+        "token_exact": false
+      },
+      "gpu200k_dflash_parallel": {
+        "checkpoint": "khazic/veladraft-qwen3vl8b-200k-dflash",
+        "artifact": "table1_gpu200k/eval_dflash_strict_parallel/eval/eval_result_npu_gpu200k_dflash_parallel.json",
+        "verification": "parallel",
+        "num_prompts": 64,
+        "mean_al": 3.2757,
+        "acceptance_rate": 0.3437,
+        "per_slot_acceptance": [0.8103, 0.6304, 0.4151, 0.2334, 0.1325, 0.0768, 0.0471],
+        "speedup_vs_target_only": 2.1568,
+        "spec_tok_s": 31.002,
+        "ar_tok_s": 14.374,
+        "spec_wall_s": 1.7196,
+        "ar_wall_s": 3.7089,
+        "draft_s": 0.1746,
+        "verify_s": 1.265,
+        "prefill_s": 0.2055,
+        "target_forwards_per_round": 1.0615,
+        "exact_count": 56,
+        "token_exact": false
+      },
+      "gpu200k_dspark_parallel": {
+        "checkpoint": "khazic/veladraft-qwen3vl8b-200k-dspark",
+        "artifact": "table1_gpu200k/eval_dspark_strict_parallel/eval/eval_result_npu_gpu200k_dspark_parallel.json",
+        "verification": "parallel",
+        "num_prompts": 64,
+        "mean_al": 3.6013,
+        "acceptance_rate": 0.3496,
+        "per_slot_acceptance": [0.8122, 0.6489, 0.4689, 0.3191, 0.2037, 0.1319, 0.0759, 0.0566],
+        "speedup_vs_target_only": 2.2886,
+        "spec_tok_s": 33.123,
+        "ar_tok_s": 14.473,
+        "spec_wall_s": 1.6095,
+        "ar_wall_s": 3.6836,
+        "draft_s": 0.1722,
+        "verify_s": 1.154,
+        "prefill_s": 0.2057,
+        "target_forwards_per_round": 1.0675,
+        "exact_count": 57,
+        "token_exact": false
+      }
+    }
+  },
+  "failures": [
+    {
+      "issue": "aclnnCumprod rejected bool tensors in train_opd._reference_ce_rows (error 161002)",
+      "fix": "int64 prefix product (.long().cumprod(dim=-1).bool()); CPU equivalence checked; remote pytest tests/test_train_opd_dflash2.py 3/3 green",
+      "impact": "first training attempt of each arm failed after 143.1 s / 142.9 s; receipts and GPU-hours include these attempts"
+    },
+    {
+      "issue": "FileExistsError from stale continuation directories left by the crash",
+      "fix": "quarantined aborted dirs (p0_campaign_drift_aborted, aborted_boolcrash) and relaunched; 62.6 s / 58.3 s charged",
+      "impact": "plan regenerated with identical arguments; only the pinned trainer hash changed"
+    }
+  ],
+  "boundaries": {
+    "sglang": "BLOCKED - no validated Ascend 910B3 build in this environment",
+    "vllm_ascend": "BLOCKED - not installed/compatible here",
+    "qwen36_35b_a3b": "PENDING - target not staged on Node B",
+    "video_mme": "PENDING - dataset shards not staged on Node B",
+    "longvideobench": "PENDING - dataset shards not staged on Node B"
+  },
+  "artifacts": [
+    "p0_campaign/plan.json",
+    "p0_campaign/reference_cache/manifest.json",
+    "p0_campaign/projected_topk/train/train_summary.json",
+    "p0_campaign/borrowed_topk/train/train_summary.json",
+    "p0_campaign/projected_topk-{ocrbench,chartqa,allava}.json",
+    "p0_campaign/borrowed_topk-{ocrbench,chartqa,allava}.json",
+    "p0_campaign/summary.json",
+    "p0_campaign/exports/projected_topk/",
+    "p0_campaign/exports/borrowed_topk/",
+    "p0_campaign/cpu_load_check.json",
+    "table1/table1_projected.json",
+    "table1/table1_borrowed.json",
+    "table1/idle_before_projected.txt",
+    "table1/idle_before_borrowed.txt",
+    "table1/idle_after.txt",
+    "table1_gpu200k/table1_gpu200k_dflash_seq.json",
+    "table1_gpu200k/eval_dflash_strict_parallel/eval/eval_result_npu_gpu200k_dflash_strict_parallel.json",
+    "table1_gpu200k/eval_dflash_strict_parallel/eval/eval_result_npu_gpu200k_dflash_parallel.json",
+    "table1_gpu200k/eval_dspark_strict_parallel/eval/eval_result_npu_gpu200k_dspark_parallel.json"
+  ]
+}

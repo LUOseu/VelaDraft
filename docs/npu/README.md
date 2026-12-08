@@ -1,19 +1,27 @@
 # NPU Training Support
 
-Status on 2026-10-20:
+Status on 2026-12-07:
 
 | Axis | State |
 |---|---|
 | Implementation | COMPLETE |
 | CPU evidence | CPU_VERIFIED |
-| NPU evidence | NPU_SMOKE_PASSED on two Ascend 910B3 devices |
+| NPU evidence | NPU_VERIFIED on 2-, 4- and 8-card Ascend 910B3 |
+| 12-card cross-node HCCL | BLOCKED by container networking (measured boundary) |
 
 The seven registered drafters train through the same factory, trainer, loss,
 AdamW/FP32-master path, resume and export code on CPU, CUDA and Ascend NPU.
 All seven methods have real Qwen2.5-VL-3B BF16 offline training, token-exact
 evaluation and export evidence. DFlash also has online, teacher/drafter split,
-target device-map and 200-step evidence. These are small engineering validation
-runs, not production convergence or speedup benchmarks.
+target device-map and 200-step evidence.
+
+V2 adds the visual-sharded training path: HCCL context/data parallelism on 4
+and 8 cards, 8-card production scaling at 16K–128K, and a real
+Qwen3-VL-8B-Instruct Borrowed-PAVB capture → 8-card train → export → CPU
+check chain, plus NPU operator and speculative-decode benchmarks. These are
+engineering validation runs, not production convergence or matched-GPU
+speedup benchmarks. Compact metrics:
+[phase3_2026-12-07_results.json](phase3_2026-12-07_results.json).
 
 See [hardware results](HARDWARE_RESULTS.md) for exact scopes and raw JSON,
 and [installation](INSTALL.md) for the tested CANN/PyTorch/TorchNPU stack.
@@ -83,19 +91,27 @@ or model is downloaded automatically.
 ## Current Boundaries
 
 - `sdpa` and `sdpa_chunked` are the supported reference attention paths.
-  `flex_attention` remains CUDA-only. `npu_fusion` is an opt-in candidate with
-  explicit Ascend mask inversion and per-chunk fallback. Its operator
-  forward/backward parity passed; full fused training and performance are not
-  claimed.
+  `flex_attention` remains CUDA-only and cannot pass the local CPU Inductor
+  export check, so portable drafts use `sdpa`. `npu_fusion` is opt-in with
+  explicit Ascend mask inversion and per-chunk fallback. Tri parity passes,
+  but it is 19–70× slower than dense SDPA at measured shapes; fused visual
+  sharding saves forward time and HBM but is slower end-to-end due to
+  backward.
 - Qwen3.5/3.6-MoE loads its tracked PyTorch Gated DeltaNet reference path on
   NPU. It is a functional candidate, not a measured production path. The
   35B-A3B target still requires full-weight memory.
 - `target.device_map` refuses CPU/disk offload. The tested placement is the
   Qwen2.5-VL preset, not every possible architecture or module map.
-- DDP is not implemented in the training trunk. This work does not claim
-  multi-NPU data parallelism or HCCL validation.
+- The visual-sharded trainer implements CP/DP over HCCL on one node (4 and 8
+  cards, equivalence within BF16 limits). There is no generic DDP training
+  trunk. Cross-node 12-card HCCL is blocked by the container network
+  (`eth0` `/32` overlay, no usable RoCE netdev) and is not claimed.
 - Portability: exports record the serving backend (`sdpa`) separately from the
-  training backend and load without importing `torch_npu`.
+  training backend and load without importing `torch_npu`; this was verified
+  on CPU for an 8-card-trained Qwen3-VL-8B draft.
+- Speculative acceptance on real multimodal prompts is token-exact but low
+  (AL 1.03–1.14) for a 32-step/48-sample draft; no production-convergence
+  claim.
 - H2/H3 enable deterministic operators to check **bitwise** resume, including
   DSpark/DFlash2 lookup gradients. Ordinary CLI training keeps PyTorch's default
   determinism policy; its BF16 checkpoints are resumable, but these tests do not
