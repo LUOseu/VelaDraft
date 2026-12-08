@@ -159,7 +159,7 @@ def capture(args):
     prompt_digest = sha256_json(inputs["input_ids"][0].tolist())
     model_fingerprint = contract["target"]["model_fingerprint"]
     if args.reference is None:
-        with measured_phase(readings, "generate_reference", device):
+        with measured_phase(readings, "generate_reference", device), chunked_vision_rope(args.vision_rope_chunk_rows):
             generated = model.generate(
                 **{key: inputs[key].to(device) for key in (
                     "input_ids", "attention_mask", "pixel_values_videos", "video_grid_thw", "mm_token_type_ids",
