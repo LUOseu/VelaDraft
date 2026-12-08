@@ -1791,7 +1791,15 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
         # attention layers, and the language model's ``has_previous_state()``
         # then raises because it finds no linear-attention layer.
         target_config = getattr(target, "config", None)
-        past_key_values_target = DynamicCache(config=target_config) if target_config is not None else DynamicCache()
+        cache_init_params = inspect.signature(DynamicCache).parameters
+        accepts_config = "config" in cache_init_params or any(
+            param.kind == inspect.Parameter.VAR_KEYWORD for param in cache_init_params.values()
+        )
+        past_key_values_target = (
+            DynamicCache(config=target_config)
+            if target_config is not None and accepts_config
+            else DynamicCache()
+        )
         past_key_values_draft = DynamicCache()
         target_kwargs = dict(target_kwargs or {})
         visual_observer = None
