@@ -74,8 +74,11 @@ def digest(data: bytes) -> str:
 
 
 class Downloader:
-    def __init__(self):
+    def __init__(self, max_bytes=None):
         self.received = 0
+        self.max_bytes = MAX_TRANSFER_BYTES if max_bytes is None else max_bytes
+        if self.max_bytes <= 0:
+            raise ValueError("max_bytes must be positive.")
 
     def fetch(self, url, file_size, *, byte_range=None, sha256=None, etag=None):
         headers = {"Accept-Encoding": "identity"}
@@ -86,8 +89,10 @@ class Downloader:
                 raise ValueError(f"Invalid range [{start}, {end}) for {url}.")
             headers["Range"] = f"bytes={start}-{end - 1}"
             expected_size = end - start
-        if self.received + expected_size > MAX_TRANSFER_BYTES:
-            raise ValueError(f"Exceeded the {MAX_TRANSFER_BYTES // MIB} MiB download budget.")
+        if self.received + expected_size > self.max_bytes:
+            budget = (f"{self.max_bytes // MIB} MiB"
+                      if self.max_bytes >= MIB and self.max_bytes % MIB == 0 else f"{self.max_bytes} B")
+            raise ValueError(f"Exceeded the {budget} download budget.")
 
         with urlopen(Request(url, headers=headers), timeout=45) as response:
             if byte_range is not None:
