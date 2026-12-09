@@ -41,7 +41,15 @@ def probe_video(path):
     return stream, int(count), float(duration)
 
 
-def decode_video(path, out, count, source_count, height, width, log):
+def fps_passthrough_args(version_text):
+    """FFmpeg 5.0 renamed ``-vsync 0`` to ``-fps_mode passthrough``."""
+    match = re.search(r"ffmpeg version (\d+)\.", version_text)
+    if match is None:
+        raise ValueError(f"Unrecognized FFmpeg version banner: {version_text.splitlines()[0]}")
+    return ["-fps_mode", "passthrough"] if int(match.group(1)) >= 5 else ["-vsync", "0"]
+
+
+def decode_video(path, out, count, source_count, height, width, log, passthrough):
     start_to_end, samples_to_end = source_count - 1, count - 1
     # Invert the spacing at each source frame, then check its nearest selected
     # index. An expression with one term per selected frame hits FFmpeg's limit.
@@ -52,7 +60,7 @@ def decode_video(path, out, count, source_count, height, width, log):
                f"crop={width}:{height},showinfo")
     command = [
         "ffmpeg", "-hide_banner", "-loglevel", "info", "-nostdin", "-threads", "4", "-i", str(path),
-        "-map", "0:v:0", "-an", "-sn", "-filter_threads", "2", "-vf", filters, "-fps_mode", "passthrough",
+        "-map", "0:v:0", "-an", "-sn", "-filter_threads", "2", "-vf", filters, *passthrough,
         "-frames:v", str(count), "-c:v", "rawvideo", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1",
     ]
     shape = (count, height, width, 3)
@@ -99,13 +107,15 @@ def sample(args):
     indices = [(2 * i * source_span + sample_span) // (2 * sample_span) for i in range(args.count)]
     args.frames_out.parent.mkdir(parents=True, exist_ok=True)
     args.metadata_out.parent.mkdir(parents=True, exist_ok=True)
+    version = subprocess.run(["ffmpeg", "-version"], check=True, capture_output=True, text=True).stdout
+    passthrough = fps_passthrough_args(version)
     with tempfile.TemporaryDirectory(prefix=".video-frames-", dir=args.frames_out.parent) as stage:
         folder = Path(stage)
         array = folder / "frames.npy"
-        times = decode_video(args.video, array, args.count, frame_total, args.height, args.width, folder / "decoder.log")
+        times = decode_video(args.video, array, args.count, frame_total, args.height, args.width, folder / "decoder.log",
+                             passthrough)
         if times[-1] > duration:
             raise RuntimeError("Decoded timestamps extend beyond the declared video duration.")
-        version = subprocess.run(["ffmpeg", "-version"], check=True, capture_output=True, text=True).stdout
         metadata = {
             **source, "sample_id": args.sample_id, "video_sha256": digest,
             "duration_seconds": duration, "source_total_frames": frame_total,

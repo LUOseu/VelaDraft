@@ -181,35 +181,69 @@ def test_max_memory_without_device_map_is_rejected(captured_load):
         load_module.load_target({"target": {"max_memory": {0: "20GiB"}}}, CONTRACT)
 
 
-def test_spec_decode_paths_refuse_a_device_mapped_target(tmp_path):
+def test_eval_accepts_a_device_mapped_target_but_the_benchmark_still_refuses(tmp_path):
+    """Eval now verifies on a sharded target; the benchmark harness has not been ported."""
     from vlm_dflash.benchmark.harness import run_benchmark
     from vlm_dflash.eval.run import evaluate
 
     cfg = {"target": {"device_map": "auto"}}
-    with pytest.raises(RuntimeError, match="eval: target.device_map"):
+    # Past the old gate: the eval now fails later on the missing prompt split,
+    # which proves device_map itself is no longer rejected.
+    with pytest.raises(FileNotFoundError):
         evaluate(cfg, tmp_path, CONTRACT)
     with pytest.raises(RuntimeError, match="benchmark: target.device_map"):
         run_benchmark(cfg, tmp_path, CONTRACT, [], out_dir=tmp_path / "out")
     load_module.require_single_device_target({"target": {}}, "eval")
 
 
-def test_spec_generate_refuses_a_sharded_target():
+@torch.no_grad()
+def test_spec_generate_runs_with_a_sharded_target_map():
+    """A target marked as mapped over two devices is no longer refused."""
+    from transformers import Qwen3ForCausalLM
     from transformers.models.qwen3.configuration_qwen3 import Qwen3Config
 
     from vlm_dflash.dflash.draft_model import Qwen3DFlashDraftModel
 
-    config = Qwen3Config(
+    torch.manual_seed(11)
+    target_config = Qwen3Config(
+        vocab_size=64, hidden_size=32, intermediate_size=64, num_hidden_layers=2, num_attention_heads=2,
+        num_key_value_heads=1, head_dim=16, rope_parameters={"rope_type": "default", "rope_theta": 10000.0},
+    )
+    target_config._attn_implementation = "sdpa"
+    target = Qwen3ForCausalLM(target_config).eval()
+    # Both shards are the one CPU device here, but the map is what the old
+    # guard keyed on; the gather-and-return paths are exercised for real.
+    target.hf_device_map = {"model.embed_tokens": 0, "model.layers.1": 1, "lm_head": 1}
+
+    draft_config = Qwen3Config(
         vocab_size=64, hidden_size=32, intermediate_size=64, num_hidden_layers=1, num_attention_heads=2,
         num_key_value_heads=1, head_dim=16, rope_parameters={"rope_type": "default", "rope_theta": 10000.0},
         block_size=4, num_target_layers=2,
         dflash_config={"mask_token_id": 63, "target_layer_ids": [0, 1], "spatial_rope_enabled": False},
     )
-    config._attn_implementation = "sdpa"
-    target = SimpleNamespace(hf_device_map={"model.embed_tokens": 0, "lm_head": 1}, device=torch.device("cpu"))
-    with pytest.raises(RuntimeError, match="device-mapped over several devices"):
-        Qwen3DFlashDraftModel(config).spec_generate(
-            target, torch.zeros(1, 3, dtype=torch.long), max_new_tokens=2, stop_token_ids=None, temperature=0.0
-        )
+    draft_config._attn_implementation = "sdpa"
+    draft = Qwen3DFlashDraftModel(draft_config).eval()
+    input_ids = torch.randint(0, 64, (1, 6))
+    tokens, stats = draft.spec_generate(
+        target,
+        input_ids,
+        max_new_tokens=6,
+        stop_token_ids=None,
+        temperature=0.0,
+        sequential_target_verification=True,
+        return_stats=True,
+    )
+    assert tokens.shape[0] == 1 and tokens.shape[1] > input_ids.shape[1]
+    assert stats["verify_steps"] > 0
+
+
+def test_extract_context_feature_gathers_selected_layers_on_one_device():
+    from vlm_dflash.dflash.draft_model import extract_context_feature
+
+    hidden = [torch.zeros(1, 3, 4), torch.ones(1, 3, 4), torch.zeros(1, 3, 4), torch.full((1, 3, 4), 2.0)]
+    fused = extract_context_feature(hidden, [0, 2], device=torch.device("cpu"))
+    assert fused.shape == (1, 3, 8)
+    assert torch.equal(fused[..., :4], hidden[1]) and torch.equal(fused[..., 4:], hidden[3])
 
 
 def test_capture_fuse_is_per_row_and_device_safe():

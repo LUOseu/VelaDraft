@@ -202,6 +202,12 @@ def test_target_initialized_pavb_greedy_rollout_keeps_text_only_cache(spatial_dr
         assert rollout["first_draft_cache_rows"] == [
             prompt_len - visual_slots.numel() + draft.block_size
         ] * len(draft.layers)
+    auto = measure_rollout(target, draft, adapter_for_model(target), prompt,
+                           max_new_tokens=7, stop_ids=[], visual_tokens=visual_slots.numel())
+    assert auto["token_exact"] and auto["cache_geometry_verified"]
+    assert auto["first_draft_cache_rows"] == [
+        prompt_len - visual_slots.numel() + draft.block_size
+    ] * len(draft.layers)
 
 
 @pytest.mark.parametrize("score_during_distillation", [False, True])

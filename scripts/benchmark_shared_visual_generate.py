@@ -94,10 +94,14 @@ def heldout_panel(dataset_run: Path, limit: int | None):
     return panel, val_media, provenance
 
 
+VERIFICATION_MODES = ("sequential", "parallel", "strict_parallel")
+
+
 @torch.inference_mode()
 def measure_rollout(model, draft, adapter, prompt, *, max_new_tokens, stop_ids, visual_tokens,
                     borrowed_layers=None, borrowed_positions=None, visual_round_config=None, projected_positions=None,
-                    borrowed_reference=False, borrowed_logit_biases=None):
+                    borrowed_reference=False, borrowed_logit_biases=None, verification="sequential",
+                    strict_parallel_margin=None):
     inputs = prompt["inputs"]
     input_ids = inputs["input_ids"]
     device = input_ids.device
@@ -115,6 +119,12 @@ def measure_rollout(model, draft, adapter, prompt, *, max_new_tokens, stop_ids, 
         extra["borrowed_visual_reference"] = True
     if borrowed_logit_biases is not None:
         extra["borrowed_visual_logit_biases"] = borrowed_logit_biases
+    if verification not in VERIFICATION_MODES:
+        raise ValueError(f"verification must be one of {VERIFICATION_MODES}, got {verification!r}.")
+    sequential = verification == "sequential"
+    margin = strict_parallel_margin if verification == "strict_parallel" else None
+    if verification == "strict_parallel" and (margin is None or not margin > 0):
+        raise ValueError("strict_parallel requires a positive strict_parallel_margin.")
     cache_rows = []
 
     def observe_cache(_module, _args, kwargs, _out):
@@ -130,7 +140,8 @@ def measure_rollout(model, draft, adapter, prompt, *, max_new_tokens, stop_ids, 
         output_ids, stats = draft.spec_generate(
             target=model, input_ids=input_ids, target_kwargs=target_kwargs,
             max_new_tokens=max_new_tokens, stop_token_ids=stop_ids, temperature=0.0,
-            return_stats=True, sequential_target_verification=True, **extra,
+            return_stats=True, sequential_target_verification=sequential,
+            strict_parallel_margin=margin, **extra,
         )
         runtime.synchronize(device)
         wall = time.perf_counter() - start
@@ -140,7 +151,10 @@ def measure_rollout(model, draft, adapter, prompt, *, max_new_tokens, stop_ids, 
 
     prompt_len = prompt["prompt_len"]
     tokens = output_ids[0, prompt_len:].tolist()
-    local_prompt_rows = prompt_len - (visual_tokens if borrowed_layers is not None else 0)
+    # A PAVB checkpoint borrows its target K/V even when the caller passes no layers.
+    pavb = (getattr(draft.config, "dflash_config", None) or {}).get("pavb")
+    text_only_cache = borrowed_layers is not None or pavb is not None
+    local_prompt_rows = prompt_len - (visual_tokens if text_only_cache else 0)
     if projected_positions is not None:
         local_prompt_rows = prompt_len - visual_tokens + int((projected_positions >= 0).sum())
     events = stats["acceptance_events"]
@@ -151,6 +165,11 @@ def measure_rollout(model, draft, adapter, prompt, *, max_new_tokens, stop_ids, 
     return {
         "tokens": tokens,
         "token_exact": tokens == prompt["tokens"],
+        "verification": verification,
+        "strict_parallel_margin": margin,
+        "strict_parallel_rounds": float(stats.get("strict_parallel_rounds", 0.0) or 0.0),
+        "strict_fallback_rounds": float(stats.get("strict_fallback_rounds", 0.0) or 0.0),
+        "strict_min_decision_margin": stats.get("strict_min_decision_margin"),
         "new_tokens": len(tokens),
         "verify_steps": int(stats["verify_steps"]),
         "target_forward_calls": int(stats["target_forward_calls"]),
@@ -212,6 +231,12 @@ def run(args) -> int:
     if len(mapping) != len(draft.layers) or any(not 0 <= layer < num_layers for layer in mapping):
         raise ValueError("Supply one in-range native target KV layer per draft layer.")
     arms = tuple(getattr(args, "arms", ARMS))
+    verification = getattr(args, "verification", "sequential")
+    strict_margin = getattr(args, "strict_margin", None) if verification == "strict_parallel" else None
+    if verification not in VERIFICATION_MODES:
+        raise ValueError(f"verification must be one of {VERIFICATION_MODES}, got {verification!r}.")
+    if verification == "strict_parallel" and (strict_margin is None or not strict_margin > 0):
+        raise ValueError("strict_parallel requires a positive --strict-margin.")
     visual_selection = getattr(args, "visual_selection", "prefix")
     route_layers = tuple(getattr(args, "visual_route_layers", (24, 28, 33)))
     candidate_mapping = tuple(getattr(args, "compare_target_layer_ids", None) or ())
@@ -220,14 +245,16 @@ def run(args) -> int:
                                        or any(not 0 <= layer < num_layers for layer in candidate_mapping)):
         raise ValueError("Supply one in-range candidate target KV layer per draft layer.")
     report = {
-        "scope": "Single-request greedy HF rollout with live target prefill, draft and sequential target verification.",
+        "scope": f"Single-request greedy HF rollout with live target prefill, draft and {verification} target "
+                 "verification.",
         "timing_scope": "Synchronized wall time of each spec_generate call with stats and per-round draft cache "
                         "length observations. Includes target vision/prefill and all generated tokens.",
         "target_only_scope": "Synchronized HF model.generate on the same prepared inputs.",
         "memory_scope": "PyTorch allocated bytes on the selected device, with target, draft and the single prepared "
                         "prompt resident at baseline. Peaks reset per speculative request.",
         "preprocessing_scope": "Image loading, preprocessing, input transfer and post-run reporting are outside timing.",
-        "verification": "sequential with the HF parity attention backend",
+        "verification": verification,
+        "strict_parallel_margin": strict_margin,
         "checkpoint": checkpoint_provenance,
         "dataset": data_provenance,
         "identity": identity,
@@ -315,6 +342,7 @@ def run(args) -> int:
                     projected_positions=positions if arm == PROJECTED_BUDGET else None,
                     borrowed_reference=arm == BORROWED_REFERENCE,
                     borrowed_logit_biases=biases if arm == BORROWED_BIAS else None,
+                    verification=verification, strict_parallel_margin=strict_margin,
                 )
             if repeat >= 0:
                 sample["pairs"].append(pair)
@@ -326,14 +354,26 @@ def run(args) -> int:
     for arm in arms:
         runs = [pair[arm] for sample in report["samples"] for pair in sample["pairs"]]
         peaks = [m["peak_increment_allocated_bytes"] for m in runs if m["peak_increment_allocated_bytes"] is not None]
-        summary[arm] = {
+        entry = {
             **summarize_samples(runs, draft.block_size),
             "token_exact": all(m["token_exact"] for m in runs),
+            "exact_prompts": sum(m["token_exact"] for m in runs),
             "cache_geometry_verified": all(m["cache_geometry_verified"] for m in runs),
             "median_wall_seconds": median(m["wall_seconds"] for m in runs),
             "median_peak_increment_allocated_bytes": median(peaks) if peaks else None,
             "max_peak_increment_allocated_bytes": max(peaks) if peaks else None,
         }
+        if verification == "strict_parallel":
+            rounds = sum(m["strict_parallel_rounds"] for m in runs)
+            fallbacks = sum(m["strict_fallback_rounds"] for m in runs)
+            margins = [m["strict_min_decision_margin"] for m in runs
+                       if m["strict_min_decision_margin"] is not None]
+            entry["strict_parallel"] = {
+                "rounds": rounds, "fallbacks": fallbacks,
+                "fallback_rate": (fallbacks / rounds) if rounds else None,
+                "min_decision_margin": min(margins) if margins else None,
+            }
+        summary[arm] = entry
     report["summary"] = summary
     report["complete"] = True
     report["passed"] = all(arm["token_exact"] and arm["cache_geometry_verified"] for arm in summary.values())
@@ -364,10 +404,18 @@ def main() -> int:
                         help="Include projected_budget to project the same positions selected by --visual-limit.")
     parser.add_argument("--warmup", type=int, default=1, help="Number of discarded warmup pairs per prompt.")
     parser.add_argument("--repeats", type=int, default=1, help="Measured pairs per prompt.")
+    parser.add_argument("--verification", choices=VERIFICATION_MODES, default="sequential",
+                        help="Target verification mode; parallel/strict measure the fast path without mixing tables.")
+    parser.add_argument("--strict-margin", type=float, default=2.0,
+                        help="Greedy logit-margin floor that triggers a sequential fallback in strict_parallel.")
     parser.add_argument("--set", action="append", default=[], help="Override a resolved config value with key=value.")
     args = parser.parse_args()
     if min(args.limit, args.repeats, args.new_tokens) < 1 or args.warmup < 0:
         parser.error("limit, repeats and new-tokens must be positive and warmup must be nonnegative")
+    if args.verification != "strict_parallel" and "--strict-margin" in sys.argv:
+        parser.error("--strict-margin requires --verification strict_parallel")
+    if args.verification == "strict_parallel" and not args.strict_margin > 0:
+        parser.error("--strict-margin must be positive")
     if args.visual_limit is not None and args.visual_limit < 0:
         parser.error("visual-limit must be nonnegative")
     if (args.visual_selection == "full" and args.visual_limit is not None

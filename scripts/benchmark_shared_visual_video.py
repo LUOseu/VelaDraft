@@ -20,7 +20,7 @@ from vlm_dflash import runtime
 from vlm_dflash.adapters import adapter_for_model
 from vlm_dflash.algorithms import get_algorithm
 from vlm_dflash.config import load_config
-from vlm_dflash.dflash.factory import load_checkpoint
+from vlm_dflash.dflash.factory import load_checkpoint, model_attention_implementation
 from vlm_dflash.eval.run import _stops
 from vlm_dflash.provenance import assert_identity, identity_from_contract
 from vlm_dflash.serving.visual_round import VisualRoundConfig
@@ -53,6 +53,8 @@ def benchmark(args):
     if metadata.get("algorithm", "dflash") != "dflash":
         raise ValueError("Native video rollout uses a fixed-anchor DFlash checkpoint.")
     assert_identity(identity, metadata["identity"], "native video benchmark checkpoint")
+    if args.draft_attention_backend:
+        draft.config._attn_implementation = model_attention_implementation(args.draft_attention_backend)
     dtype = target.get_input_embeddings().weight.dtype
     device = target.device
     draft.to(device=device, dtype=dtype).eval()
@@ -93,6 +95,7 @@ def benchmark(args):
         "max_visual_rows_per_borrowed_round": live.top_k, "static_stride": args.stride, "static_rows": stride_rows,
         "verification": "sequential target verification with the same HF attention backend as AR",
         "target_attention_backend": target.config._attn_implementation,
+        "draft_attention_backend": draft.config._attn_implementation,
         "warmup": args.warmup, "repeats": args.repeats, "device": runtime.device_name(device),
         "draft_dtype": str(dtype), "torch": str(torch.__version__), "transformers": version("transformers"),
         "source_sha256": {name: sha256_file(ROOT / name) for name in SOURCES}, "pairs": [],
@@ -156,6 +159,7 @@ def main(argv=None):
     parser.add_argument("--frame-count", type=int)
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--target-layers", type=int, nargs="+")
+    parser.add_argument("--draft-attention-backend", choices=("flex_attention", "sdpa"))
     parser.add_argument("--observer-layers", type=int, nargs="+", default=[24, 32])
     parser.add_argument("--new-tokens", type=int, default=16)
     parser.add_argument("--stride", type=int, default=32)

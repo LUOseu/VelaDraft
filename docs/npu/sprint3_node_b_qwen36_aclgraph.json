@@ -1,0 +1,333 @@
+{
+  "artifact": "sprint3-node-b-qwen36-aclgraph",
+  "date": "2026-12-08",
+  "branch": "feat/npu-s3-qwen36-aclgraph",
+  "software": {
+    "cann": "9.0.0",
+    "torch": "2.10.0+cpu",
+    "torch_npu": "2.10.0",
+    "transformers": "5.12.1",
+    "python": "3.10.12",
+    "venv": "/opt/veladraft-env"
+  },
+  "hardware": {
+    "node_b": {
+      "host": "ascend910b3-node-b",
+      "npus": 4,
+      "device": "Ascend910B3",
+      "hbm_gib": 61.0
+    }
+  },
+  "qwen36_b1": {
+    "target": {
+      "name": "Qwen3.6-35B-A3B",
+      "model_type": "qwen3_5_moe",
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "cpu_offload": false,
+      "input_truncation": false,
+      "layers": 40,
+      "layer_types": "30 GatedDeltaNet linear-attention + 10 full-attention",
+      "experts": "256 routed / 8 active",
+      "hidden_size": 2048,
+      "mrope_sections": [11, 11, 10],
+      "partial_rotary_factor": 0.25,
+      "weights": "<shared-volume>/npu_v2/models/Qwen3.6-35B-A3B"
+    },
+    "placement": {
+      "backend": "npu",
+      "device_map": {
+        "npu:0": "model.visual + language_model.embed_tokens + decoder layers 0-19 + drafter",
+        "npu:1": "decoder layers 20-39 + final norm + lm_head"
+      },
+      "draft_device": "npu:0",
+      "idle_devices_during_timing": ["npu:2", "npu:3"]
+    },
+    "eval": {
+      "panel": "<shared-volume>/npu_v2/agents_eval/panels/docvqa",
+      "split": "trainpage (zero leakage)",
+      "temperature": 0.0,
+      "max_new_tokens": 64,
+      "block_size": 8
+    },
+    "drafters": {
+      "dflash": "<shared-volume>/npu_v2/pretrained_gpu_ckpts/veladraft-qwen36-400k-dflash",
+      "dspark": "<shared-volume>/npu_v2/pretrained_gpu_ckpts/veladraft-qwen36-400k-dspark",
+      "retraining": "none (GPU-trained weights ported unchanged)"
+    },
+    "arms": [
+      {
+        "tag": "dflash_seq",
+        "drafter": "400K DFlash",
+        "verification": "sequential",
+        "num_prompts": 64,
+        "mean_al": 3.5103,
+        "acceptance_rate": 0.3921,
+        "al_draft_tokens_per_round": 2.4814,
+        "accepted_tokens": 1201,
+        "draft_tokens": 3063,
+        "speculative_rounds": 484,
+        "target_forward_calls": 1775,
+        "per_slot_acceptance": [0.8333, 0.6458, 0.4864, 0.3426, 0.2019, 0.0942, 0.0365],
+        "ar_decode_tokens_per_second": 1.6612,
+        "spec_decode_tokens_per_second": 0.6294,
+        "speedup_vs_target_only": 0.3838,
+        "wall_seconds_per_sample": 42.1753,
+        "target_verify_seconds_per_sample": 37.4802,
+        "target_prefill_seconds_per_sample": 4.3563,
+        "draft_seconds_per_sample": 0.2082,
+        "peak_allocated_gb": {"npu:0": 38.096, "npu:1": 34.997},
+        "token_exact": false,
+        "token_exact_count": 52,
+        "failed_ids_count": 12
+      },
+      {
+        "tag": "dflash_parallel",
+        "drafter": "400K DFlash",
+        "verification": "parallel",
+        "num_prompts": 64,
+        "mean_al": 2.2942,
+        "acceptance_rate": 0.1962,
+        "al_draft_tokens_per_round": 1.2541,
+        "accepted_tokens": 844,
+        "draft_tokens": 4301,
+        "speculative_rounds": 673,
+        "target_forward_calls": 737,
+        "per_slot_acceptance": [0.5269, 0.3501, 0.1858, 0.1221, 0.0686, 0.0406, 0.0258],
+        "ar_decode_tokens_per_second": 1.7562,
+        "spec_decode_tokens_per_second": 0.8169,
+        "speedup_vs_target_only": 0.5185,
+        "wall_seconds_per_sample": 29.5306,
+        "target_verify_seconds_per_sample": 25.0219,
+        "target_prefill_seconds_per_sample": 4.1420,
+        "draft_seconds_per_sample": 0.2809,
+        "peak_allocated_gb": {"npu:0": 38.096, "npu:1": 34.997},
+        "token_exact": false,
+        "token_exact_count": 21,
+        "failed_ids_count": 43
+      },
+      {
+        "tag": "dspark_seq16",
+        "drafter": "400K DSpark",
+        "verification": "sequential",
+        "num_prompts": 16,
+        "mean_al": 4.1875,
+        "acceptance_rate": 0.4459,
+        "al_draft_tokens_per_round": 3.1771,
+        "accepted_tokens": 305,
+        "draft_tokens": 684,
+        "speculative_rounds": 96,
+        "target_forward_calls": 427,
+        "per_slot_acceptance": [0.8632, 0.7283, 0.5795, 0.4070, 0.3333, 0.2250, 0.1750, 0.1266],
+        "ar_decode_tokens_per_second": 1.6682,
+        "spec_decode_tokens_per_second": 0.5993,
+        "speedup_vs_target_only": 0.3637,
+        "wall_seconds_per_sample": 41.9244,
+        "target_verify_seconds_per_sample": 37.2585,
+        "target_prefill_seconds_per_sample": 4.3523,
+        "draft_seconds_per_sample": 0.1897,
+        "peak_allocated_gb": {"npu:0": 37.185, "npu:1": 34.997},
+        "token_exact": false,
+        "token_exact_count": 13,
+        "failed_ids_count": 3
+      },
+      {
+        "tag": "dspark_par2",
+        "drafter": "400K DSpark",
+        "verification": "parallel",
+        "num_prompts": 2,
+        "note": "diagnostic only; two prompts",
+        "mean_al": 2.5806,
+        "acceptance_rate": 0.2076,
+        "al_draft_tokens_per_round": 1.5806,
+        "accepted_tokens": 49,
+        "draft_tokens": 236,
+        "speculative_rounds": 31,
+        "target_forward_calls": 33,
+        "per_slot_acceptance": [0.7097, 0.4516, 0.2667, 0.1000, 0.0345, 0.0345, 0.0, 0.0],
+        "ar_decode_tokens_per_second": 1.8566,
+        "spec_decode_tokens_per_second": 0.9169,
+        "speedup_vs_target_only": 0.4939,
+        "wall_seconds_per_sample": 43.6240,
+        "target_verify_seconds_per_sample": 39.1680,
+        "target_prefill_seconds_per_sample": 3.7941,
+        "draft_seconds_per_sample": 0.5132,
+        "peak_allocated_gb": {"npu:0": 36.821, "npu:1": 34.984},
+        "token_exact": false,
+        "token_exact_count": 1,
+        "failed_ids_count": 1
+      }
+    ],
+    "verify_step_cost": {
+      "one_token_verify_seconds_per_call": {
+        "dflash_seq": 1.3514,
+        "dspark_seq16": 1.3961
+      },
+      "eight_token_verify_seconds_per_call": {
+        "dflash_parallel": 2.1729,
+        "dspark_par2": 2.3744
+      },
+      "per_position_seconds": {
+        "one_token": 1.3961,
+        "eight_token": 0.2968
+      },
+      "eight_token_vs_one_token_call_ratio": 1.61,
+      "eight_token_vs_one_token_per_position_speedup": 4.70,
+      "eight_token_verify_vs_ar_decode_token_ratio": {
+        "dflash_parallel": 3.82,
+        "dspark_par2": 4.41
+      }
+    },
+    "exactness": {
+      "dflash_seq": "52/64",
+      "dflash_parallel": "21/64",
+      "dspark_seq16": "13/16",
+      "dspark_par2": "1/2",
+      "shared_sequential_failures_first16": [
+        "docvqa-trainpage-003123",
+        "docvqa-trainpage-001856",
+        "docvqa-trainpage-000078"
+      ],
+      "note": "The same three prompt ids fail for both drafters among the first 16 prompts; residual sequential mismatches are target-path bf16 effects, not drafter proposals.",
+      "sequential_failure_margins": [
+        {
+          "id": "docvqa-trainpage-003123",
+          "generate_deterministic": true,
+          "generate_matches_stored_anchor": true,
+          "first_divergence_step": 24,
+          "first_divergence_margin": 0.125,
+          "steps_below_0_5": 1,
+          "scored_steps": 25
+        },
+        {
+          "id": "docvqa-trainpage-001856",
+          "generate_deterministic": true,
+          "generate_matches_stored_anchor": true,
+          "first_divergence_step": 19,
+          "first_divergence_margin": 0.125,
+          "steps_below_0_5": 3,
+          "scored_steps": 54
+        },
+        {
+          "id": "docvqa-trainpage-000078",
+          "generate_deterministic": true,
+          "generate_matches_stored_anchor": true,
+          "first_divergence_step": 38,
+          "first_divergence_margin": 0.125,
+          "steps_below_0_5": 2,
+          "scored_steps": 64
+        }
+      ]
+    },
+    "root_cause": {
+      "adapter": "Qwen35MoeAdapter",
+      "cache_crop_rollback": false,
+      "explanation": "The 30 GatedDeltaNet layers keep conv_states/recurrent_states; past_key_values.crop() trims full-attention KV only. A parallel verify absorbs rejected tokens into the recurrent state, which cannot be rolled back, so later rounds condition on a prefix target-only greedy never produced.",
+      "observed_drop": {
+        "mean_al": {"sequential": 3.5103, "parallel": 2.2942},
+        "acceptance_rate": {"sequential": 0.3921, "parallel": 0.1962},
+        "token_exact": {"sequential": 52, "parallel": 21, "of": 64}
+      }
+    },
+    "finding": "Parallel block verification is computationally efficient on the NPU (8 positions in 1.6x a 1-token call), but on Qwen3.6-35B-A3B the non-rollbackable GatedDeltaNet state makes it lossy: AL 3.510 -> 2.294 and exact 52/64 -> 21/64 on identical prompts. Sequential verification is faithful but remains slower than AR (0.36-0.38x) because each 1-token verify materializes all-layer hidden states over 40 sharded layers and GatedDeltaNet runs the torch-reference path (no FLA kernel on NPU)."
+  },
+  "b2_aclgraph_node_b": {
+    "probe_script": "scripts/npu_gate/npu_graph_probe.py",
+    "device": "npu:0",
+    "exclusive": true,
+    "iters": 20,
+    "sections": {
+      "mlp": {
+        "captured": true,
+        "eager_ms": 0.1587,
+        "graph_ms": 0.1691,
+        "speedup": 0.94,
+        "replay_max_abs_vs_eager": 0.0
+      },
+      "dspark_200k_drafter": {
+        "captured": true,
+        "layers": 3,
+        "hidden": 4096,
+        "block": 9,
+        "ctx": 512,
+        "cache_mode": "use_cache=False (fixed-shape compute only)",
+        "eager_ms": 8.9280,
+        "graph_ms": 4.3144,
+        "speedup": 2.07,
+        "replay_max_abs_vs_eager": 0.0
+      },
+      "qwen3vl8b_decode_step": {
+        "captured": true,
+        "prompt_tokens": 64,
+        "max_cache_len": 96,
+        "cache": "StaticCache",
+        "eager_ms": 83.2155,
+        "graph_ms": 24.8940,
+        "speedup": 3.34,
+        "replay_max_abs_vs_eager": 3.0703
+      }
+    },
+    "finding": "All three fixed-shape regions captured on CANN 9.0.0 with no dynamic-operator refusal. Replay halves the 200K DSpark drafter forward (8.93 -> 4.31 ms, bitwise identical) and cuts a Qwen3-VL-8B StaticCache decode step 83.22 -> 24.89 ms (3.34x); the tiny MLP sees no gain, so the win is shape-dependent. Capturability needs static shapes (preallocated StaticCache, use_cache=False); the Qwen3-VL replay parity (3.07 max abs on bf16 logits) requires argmax-level validation before production use."
+  },
+  "engineering_fixes": [
+    {
+      "file": "vlm_dflash/target/load.py",
+      "change": "_align_accelerate_shared_state pins the accelerate top hook and shared rotary buffers to the embedding device, fixing the cross-device rotary matmul during prefill of the sharded hybrid target."
+    },
+    {
+      "file": "vlm_dflash/dspark/model.py",
+      "change": "DSpark _sample_draft_tokens gathers lm_head logits and anchor token ids back to the draft device before chaining the Markov head across shards."
+    },
+    {
+      "file": "vlm_dflash/dflash/draft_model.py",
+      "change": "Parallel verification on an adapter with cache_crop_rollback=False now emits an explicit RuntimeWarning instead of silently drifting."
+    },
+    {
+      "file": "tests/test_dspark.py",
+      "change": "NPU-gated regression test reproduces a device-mapped lm_head shard and asserts the sampler returns tokens on the draft device."
+    }
+  ],
+  "validation": {
+    "full_suite": {
+      "collected": 108,
+      "passed": 106,
+      "failed": 2,
+      "errors": 0,
+      "skipped": 0
+    },
+    "host_inherent_failures": [
+      "tests/test_npu_runtime.py::test_fake_npu_resolution_never_returns_cpu_or_cuda",
+      "tests/test_npu_runtime.py::test_environment_report_is_import_safe_without_npu"
+    ],
+    "host_inherent_note": "Both tests assert that no NPU is present; they are CPU-only CI guards and fail by construction on a live Ascend node.",
+    "targeted": {
+      "tests/test_target_device_map.py": "18 passed",
+      "tests/test_dspark.py::test_dspark_sampling_gathers_a_sharded_lm_head_back_to_the_draft_device": "1 passed on npu:0/npu:1"
+    },
+    "docs": {
+      "check_docs": "docs OK: 395 relative links, 443 referenced paths, 166 CLI flags",
+      "json_artifact": "valid"
+    },
+    "redaction": {
+      "scope": "all changed and new files",
+      "forbidden_matches": 0
+    },
+    "idle": "npu-smi: 4/4 OK, no running processes on npu:0-3 before and after"
+  },
+  "boundaries": [
+    "Parallel, strict and tree verification are not faithful on qwen3_5_moe because GatedDeltaNet recurrent state cannot be cropped; parallel numbers are diagnostics only.",
+    "Sequential speculation is slower than AR on this NPU stack (0.36-0.38x) because verify forwards materialize all-layer hidden states across 40 sharded layers and GatedDeltaNet has no NPU FLA kernel.",
+    "B1 ran full BF16 on two cards only; npu:2/npu:3 were idle during every timed arm.",
+    "B2 covers fixed shapes only; variable block widths, cache growth and end-to-end generation were not captured.",
+    "The Qwen3-VL replay delta (3.07 max abs) needs argmax-level validation before enabling graph replay in eval or benchmark.",
+    "DSpark parallel AL (2.581) uses two prompts and is indicative only."
+  ],
+  "artifacts": {
+    "dflash_seq": "<shared-volume>/npu_v2/runs/sprint3_node_b/b1/dflash_seq_metrics.json",
+    "dflash_parallel": "<shared-volume>/npu_v2/runs/sprint3_node_b/b1/dflash_parallel_metrics.json",
+    "dspark_seq16": "<shared-volume>/npu_v2/runs/sprint3_node_b/b1/dspark_seq16_metrics.json",
+    "dspark_par2": "<shared-volume>/npu_v2/runs/sprint3_node_b/b1/dspark_par2_metrics.json",
+    "dspark_seq_margin": "<shared-volume>/npu_v2/runs/sprint3_node_b/b1/dspark_seq_margin.json",
+    "aclgraph_probe": "<shared-volume>/npu_v2/runs/sprint3_node_b/b2/npu_graph_probe.json"
+  }
+}

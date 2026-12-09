@@ -342,19 +342,25 @@ def test_spec_decode_eval_refuses_uncroppable_cache():
     require_cache_crop_rollback(get_adapter("qwen3_vl"), "eval")
 
 
-def test_eval_and_benchmark_refuse_qwen35_before_any_work(tmp_path):
+def test_eval_allows_sequential_qwen35_but_strict_parallel_and_benchmark_refuse(tmp_path):
     from vlm_dflash.benchmark.harness import run_benchmark
     from vlm_dflash.eval.run import evaluate
 
     contract = {"target": {"model_type": "qwen3_5_moe"}}
-    with pytest.raises(RuntimeError, match="eval: target family 'qwen3_5_moe'"):
+    # Sequential verification never feeds a rejected token to the target, so it
+    # stays token-exact even without cache rollback: eval is allowed and fails
+    # later on the missing prompt split instead of on the family gate.
+    with pytest.raises(FileNotFoundError):
         evaluate({}, tmp_path, contract)
+    # Strict-parallel promises parity through crop-and-reverify: still refused.
+    with pytest.raises(RuntimeError, match="eval: target family 'qwen3_5_moe'"):
+        evaluate({"eval": {"verification": "strict_parallel"}}, tmp_path, contract)
     with pytest.raises(RuntimeError, match="benchmark: target family 'qwen3_5_moe'"):
         run_benchmark({}, tmp_path, contract, [], out_dir=tmp_path / "out")
     assert not (tmp_path / "out").exists()
 
 
-def test_spec_generate_refuses_uncroppable_target():
+def test_spec_generate_requires_rollback_only_for_strict_or_tree_verification():
     class _Qwen35LikeTarget(torch.nn.Module):
         def __init__(self):
             super().__init__()
@@ -363,10 +369,18 @@ def test_spec_generate_refuses_uncroppable_target():
             self.device = torch.device("cpu")
 
     draft = Qwen3DFlashDraftModel(_spatial_draft_config([2, 1, 1]))
+    # Strict margin fallback crops and re-verifies the target cache: refuse.
     with pytest.raises(RuntimeError, match="spec_generate: target family 'qwen3_5_moe'"):
         draft.spec_generate(
             _Qwen35LikeTarget(), torch.zeros(1, 3, dtype=torch.long), max_new_tokens=4, stop_token_ids=None,
-            temperature=0.0,
+            temperature=0.0, sequential_target_verification=False, strict_parallel_margin=1.0,
+        )
+    # Sequential verification needs no rollback: the gate no longer fires (this
+    # minimal fake then fails on the missing embedding accessor).
+    with pytest.raises(AttributeError):
+        draft.spec_generate(
+            _Qwen35LikeTarget(), torch.zeros(1, 3, dtype=torch.long), max_new_tokens=4, stop_token_ids=None,
+            temperature=0.0, sequential_target_verification=True,
         )
 
 

@@ -17,16 +17,24 @@ Updated: 2026-12-08. Hardware: two containers, 8× and 4× Ascend 910B3 (CANN 9.
 | AGENTS.md Table 2 & 4: `Qwen3-VL-8B` matched P0 pair (2,048 refs, 256 updates, 480 held-out images, 4,000-rep bootstrap CI) | NPU_VERIFIED (Sprint 2b) |
 | AGENTS.md Table 1: Exclusive `npu:0` AR vs Projected vs Borrowed 0-KV (64 img × 64 tok × 3 repeats, 100% token-exact) | NPU_VERIFIED (Sprint 2b) |
 | AGENTS.md Table 1 Supplement: Zero-retrain GPU-200K `DFlash` & `DSpark` on `npu:0` (`2.157×` / `2.289×` vs AR, `31.0 / 33.1 tok/s`) | NPU_VERIFIED (Sprint 2b) |
+| Warm-start Borrowed 0-KV + PAVB (`run768`): `64/64` sequential exact (`AL=2.340`, `0 B` KV), `1.53×` parallel speedup vs AR | NPU_VERIFIED (Sprint 3) |
+| Real natural `Video-MME` 32K–128K 8-card training (128K native-borrowed fastest `0.725 s` vs KV `0.846 s`) & 8K–32K 0-KV inference | NPU_VERIFIED (Sprint 3) |
+| `Qwen3.6-35B-A3B` MoE full BF16 on 2× 910B3 (`37.2–38.1 / 35.0 GB`): `400K DFlash` `AL=3.510`, `400K DSpark` `AL=4.188` | NPU_VERIFIED (Sprint 3) |
+| `torch.npu.NPUGraph` (ACLGraph) probe on `npu:0`: `2.07×` bitwise-exact DSpark drafter (`8.93→4.31 ms`), `3.34×` 8B decode (`83.2→24.9 ms`) | NPU_VERIFIED (Sprint 3) |
 | 12-card cross-node HCCL | BLOCKED by container networking (measured boundary, Phase 3 C1 & Sprint 2b) |
 
 Exact model/method/mode scopes, commands and measurements are in
 [HARDWARE_RESULTS.md](HARDWARE_RESULTS.md). Machine-readable evidence:
 [phase3_2026-12-07_results.json](phase3_2026-12-07_results.json),
 [agents_table3_npu.json](agents_table3_npu.json),
-[agents_tables124_npu.json](agents_tables124_npu.json), and reports
+[agents_tables124_npu.json](agents_tables124_npu.json),
+[sprint3_node_a_video_pavb.json](sprint3_node_a_video_pavb.json),
+[sprint3_node_b_qwen36_aclgraph.json](sprint3_node_b_qwen36_aclgraph.json), and reports
 [Sprint 1](../../reports/SPRINT1_NPU_PERF_REPORT.md),
-[AGENTS Table 3](../../reports/AGENTS_NPU_TABLE3_REPORT.md), and
-[AGENTS Tables 1/2/4](../../reports/AGENTS_NPU_TABLES124_REPORT.md).
+[AGENTS Table 3](../../reports/AGENTS_NPU_TABLE3_REPORT.md),
+[AGENTS Tables 1/2/4](../../reports/AGENTS_NPU_TABLES124_REPORT.md),
+[Sprint 3 Video & PAVB](../../reports/SPRINT3_NPU_VIDEO_AND_PAVB_REPORT.md), and
+[Sprint 3 Qwen3.6 & ACLGraph](../../reports/SPRINT3_NPU_QWEN36_AND_ACLGRAPH_REPORT.md).
 
 Remaining boundaries:
 
@@ -48,8 +56,20 @@ Remaining boundaries:
   checkpoints achieve **`2.157×`** (`200K DFlash`, `AL=3.2757`, `31.00 tok/s`) and
   **`2.289×`** (`200K DSpark`, `AL=3.6013`, `33.12 tok/s`) under `parallel` verify,
   and **100% token-exact** (`192/192`, `AL=3.2903`) under `sequential` verify.
-- SGLang, vLLM-Ascend, `Qwen3.6-35B-A3B` serving, and `Video-MME` / `LongVideoBench`
-  long-video panels remain `BLOCKED` / `PENDING` on this stack.
+- SGLang and vLLM-Ascend production serving engines remain `BLOCKED` on this stack.
+- In Sprint 3 on `Qwen3.6-35B-A3B` (2× 910B3 full BF16, zero quantization), zero-retrain
+  `400K DFlash` reaches `AL=3.510` and `400K DSpark` reaches `AL=4.188` under sequential
+  verify, while parallel verify drops quality (`3.510→2.294`) because
+  `Qwen35MoeAdapter.cache_crop_rollback=False` (GatedDeltaNet recurrent states cannot be
+  cropped by `past_key_values.crop()`), and NPU lacks a fused GDN chunk kernel so eager
+  verify stays slower than AR (`0.36–0.52×`).
+- In Sprint 3 on real natural `Video-MME` clips, 8-card 128K native-borrowed training is
+  fastest (`0.725 s` vs `0.846 s` KV-exchange, saving ~5.6 GiB reserved HBM), and
+  single-card `npu:0` 0-KV PAVB beats AR on 8K–32K (`1.075–1.375×`), while 64K single-card
+  speculative OOMs at `54.8–59.4 GiB` where AR completes.
+- `torch.npu.NPUGraph` captures all three tested regions on CANN 9.0.0 (`2.07×` bitwise-exact
+  DSpark drafter, `3.34×` static-cache 8B decode), but 8B decode logits show `3.07` bf16 max
+  abs diff vs eager and require token-level argmax verification before production rollout.
 - `flex_attention` is not routed on NPU and exported drafts use `sdpa` for
   portable CPU loading without `torch_npu`.
 - No CUDA hardware regression ran in this session; no matched GPU/NPU

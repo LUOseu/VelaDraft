@@ -1,0 +1,1595 @@
+{
+ "format": "vlm-dflash-sprint3-node-a-video-pavb-v1",
+ "artifact": "sprint3_node_a_video_pavb",
+ "date": "2026-12-08",
+ "branch": "feat/npu-s3-video-pavb",
+ "scope": "Sprint 3 Node A: A1 warm-start Borrowed 0-KV + PAVB on Ascend 910B3 and 64-image docvqa; A2-1 real Video-MME long-video 8-rank sharded training; A2-2 single-card native-video inference.",
+ "anonymization": {
+  "node": "ascend910b3-node-a",
+  "shared_volume": "<shared-volume>",
+  "note": "Hostnames, account prefix, IP and SSH ports are removed."
+ },
+ "software": {
+  "torch": "2.10.0+cpu",
+  "torch_npu": "2.10.0",
+  "transformers": "5.12.1",
+  "cann": "9.0.0",
+  "python": "3.10.12",
+  "ffmpeg": "4.4.2-0ubuntu0.22.04.1"
+ },
+ "hardware": {
+  "device": "Ascend910B3",
+  "device_count": 8,
+  "hbm_gib_per_card": 60.96,
+  "hbm_mib_nominal": 65536,
+  "hccl_ranks": 8
+ },
+ "a1_warmstart": {
+  "contract": {
+   "target_model": "Qwen3-VL-8B-Instruct",
+   "target_model_fingerprint": "3925a38557fb5f5f21e0ee2b003a9bafe0ac452d8aac2e6ee702e2288b31a1ac",
+   "processor_fingerprint": "2c7327c5b8f51cf4ea8f5ec5396f9f4885996c32d59fb6cb6661c090a8a7885b",
+   "mask_token_id": 151669,
+   "spatial_rope_sections": [
+    24,
+    20,
+    20
+   ],
+   "draft_layer_ids": [
+    1,
+    17,
+    33
+   ],
+   "capture_layer_ids": [
+    1,
+    17,
+    33
+   ],
+   "native_kv_target_layer_ids": [
+    17,
+    25,
+    33
+   ],
+   "initial_checkpoint_sha256": "86b40b550dae022d8f8669302022c50aaf36441c6f36c1f0adde6628f5c6135c"
+  },
+  "training": {
+   "recipe": {
+    "algorithm": "dflash",
+    "objective": "reference_ce",
+    "updates_run256": 256,
+    "updates_run768": 512,
+    "horizon": 7,
+    "anchors": 32,
+    "branches": 2,
+    "temperature": 1.0,
+    "chunk_rows": 64,
+    "references_per_update": 8,
+    "borrowed_visual_budget": 128,
+    "visual_selection": "topk_attn",
+    "anchor_execution": "packed",
+    "frozen_visual_backward": true,
+    "pavb": {
+     "mode": "cross_head",
+     "initialization": "draft (run256) then checkpoint (run768)",
+     "trainable": "all",
+     "distill": false
+    },
+    "backend": "frozen_visual_shard",
+    "device": "npu:0",
+    "config_sha256": "adf8dfac05492379505bf91762a249af74325ad69fcb431c05fee4cd057d4951",
+    "dataset_sha256": "948854e12860a69f22c516395f69e04d85fc64bc47c1055752ba570422ac2e5d"
+   },
+   "run256": {
+    "updates": 256,
+    "completed_update_wall_seconds": 874.8158995234407,
+    "mean_update_seconds": 3.4172,
+    "first_update_seconds": 4.540691626723856,
+    "last_update_seconds": 3.307370592840016,
+    "update_loss": {
+     "first": 4.2325,
+     "last": 3.8707,
+     "min": 3.2627,
+     "max": 5.9653,
+     "first10_mean": 3.7282,
+     "last10_mean": 4.1839,
+     "all_finite": true
+    },
+    "grad_norm_first": 5.23656702041626,
+    "grad_norm_last": 2.3931100368499756,
+    "lr_first": 0.00012,
+    "lr_last": 6e-05,
+    "peak_allocated_bytes": 33876349952,
+    "peak_allocated_gib": 31.55,
+    "stop_reason": "steps",
+    "checkpoint_bytes": {
+     "initial": 1258375433,
+     "final": 1359039548
+    },
+    "checkpoint_sha256": "cf48dd2a1632193973f275907d61f37e990daab21f0f5ef6a6d54694523c9eb3"
+   },
+   "run768": {
+    "updates": 512,
+    "completed_update_wall_seconds": 1753.044206499122,
+    "mean_update_seconds": 3.4239,
+    "first_update_seconds": 4.581554235890508,
+    "last_update_seconds": 3.1811815542168915,
+    "update_loss": {
+     "first": 2.6835,
+     "last": 3.8106,
+     "min": 1.7791,
+     "max": 5.6397,
+     "first10_mean": 2.2875,
+     "last10_mean": 4.0994,
+     "all_finite": true
+    },
+    "grad_norm_first": 3.135765552520752,
+    "grad_norm_last": 2.0325851440429,
+    "lr_first": 6e-05,
+    "lr_last": 6e-05,
+    "peak_allocated_bytes": 33876349952,
+    "peak_allocated_gib": 31.55,
+    "checkpoint_bytes": {
+     "initial": 1359039503,
+     "final": 1359042236
+    },
+    "checkpoint_sha256": "3746a099265de1d95cb2ae33e6879dd48474ff5cc5e5b6011c65d2729d612190",
+    "note": "Continuation of run256; per-update loss rises on the heterogeneous mixed-domain stream, so acceptance is the operative metric. All values finite."
+   }
+  },
+  "export": {
+   "run256": {
+    "model_safetensors_bytes": 1359025808,
+    "model_sha256": "b18cad7ec7b46b5cbc9e03b4f5d40cded34b1b5343b6f98522e9cf08cb5630f7",
+    "checksums": "present",
+    "cpu_strict_load": "verified during export",
+    "files": [
+     "algorithm.json",
+     "checksums.json",
+     "config.json",
+     "draft_config.json",
+     "model.safetensors",
+     "model_card.md",
+     "target_contract.json",
+     "training_manifest.json"
+    ]
+   },
+   "run768": {
+    "model_safetensors_bytes": 1359025808,
+    "model_sha256": "6addab12f460b7e4d9293b3b5e31c58282060d9b2118c66e6eb3e1bc35b9d166",
+    "checksums": "present",
+    "cpu_strict_load": "verified during export",
+    "files": [
+     "algorithm.json",
+     "checksums.json",
+     "config.json",
+     "draft_config.json",
+     "model.safetensors",
+     "model_card.md",
+     "target_contract.json",
+     "training_manifest.json"
+    ]
+   },
+   "parameter_count": 679510784,
+   "pavb_parameters": 50331648,
+   "cpu_only_load_check": {
+    "method": "safetensors.torch.load_file(device='cpu') with TORCH_DEVICE_BACKEND_AUTOLOAD=0 on 2026-12-08",
+    "run256": {
+     "params": 679510784,
+     "tensors": 39,
+     "keys_match_checkpoint": true,
+     "max_abs_diff_vs_checkpoint": 0.0,
+     "sha256": "b18cad7ec7b46b5cbc9e03b4f5d40cded34b1b5343b6f98522e9cf08cb5630f7"
+    },
+    "run768": {
+     "params": 679510784,
+     "tensors": 39,
+     "keys_match_checkpoint": true,
+     "max_abs_diff_vs_checkpoint": 0.0,
+     "sha256": "6addab12f460b7e4d9293b3b5e31c58282060d9b2118c66e6eb3e1bc35b9d166"
+    }
+   }
+  },
+  "docvqa_64": {
+   "panel": {
+    "images": 64,
+    "mean_prompt_tokens": 1007.95,
+    "min_prompt_tokens": 435,
+    "max_prompt_tokens": 1038,
+    "mean_visual_tokens": 987.38,
+    "min_visual_tokens": 418,
+    "max_visual_tokens": 1008,
+    "block_size": 8,
+    "max_new_tokens": 64,
+    "borrowed_visual_limit": 128
+   },
+   "results": {
+    "seq64": {
+     "verification": "sequential",
+     "samples": 64,
+     "target_ar_seconds_per_sample": 3.425355,
+     "arms": {
+      "borrowed_kv": {
+       "num_samples": 64,
+       "wall_seconds_per_sample": 4.054042,
+       "speedup": 0.845,
+       "rounds": 1458,
+       "new_tokens": 3412,
+       "accepted_tokens": 1952,
+       "draft_tokens": 9590,
+       "mean_al": 2.340192,
+       "acceptance_rate": 0.203545,
+       "target_forwards_per_round": 2.397805,
+       "exact_prompts": 64,
+       "cache_geometry_verified": true,
+       "private_visual_kv_bytes": 0,
+       "per_slot_acceptance": [
+        0.625,
+        0.3755304101838755,
+        0.20545977011494254,
+        0.10599415204678363,
+        0.04318689501116903,
+        0.020377358490566037,
+        0.00382262996941896
+       ],
+       "speedup_vs_target_per_pair": {
+        "mean": 0.84787,
+        "median": 0.8467,
+        "min": 0.76627,
+        "max": 1.12959,
+        "n": 64
+       }
+      },
+      "borrowed_sdpa": {
+       "num_samples": 64,
+       "wall_seconds_per_sample": 4.035523,
+       "speedup": 0.849,
+       "rounds": 1458,
+       "new_tokens": 3412,
+       "accepted_tokens": 1952,
+       "draft_tokens": 9590,
+       "mean_al": 2.340192,
+       "acceptance_rate": 0.203545,
+       "exact_prompts": 64,
+       "cache_geometry_verified": true,
+       "private_visual_kv_bytes": 0,
+       "speedup_vs_target_per_pair": {
+        "mean": 0.85083,
+        "median": 0.84877,
+        "min": 0.79401,
+        "max": 1.11848,
+        "n": 64
+       }
+      }
+     },
+     "speedup_definition": "arm.speedup is the aggregate ratio mean(target AR wall)/mean(arm wall); speedup_vs_target_per_pair is the distribution of per-prompt target/arm wall ratios"
+    },
+    "par64": {
+     "verification": "parallel",
+     "samples": 64,
+     "measured_pairs": 192,
+     "target_ar_seconds_per_sample": 3.469987,
+     "arms": {
+      "borrowed_kv": {
+       "num_samples": 192,
+       "wall_seconds_per_sample": 2.268617,
+       "median_wall_seconds": 2.359894,
+       "speedup": 1.53,
+       "rounds": 4368,
+       "new_tokens": 10227,
+       "accepted_tokens": 5853,
+       "draft_tokens": 28785,
+       "mean_al": 2.341346,
+       "acceptance_rate": 0.203335,
+       "target_forwards_per_round": 1.043956,
+       "exact_prompts": 171,
+       "cache_geometry_verified": true,
+       "private_visual_kv_bytes": 0,
+       "per_slot_acceptance": [
+        0.6256944444444444,
+        0.37623762376237624,
+        0.20402298850574713,
+        0.10534016093635698,
+        0.043154761904761904,
+        0.020346646571213264,
+        0.0038138825324180014
+       ],
+       "speedup_vs_target_per_pair": {
+        "mean": 1.61364,
+        "median": 1.5413,
+        "min": 1.0361,
+        "max": 2.96915,
+        "n": 192
+       }
+      },
+      "borrowed_sdpa": {
+       "num_samples": 192,
+       "wall_seconds_per_sample": 2.252932,
+       "speedup": 1.54,
+       "rounds": 4368,
+       "new_tokens": 10227,
+       "accepted_tokens": 5853,
+       "draft_tokens": 28785,
+       "mean_al": 2.341346,
+       "acceptance_rate": 0.203335,
+       "target_forwards_per_round": 1.043956,
+       "exact_prompts": 171,
+       "cache_geometry_verified": true,
+       "private_visual_kv_bytes": 0,
+       "speedup_vs_target_per_pair": {
+        "mean": 1.62557,
+        "median": 1.54527,
+        "min": 1.02475,
+        "max": 2.9874,
+        "n": 192
+       }
+      }
+     },
+     "speedup_definition": "arm.speedup is the aggregate ratio mean(target AR wall)/mean(arm wall); speedup_vs_target_per_pair is the distribution of per-prompt target/arm wall ratios"
+    },
+    "proj64_200k": {
+     "verification": "sequential",
+     "samples": 64,
+     "target_ar_seconds_per_sample": 3.315218,
+     "arms": {
+      "projected_budget": {
+       "num_samples": 64,
+       "wall_seconds_per_sample": 3.753994,
+       "speedup": 0.883,
+       "rounds": 1205,
+       "new_tokens": 3412,
+       "accepted_tokens": 2203,
+       "draft_tokens": 7898,
+       "mean_al": 2.831535,
+       "acceptance_rate": 0.278931,
+       "target_forwards_per_round": 2.902905,
+       "exact_prompts": 64,
+       "cache_geometry_verified": true,
+       "private_visual_rows": 128,
+       "private_visual_kv_bytes": 1572864,
+       "per_slot_acceptance": [
+        0.7210084033613445,
+        0.5081685296646603,
+        0.3138111888111888,
+        0.1768888888888889,
+        0.09764918625678119,
+        0.05311355311355311,
+        0.027829313543599257
+       ],
+       "speedup_vs_target_per_pair": {
+        "mean": 0.88665,
+        "median": 0.88628,
+        "min": 0.79028,
+        "max": 1.29189,
+        "n": 64
+       }
+      }
+     },
+     "speedup_definition": "arm.speedup is the aggregate ratio mean(target AR wall)/mean(arm wall); speedup_vs_target_per_pair is the distribution of per-prompt target/arm wall ratios"
+    },
+    "strict16": {
+     "verification": "strict_parallel",
+     "strict_parallel_margin": 2.0,
+     "samples": 16,
+     "target_ar_seconds_per_sample": 3.391085,
+     "arms": {
+      "borrowed_kv": {
+       "num_samples": 16,
+       "wall_seconds_per_sample": 3.248913,
+       "speedup": 1.044,
+       "rounds": 365,
+       "new_tokens": 870,
+       "accepted_tokens": 504,
+       "draft_tokens": 2386,
+       "mean_al": 2.383562,
+       "acceptance_rate": 0.211232,
+       "exact_prompts": 13,
+       "cache_geometry_verified": true,
+       "private_visual_kv_bytes": 0,
+       "strict_parallel": {
+        "rounds": 365.0,
+        "fallbacks": 108.0,
+        "fallback_rate": 0.29589,
+        "min_decision_margin": 0.0
+       },
+       "per_slot_acceptance": [
+        0.6211699164345403,
+        0.375,
+        0.21264367816091953,
+        0.12316715542521994,
+        0.06287425149700598,
+        0.03048780487804878,
+        0.006172839506172839
+       ],
+       "speedup_vs_target_per_pair": {
+        "mean": 1.07205,
+        "median": 1.05014,
+        "min": 0.83324,
+        "max": 1.55428,
+        "n": 16
+       }
+      }
+     },
+     "speedup_definition": "arm.speedup is the aggregate ratio mean(target AR wall)/mean(arm wall); speedup_vs_target_per_pair is the distribution of per-prompt target/arm wall ratios"
+    },
+    "strict64": {
+     "verification": "strict_parallel",
+     "strict_parallel_margin": 2.0,
+     "samples": 64,
+     "target_ar_seconds_per_sample": 3.526398,
+     "arms": {
+      "borrowed_kv": {
+       "num_samples": 64,
+       "wall_seconds_per_sample": 3.631808,
+       "speedup": 0.971,
+       "rounds": 1465,
+       "new_tokens": 3424,
+       "accepted_tokens": 1957,
+       "draft_tokens": 9636,
+       "mean_al": 2.337201,
+       "acceptance_rate": 0.203093,
+       "exact_prompts": 57,
+       "cache_geometry_verified": true,
+       "private_visual_kv_bytes": 0,
+       "strict_parallel": {
+        "rounds": 1465.0,
+        "fallbacks": 427.0,
+        "fallback_rate": 0.291468,
+        "min_decision_margin": 0.0
+       },
+       "per_slot_acceptance": [
+        0.6254319281271596,
+        0.37385804638088543,
+        0.2042857142857143,
+        0.1056081573197378,
+        0.042222222222222223,
+        0.02030075187969925,
+        0.003808073115003808
+       ],
+       "speedup_vs_target_per_pair": {
+        "mean": 1.01864,
+        "median": 0.97931,
+        "min": 0.63006,
+        "max": 1.61335,
+        "n": 64
+       }
+      }
+     },
+     "speedup_definition": "arm.speedup is the aggregate ratio mean(target AR wall)/mean(arm wall); speedup_vs_target_per_pair is the distribution of per-prompt target/arm wall ratios"
+    },
+    "probe16_run256": {
+     "verification": "sequential",
+     "samples": 16,
+     "checkpoint": "run256",
+     "target_ar_seconds_per_sample": 3.343575,
+     "arms": {
+      "borrowed_kv": {
+       "num_samples": 16,
+       "wall_seconds_per_sample": 3.889224,
+       "speedup": 0.86,
+       "rounds": 380,
+       "new_tokens": 868,
+       "accepted_tokens": 487,
+       "draft_tokens": 2500,
+       "mean_al": 2.284211,
+       "acceptance_rate": 0.1948,
+       "exact_prompts": 16,
+       "cache_geometry_verified": true,
+       "private_visual_kv_bytes": 0,
+       "per_slot_acceptance": [
+        0.6053333333333333,
+        0.35149863760217986,
+        0.1978021978021978,
+        0.09497206703910614,
+        0.039886039886039885,
+        0.02318840579710145,
+        0.008823529411764706
+       ],
+       "speedup_vs_target_per_pair": {
+        "mean": 0.86611,
+        "median": 0.85797,
+        "min": 0.77931,
+        "max": 1.08644,
+        "n": 16
+       }
+      }
+     }
+    },
+    "probe16_run768": {
+     "verification": "sequential",
+     "samples": 16,
+     "checkpoint": "run768",
+     "target_ar_seconds_per_sample": 3.326843,
+     "arms": {
+      "borrowed_kv": {
+       "num_samples": 16,
+       "wall_seconds_per_sample": 3.839843,
+       "speedup": 0.866,
+       "rounds": 364,
+       "new_tokens": 868,
+       "accepted_tokens": 503,
+       "draft_tokens": 2388,
+       "mean_al": 2.384615,
+       "acceptance_rate": 0.210637,
+       "exact_prompts": 16,
+       "cache_geometry_verified": true,
+       "private_visual_kv_bytes": 0,
+       "per_slot_acceptance": [
+        0.6239554317548747,
+        0.3732193732193732,
+        0.21037463976945245,
+        0.12280701754385964,
+        0.06287425149700598,
+        0.030395136778115502,
+        0.006134969325153374
+       ],
+       "speedup_vs_target_per_pair": {
+        "mean": 0.87218,
+        "median": 0.86048,
+        "min": 0.76048,
+        "max": 1.14657,
+        "n": 16
+       }
+      }
+     },
+     "speedup_definition": "arm.speedup is the aggregate ratio mean(target AR wall)/mean(arm wall); speedup_vs_target_per_pair is the distribution of per-prompt target/arm wall ratios"
+    }
+   },
+   "private_visual_kv_derivation_bytes_per_row": 12288
+  },
+  "verdict": {
+   "sequential_64_exact": "64/64 on the borrowed 0-KV arms",
+   "parallel_64_exact": "171/192 measured pairs",
+   "mean_al": {
+    "borrowed_sequential": 2.340192,
+    "borrowed_parallel": 2.341346,
+    "projected_200k_sequential": 2.831535
+   },
+   "parallel_speedup_mean": 1.529,
+   "parallel_speedup_median": 1.47,
+   "sequential_speedup": 0.845,
+   "strict_parallel_exact": "13/16 and 57/64",
+   "private_visual_kv_bytes_borrowed": 0,
+   "private_visual_kv_bytes_projected": 1572864,
+   "targets": {
+    ">=2.0x_parallel_speedup": false,
+    "64/64_sequential_exact": true,
+    "0_private_visual_kv": true,
+    "strict_parallel_restores_exactness": false
+   },
+   "parallel_speedup_per_prompt_mean": 1.6136,
+   "parallel_speedup_per_prompt_median": 1.5413,
+   "sequential_speedup_per_prompt_mean": 0.8479,
+   "speedup_definition": "parallel_speedup_mean/median are aggregate ratio-of-means; parallel_speedup_per_prompt_* are per-prompt ratios",
+   "honest_verdict": "Borrowed 0-KV + PAVB is token-exact (64/64) under sequential verification with 0 private visual-KV bytes. The 2.0x e2e target is NOT met: aggregate parallel speedup is 1.53x (mean per-prompt 1.61x, median 1.54x) with 89.06% token exactness; strict parallel falls back on 29.15% of rounds and is at or below AR on median."
+  }
+ },
+ "a2_video": {
+  "media": {
+   "1O1TfTrEnss": {
+    "sample_id": "Video-MME/1O1TfTrEnss",
+    "video_sha256": "7a82afcd0a45b0a00679b78a3986d5f8eaaeef5150164a2b82a3ace50d79bfb8",
+    "frames_sha256": "e9412e8c221981467b5c0c963ad875bf23a10e99e4e16964c531f96fb9ab95cf",
+    "duration_seconds": 2540.04,
+    "source_total_frames": 63501,
+    "source_width": 1280,
+    "source_height": 720,
+    "source_fps": 25,
+    "decoded_shape": [
+     890,
+     448,
+     672,
+     3
+    ],
+    "decoded_frames": 890
+   },
+   "068rdc75mHM": {
+    "sample_id": "Video-MME/068rdc75mHM",
+    "video_sha256": "51a2bda21961544748d7208cb4526c3ee522d9d2c9ae71936cd610db1603f9dc",
+    "frames_sha256": "b9a0f43f25af039cd4a8e84e25db05896a385b35faaa4f17c5571767cca71491",
+    "duration_seconds": 3198.628767,
+    "source_total_frames": 95863,
+    "decoded_frames": 224,
+    "decoded_shape": [
+     224,
+     448,
+     672,
+     3
+    ]
+   }
+  },
+  "captures": {
+   "1O1TfTrEnss-32k-projected": {
+    "video_tokens": 32928,
+    "sequence_tokens": 34211,
+    "video_span_count": 112,
+    "timing_seconds": {
+     "read_decoded_frames": 3.0602,
+     "encode_video": 1.6038,
+     "capture_features": 8.2647,
+     "generate_reference": 11.5538
+    },
+    "capture_peak_allocated_bytes": 25758534144,
+    "capture_peak_gib": 23.99,
+    "store_format": "projected",
+    "du_human": "3.2G",
+    "reference_peak_allocated_bytes": 28707083776,
+    "reference_peak_gib": 26.736,
+    "source": {
+     "sample_id": "Video-MME/1O1TfTrEnss",
+     "video_sha256": "7a82afcd0a45b0a00679b78a3986d5f8eaaeef5150164a2b82a3ace50d79bfb8",
+     "frames_sha256": "e9412e8c221981467b5c0c963ad875bf23a10e99e4e16964c531f96fb9ab95cf",
+     "duration_seconds": 2540.04,
+     "source_total_frames": 63501,
+     "source_width": 1280,
+     "source_height": 720,
+     "source_fps": 25,
+     "decoded_shape": [
+      890,
+      448,
+      672,
+      3
+     ],
+     "decoded_frames": 890
+    },
+    "generate_seconds": 11.55,
+    "capture_seconds": 8.26
+   },
+   "1O1TfTrEnss-32k-borrowed": {
+    "video_tokens": 32928,
+    "sequence_tokens": 34211,
+    "video_span_count": 112,
+    "timing_seconds": {
+     "read_decoded_frames": 0.7735,
+     "encode_video": 1.5742,
+     "capture_features": 9.3482
+    },
+    "capture_peak_allocated_bytes": 25759316992,
+    "capture_peak_gib": 23.99,
+    "store_format": "borrowed",
+    "du_human": "2.8G",
+    "source": {
+     "sample_id": "Video-MME/1O1TfTrEnss",
+     "video_sha256": "7a82afcd0a45b0a00679b78a3986d5f8eaaeef5150164a2b82a3ace50d79bfb8",
+     "frames_sha256": "e9412e8c221981467b5c0c963ad875bf23a10e99e4e16964c531f96fb9ab95cf",
+     "duration_seconds": 2540.04,
+     "source_total_frames": 63501,
+     "source_width": 1280,
+     "source_height": 720,
+     "source_fps": 25,
+     "decoded_shape": [
+      890,
+      448,
+      672,
+      3
+     ],
+     "decoded_frames": 890
+    },
+    "visual_shards": 8,
+    "visual_kv_shape": [
+     8,
+     128
+    ],
+    "visual_kv_dtype": "bfloat16",
+    "target_head_bytes": 2489321477,
+    "borrowed_seconds": 9.35
+   },
+   "1O1TfTrEnss-64k-projected": {
+    "video_tokens": 65562,
+    "sequence_tokens": 68025,
+    "video_span_count": 223,
+    "timing_seconds": {
+     "read_decoded_frames": 0.8115,
+     "encode_video": 2.7933,
+     "capture_features": 22.5362,
+     "generate_reference": 26.8131
+    },
+    "capture_peak_allocated_bytes": 33893269504,
+    "capture_peak_gib": 31.566,
+    "store_format": "projected",
+    "du_human": "3.9G",
+    "reference_peak_allocated_bytes": 39757057024,
+    "reference_peak_gib": 37.027,
+    "source": {
+     "sample_id": "Video-MME/1O1TfTrEnss",
+     "video_sha256": "7a82afcd0a45b0a00679b78a3986d5f8eaaeef5150164a2b82a3ace50d79bfb8",
+     "frames_sha256": "e9412e8c221981467b5c0c963ad875bf23a10e99e4e16964c531f96fb9ab95cf",
+     "duration_seconds": 2540.04,
+     "source_total_frames": 63501,
+     "source_width": 1280,
+     "source_height": 720,
+     "source_fps": 25,
+     "decoded_shape": [
+      890,
+      448,
+      672,
+      3
+     ],
+     "decoded_frames": 890
+    },
+    "generate_seconds": 26.81,
+    "capture_seconds": 22.54
+   },
+   "1O1TfTrEnss-64k-borrowed": {
+    "video_tokens": 65562,
+    "sequence_tokens": 68025,
+    "video_span_count": 223,
+    "timing_seconds": {
+     "read_decoded_frames": 0.818,
+     "encode_video": 2.8189,
+     "capture_features": 23.5866
+    },
+    "capture_peak_allocated_bytes": 33893446144,
+    "capture_peak_gib": 31.566,
+    "store_format": "borrowed",
+    "du_human": "3.2G",
+    "source": {
+     "sample_id": "Video-MME/1O1TfTrEnss",
+     "video_sha256": "7a82afcd0a45b0a00679b78a3986d5f8eaaeef5150164a2b82a3ace50d79bfb8",
+     "frames_sha256": "e9412e8c221981467b5c0c963ad875bf23a10e99e4e16964c531f96fb9ab95cf",
+     "duration_seconds": 2540.04,
+     "source_total_frames": 63501,
+     "source_width": 1280,
+     "source_height": 720,
+     "source_fps": 25,
+     "decoded_shape": [
+      890,
+      448,
+      672,
+      3
+     ],
+     "decoded_frames": 890
+    },
+    "visual_shards": 8,
+    "visual_kv_shape": [
+     8,
+     128
+    ],
+    "visual_kv_dtype": "bfloat16",
+    "target_head_bytes": 2489321477,
+    "borrowed_seconds": 23.59
+   },
+   "1O1TfTrEnss-128k-projected": {
+    "video_tokens": 130830,
+    "sequence_tokens": 135635,
+    "video_span_count": 445,
+    "timing_seconds": {
+     "read_decoded_frames": 0.974,
+     "encode_video": 5.759,
+     "capture_features": 69.3045,
+     "generate_reference": 75.4152
+    },
+    "capture_peak_allocated_bytes": 50149708800,
+    "capture_peak_gib": 46.706,
+    "store_format": "projected",
+    "du_human": "5.5G",
+    "reference_peak_allocated_bytes": 61826130432,
+    "reference_peak_gib": 57.58,
+    "source": {
+     "sample_id": "Video-MME/1O1TfTrEnss",
+     "video_sha256": "7a82afcd0a45b0a00679b78a3986d5f8eaaeef5150164a2b82a3ace50d79bfb8",
+     "frames_sha256": "e9412e8c221981467b5c0c963ad875bf23a10e99e4e16964c531f96fb9ab95cf",
+     "duration_seconds": 2540.04,
+     "source_total_frames": 63501,
+     "source_width": 1280,
+     "source_height": 720,
+     "source_fps": 25,
+     "decoded_shape": [
+      890,
+      448,
+      672,
+      3
+     ],
+     "decoded_frames": 890
+    },
+    "first_attempt_oom": {
+     "device": "npu:1",
+     "requested_bytes": 3328599654,
+     "requested_gib": 3.1,
+     "allocated_gib": 47.25,
+     "free_gib": 2.82,
+     "reserved_gib": 57.58,
+     "resolution": "retried with PYTORCH_NPU_ALLOC_CONF=expandable_segments:True"
+    },
+    "generate_seconds": 75.42,
+    "capture_seconds": 69.3
+   },
+   "1O1TfTrEnss-128k-borrowed": {
+    "video_tokens": 130830,
+    "sequence_tokens": 135635,
+    "video_span_count": 445,
+    "timing_seconds": {
+     "read_decoded_frames": 0.9739,
+     "encode_video": 5.482,
+     "capture_features": 69.9098
+    },
+    "capture_peak_allocated_bytes": 43544973824,
+    "capture_peak_gib": 40.554,
+    "store_format": "borrowed",
+    "du_human": "4.0G",
+    "source": {
+     "sample_id": "Video-MME/1O1TfTrEnss",
+     "video_sha256": "7a82afcd0a45b0a00679b78a3986d5f8eaaeef5150164a2b82a3ace50d79bfb8",
+     "frames_sha256": "e9412e8c221981467b5c0c963ad875bf23a10e99e4e16964c531f96fb9ab95cf",
+     "duration_seconds": 2540.04,
+     "source_total_frames": 63501,
+     "source_width": 1280,
+     "source_height": 720,
+     "source_fps": 25,
+     "decoded_shape": [
+      890,
+      448,
+      672,
+      3
+     ],
+     "decoded_frames": 890
+    },
+    "visual_shards": 8,
+    "visual_kv_shape": [
+     8,
+     128
+    ],
+    "visual_kv_dtype": "bfloat16",
+    "target_head_bytes": 2489321477,
+    "borrowed_seconds": 69.91
+   },
+   "068rdc75mHM-32k-projected": {
+    "video_tokens": 32928,
+    "sequence_tokens": 34260,
+    "video_span_count": 112,
+    "timing_seconds": {
+     "read_decoded_frames": 0.2504,
+     "encode_video": 1.5697,
+     "capture_features": 8.2991,
+     "generate_reference": 12.1552
+    },
+    "capture_peak_allocated_bytes": 25758536192,
+    "capture_peak_gib": 23.99,
+    "store_format": "projected",
+    "du_human": "3.2G",
+    "reference_peak_allocated_bytes": 28719496192,
+    "reference_peak_gib": 26.747,
+    "source": {
+     "sample_id": "Video-MME/068rdc75mHM",
+     "video_sha256": "51a2bda21961544748d7208cb4526c3ee522d9d2c9ae71936cd610db1603f9dc",
+     "frames_sha256": "b9a0f43f25af039cd4a8e84e25db05896a385b35faaa4f17c5571767cca71491",
+     "duration_seconds": 3198.628767,
+     "source_total_frames": 95863,
+     "decoded_frames": 224,
+     "decoded_shape": [
+      224,
+      448,
+      672,
+      3
+     ]
+    },
+    "generate_seconds": 12.16,
+    "capture_seconds": 8.3
+   },
+   "068rdc75mHM-32k-borrowed": {
+    "video_tokens": 32928,
+    "sequence_tokens": 34260,
+    "video_span_count": 112,
+    "timing_seconds": {
+     "read_decoded_frames": 0.2586,
+     "encode_video": 1.5953,
+     "capture_features": 9.2891
+    },
+    "capture_peak_allocated_bytes": 25759319040,
+    "capture_peak_gib": 23.99,
+    "store_format": "borrowed",
+    "du_human": "2.8G",
+    "source": {
+     "sample_id": "Video-MME/068rdc75mHM",
+     "video_sha256": "51a2bda21961544748d7208cb4526c3ee522d9d2c9ae71936cd610db1603f9dc",
+     "frames_sha256": "b9a0f43f25af039cd4a8e84e25db05896a385b35faaa4f17c5571767cca71491",
+     "duration_seconds": 3198.628767,
+     "source_total_frames": 95863,
+     "decoded_frames": 224,
+     "decoded_shape": [
+      224,
+      448,
+      672,
+      3
+     ]
+    },
+    "visual_shards": 8,
+    "visual_kv_shape": [
+     8,
+     128
+    ],
+    "visual_kv_dtype": "bfloat16",
+    "target_head_bytes": 2489321477,
+    "borrowed_seconds": 9.29
+   }
+  },
+  "training": {
+   "protocol": {
+    "device": "8x Ascend910B3",
+    "backend": "hccl",
+    "context_parallel_size": 8,
+    "data_parallel_size": 1,
+    "draft_dtype": "float32",
+    "optimizer_dtype": "float32",
+    "anchors": 32,
+    "supervised_slots": 224,
+    "visual_chunk_rows": 1024,
+    "ce_chunk_rows": 128,
+    "grad_bucket_bytes": 67108864,
+    "overlap_gradients": true,
+    "frozen_visual_kv": true,
+    "learning_rate": 2e-05,
+    "seed": 419,
+    "input": "offline captured features",
+    "initial_checkpoint_sha256": "86b40b550dae022d8f8669302022c50aaf36441c6f36c1f0adde6628f5c6135c",
+    "feature_digest": "0756f503ef7c845b2aedf7ba73f403f381acb89cdb78bdf691cfc0409093fb1d",
+    "all_reduce_calls_per_rank": 26,
+    "overlapped_calls_per_rank": 16,
+    "readiness_calls_per_rank": 3,
+    "max_pack_bytes": 33554432,
+    "cells_source": "Authoritative train_summary.json profile.updates read after the final reruns on 2026-12-08; steady_step is the mean update time over steps 2..N. Per-step arrays are the measured update_seconds.",
+    "peak_memory_source": "max over updates of peak_allocated_bytes_per_rank / peak_reserved_bytes_per_rank"
+   },
+   "cells": {
+    "128k-borrowed-query": {
+     "updates": 8,
+     "seq": 135635,
+     "visual_rows": 130830,
+     "first_step": 5.5392642030492425,
+     "steady_step": 0.7253712207478072,
+     "steps": [
+      5.539,
+      0.827,
+      0.774,
+      0.772,
+      0.756,
+      0.754,
+      0.75,
+      0.445
+     ],
+     "loss_first": 3.004564046859741,
+     "loss_last": 0.20442122220993042,
+     "native": true,
+     "frozen": true,
+     "prefetch": true,
+     "peak_allocated_bytes": 18919259136,
+     "peak_allocated_gib": 17.62,
+     "peak_reserved_bytes": 20292042752,
+     "peak_reserved_gib": 18.898,
+     "gradient_input_bytes_per_rank": 2516716544,
+     "input_hidden_bytes_per_rank": 236175360,
+     "input_native_visual_kv_bytes_per_rank": 401891328,
+     "input_hidden_mib_per_rank": 225.2,
+     "input_native_visual_kv_mib_per_rank": 383.3,
+     "all_losses_finite": true
+    },
+    "128k-projected-kv": {
+     "updates": 8,
+     "seq": 135635,
+     "visual_rows": 130830,
+     "first_step": 4.344674184918404,
+     "steady_step": 0.8463690605546746,
+     "steps": [
+      4.345,
+      1.003,
+      0.868,
+      0.824,
+      0.81,
+      0.82,
+      0.798,
+      0.802
+     ],
+     "loss_first": 2.7256453037261963,
+     "loss_last": 0.12893809378147125,
+     "native": false,
+     "frozen": true,
+     "prefetch": false,
+     "peak_allocated_bytes": 21539212800,
+     "peak_allocated_gib": 20.06,
+     "peak_reserved_bytes": 26344423424,
+     "peak_reserved_gib": 24.535,
+     "gradient_input_bytes_per_rank": 2516716544,
+     "input_hidden_bytes_per_rank": 1039958016,
+     "input_native_visual_kv_bytes_per_rank": 0,
+     "input_hidden_mib_per_rank": 991.8,
+     "input_native_visual_kv_mib_per_rank": 0.0,
+     "all_losses_finite": true
+    },
+    "128k-projected-query": {
+     "updates": 8,
+     "seq": 135635,
+     "visual_rows": 130830,
+     "first_step": 8.535560572054237,
+     "steady_step": 0.9358224792272917,
+     "steps": [
+      8.536,
+      0.952,
+      0.921,
+      0.91,
+      0.93,
+      0.932,
+      0.961,
+      0.945
+     ],
+     "loss_first": 2.7256453037261963,
+     "loss_last": 0.12893813848495483,
+     "native": false,
+     "frozen": true,
+     "prefetch": false,
+     "peak_allocated_bytes": 18677079552,
+     "peak_allocated_gib": 17.394,
+     "peak_reserved_bytes": 21508390912,
+     "peak_reserved_gib": 20.031,
+     "gradient_input_bytes_per_rank": 2516716544,
+     "input_hidden_bytes_per_rank": 1039958016,
+     "input_native_visual_kv_bytes_per_rank": 0,
+     "input_hidden_mib_per_rank": 991.8,
+     "input_native_visual_kv_mib_per_rank": 0.0,
+     "all_losses_finite": true
+    },
+    "32k-borrowed-query": {
+     "updates": 10,
+     "seq": 34211,
+     "visual_rows": 32928,
+     "first_step": 4.458501708228141,
+     "steady_step": 0.30191147855172557,
+     "steps": [
+      4.459,
+      0.388,
+      0.313,
+      0.296,
+      0.296,
+      0.3,
+      0.298,
+      0.297,
+      0.311,
+      0.217
+     ],
+     "loss_first": 3.2585768699645996,
+     "loss_last": 0.07397264242172241,
+     "native": true,
+     "frozen": true,
+     "prefetch": true,
+     "peak_allocated_bytes": 17960883200,
+     "peak_allocated_gib": 16.727,
+     "peak_reserved_bytes": 18576572416,
+     "peak_reserved_gib": 17.301,
+     "gradient_input_bytes_per_rank": 2516716544,
+     "input_hidden_bytes_per_rank": 63062016,
+     "input_native_visual_kv_bytes_per_rank": 101154816,
+     "input_hidden_mib_per_rank": 60.1,
+     "input_native_visual_kv_mib_per_rank": 96.5,
+     "all_losses_finite": true
+    },
+    "32k-projected-kv": {
+     "updates": 10,
+     "seq": 34211,
+     "visual_rows": 32928,
+     "first_step": 4.32761673303321,
+     "steady_step": 0.2574462501539124,
+     "steps": [
+      4.328,
+      0.298,
+      0.269,
+      0.258,
+      0.247,
+      0.252,
+      0.245,
+      0.257,
+      0.24,
+      0.252
+     ],
+     "loss_first": 2.7731528282165527,
+     "loss_last": 0.02978055737912655,
+     "native": false,
+     "frozen": true,
+     "prefetch": false,
+     "peak_allocated_bytes": 17897503744,
+     "peak_allocated_gib": 16.668,
+     "peak_reserved_bytes": 18452840448,
+     "peak_reserved_gib": 17.186,
+     "gradient_input_bytes_per_rank": 2516716544,
+     "input_hidden_bytes_per_rank": 265371648,
+     "input_native_visual_kv_bytes_per_rank": 0,
+     "input_hidden_mib_per_rank": 253.1,
+     "input_native_visual_kv_mib_per_rank": 0.0,
+     "all_losses_finite": true
+    },
+    "32k-projected-query": {
+     "updates": 10,
+     "seq": 34211,
+     "visual_rows": 32928,
+     "first_step": 4.3255103481933475,
+     "steady_step": 0.347396321180794,
+     "steps": [
+      4.326,
+      0.379,
+      0.349,
+      0.325,
+      0.346,
+      0.346,
+      0.362,
+      0.35,
+      0.329,
+      0.341
+     ],
+     "loss_first": 2.77315354347229,
+     "loss_last": 0.029780566692352295,
+     "native": false,
+     "frozen": true,
+     "prefetch": false,
+     "peak_allocated_bytes": 17897503744,
+     "peak_allocated_gib": 16.668,
+     "peak_reserved_bytes": 18807259136,
+     "peak_reserved_gib": 17.516,
+     "gradient_input_bytes_per_rank": 2516716544,
+     "input_hidden_bytes_per_rank": 265371648,
+     "input_native_visual_kv_bytes_per_rank": 0,
+     "input_hidden_mib_per_rank": 253.1,
+     "input_native_visual_kv_mib_per_rank": 0.0,
+     "all_losses_finite": true
+    },
+    "64k-borrowed-query": {
+     "updates": 10,
+     "seq": 68025,
+     "visual_rows": 65562,
+     "first_step": 4.910223342012614,
+     "steady_step": 0.4752267858841353,
+     "steps": [
+      4.91,
+      0.575,
+      0.486,
+      0.488,
+      0.472,
+      0.487,
+      0.488,
+      0.499,
+      0.486,
+      0.296
+     ],
+     "loss_first": 3.332885265350342,
+     "loss_last": 0.09730324894189835,
+     "native": true,
+     "frozen": true,
+     "prefetch": true,
+     "peak_allocated_bytes": 18281939968,
+     "peak_allocated_gib": 17.026,
+     "peak_reserved_bytes": 19199426560,
+     "peak_reserved_gib": 17.881,
+     "gradient_input_bytes_per_rank": 2516716544,
+     "input_hidden_bytes_per_rank": 121061376,
+     "input_native_visual_kv_bytes_per_rank": 201400320,
+     "input_hidden_mib_per_rank": 115.5,
+     "input_native_visual_kv_mib_per_rank": 192.1,
+     "all_losses_finite": true
+    },
+    "64k-projected-kv": {
+     "updates": 10,
+     "seq": 68025,
+     "visual_rows": 65562,
+     "first_step": 4.170228648930788,
+     "steady_step": 0.412587978825387,
+     "steps": [
+      4.17,
+      0.532,
+      0.395,
+      0.392,
+      0.399,
+      0.424,
+      0.399,
+      0.383,
+      0.39,
+      0.4
+     ],
+     "loss_first": 2.945230722427368,
+     "loss_last": 0.06792309135198593,
+     "native": false,
+     "frozen": true,
+     "prefetch": false,
+     "peak_allocated_bytes": 18157175296,
+     "peak_allocated_gib": 16.91,
+     "peak_reserved_bytes": 21286092800,
+     "peak_reserved_gib": 19.824,
+     "gradient_input_bytes_per_rank": 2516716544,
+     "input_hidden_bytes_per_rank": 523862016,
+     "input_native_visual_kv_bytes_per_rank": 0,
+     "input_hidden_mib_per_rank": 499.6,
+     "input_native_visual_kv_mib_per_rank": 0.0,
+     "all_losses_finite": true
+    },
+    "64k-projected-query": {
+     "updates": 10,
+     "seq": 68025,
+     "visual_rows": 65562,
+     "first_step": 6.3461137833073735,
+     "steady_step": 0.5345466160215437,
+     "steps": [
+      6.346,
+      0.586,
+      0.546,
+      0.541,
+      0.522,
+      0.516,
+      0.509,
+      0.541,
+      0.52,
+      0.531
+     ],
+     "loss_first": 2.945230484008789,
+     "loss_last": 0.06792312860488892,
+     "native": false,
+     "frozen": true,
+     "prefetch": false,
+     "peak_allocated_bytes": 18157176832,
+     "peak_allocated_gib": 16.91,
+     "peak_reserved_bytes": 19677577216,
+     "peak_reserved_gib": 18.326,
+     "gradient_input_bytes_per_rank": 2516716544,
+     "input_hidden_bytes_per_rank": 523862016,
+     "input_native_visual_kv_bytes_per_rank": 0,
+     "input_hidden_mib_per_rank": 499.6,
+     "input_native_visual_kv_mib_per_rank": 0.0,
+     "all_losses_finite": true
+    }
+   }
+  },
+  "inference": {
+   "protocol": {
+    "device": "npu:0",
+    "max_new_tokens": 16,
+    "generated_tokens": 7,
+    "target_baseline": "HF greedy target.generate on the same prepared inputs",
+    "verification": "sequential target verification",
+    "draft_backend_a1": "checkpoint default (borrowed shared_visual_npu)",
+    "draft_backend_projected": "sdpa (explicit; FlexAttention is CUDA-only)",
+    "sampling": "greedy",
+    "repeats_a1": 2,
+    "repeats_projected": 1,
+    "a1_projected_full_note": "On the PAVB checkpoint every a1 arm is text-only; only the PAVB-free 200K checkpoint can run a true projected_full arm with private visual rows (8232/16464/32928 at 8K/16K/32K)."
+   },
+   "cells": {
+    "a1-8k": {
+     "checkpoint": "run768 (PAVB)",
+     "prompt_tokens": 8588,
+     "video_tokens": 8232,
+     "target_ar_seconds": 2.688187,
+     "target_ar_tokens_per_second": 2.604,
+     "peak_allocated_bytes": 26161399552,
+     "peak_allocated_gib": 24.365,
+     "arms": {
+      "projected_full": {
+       "wall_seconds": 2.013672,
+       "tokens_per_second": 3.476,
+       "speedup_vs_ar": 1.335,
+       "first_draft_cache_rows": 364,
+       "private_visual_kv_bytes": 0,
+       "cache_geometry_verified": true,
+       "private_visual_rows": 0,
+       "note": "run768 carries PAVB settings, so spec_generate auto-enables borrowed visual layers; this arm is served with a text-only draft cache, confirmed by first_draft_cache_rows"
+      },
+      "borrowed_stride": {
+       "wall_seconds": 1.955098,
+       "tokens_per_second": 3.58,
+       "speedup_vs_ar": 1.375,
+       "first_draft_cache_rows": 364,
+       "private_visual_kv_bytes": 0,
+       "cache_geometry_verified": true
+      },
+      "borrowed_live": {
+       "wall_seconds": 2.002628,
+       "tokens_per_second": 3.495,
+       "speedup_vs_ar": 1.342,
+       "first_draft_cache_rows": 364,
+       "private_visual_kv_bytes": 0,
+       "cache_geometry_verified": true
+      }
+     },
+     "passed": true
+    },
+    "a1-16k": {
+     "checkpoint": "run768 (PAVB)",
+     "prompt_tokens": 17116,
+     "video_tokens": 16464,
+     "target_ar_seconds": 4.566991,
+     "target_ar_tokens_per_second": 1.533,
+     "peak_allocated_bytes": 33376791808,
+     "peak_allocated_gib": 31.085,
+     "arms": {
+      "projected_full": {
+       "wall_seconds": 3.972149,
+       "tokens_per_second": 1.762,
+       "speedup_vs_ar": 1.15,
+       "first_draft_cache_rows": 660,
+       "private_visual_kv_bytes": 0,
+       "cache_geometry_verified": true,
+       "private_visual_rows": 0,
+       "note": "run768 carries PAVB settings, so spec_generate auto-enables borrowed visual layers; this arm is served with a text-only draft cache, confirmed by first_draft_cache_rows"
+      },
+      "borrowed_stride": {
+       "wall_seconds": 3.923378,
+       "tokens_per_second": 1.784,
+       "speedup_vs_ar": 1.164,
+       "first_draft_cache_rows": 660,
+       "private_visual_kv_bytes": 0,
+       "cache_geometry_verified": true
+      },
+      "borrowed_live": {
+       "wall_seconds": 3.949,
+       "tokens_per_second": 1.773,
+       "speedup_vs_ar": 1.156,
+       "first_draft_cache_rows": 660,
+       "private_visual_kv_bytes": 0,
+       "cache_geometry_verified": true
+      }
+     },
+     "passed": true
+    },
+    "a1-32k": {
+     "checkpoint": "run768 (PAVB)",
+     "prompt_tokens": 34170,
+     "video_tokens": 32928,
+     "target_ar_seconds": 9.575336,
+     "target_ar_tokens_per_second": 0.731,
+     "peak_allocated_bytes": 47779359232,
+     "peak_allocated_gib": 44.498,
+     "arms": {
+      "projected_full": {
+       "wall_seconds": 8.899034,
+       "tokens_per_second": 0.787,
+       "speedup_vs_ar": 1.076,
+       "first_draft_cache_rows": 1250,
+       "private_visual_kv_bytes": 0,
+       "cache_geometry_verified": true,
+       "private_visual_rows": 0,
+       "note": "run768 carries PAVB settings, so spec_generate auto-enables borrowed visual layers; this arm is served with a text-only draft cache, confirmed by first_draft_cache_rows"
+      },
+      "borrowed_stride": {
+       "wall_seconds": 8.864935,
+       "tokens_per_second": 0.79,
+       "speedup_vs_ar": 1.08,
+       "first_draft_cache_rows": 1250,
+       "private_visual_kv_bytes": 0,
+       "cache_geometry_verified": true
+      },
+      "borrowed_live": {
+       "wall_seconds": 8.907165,
+       "tokens_per_second": 0.786,
+       "speedup_vs_ar": 1.075,
+       "first_draft_cache_rows": 1250,
+       "private_visual_kv_bytes": 0,
+       "cache_geometry_verified": true
+      }
+     },
+     "passed": true
+    },
+    "proj-8k": {
+     "checkpoint": "200K (projected)",
+     "prompt_tokens": 8588,
+     "video_tokens": 8232,
+     "target_ar_seconds": 2.651402,
+     "target_ar_tokens_per_second": 2.64,
+     "peak_allocated_bytes": 26060457984,
+     "peak_allocated_gib": 24.271,
+     "arms": {
+      "projected_full": {
+       "wall_seconds": 2.001315,
+       "tokens_per_second": 3.498,
+       "speedup_vs_ar": 1.325,
+       "first_draft_cache_rows": 8596,
+       "private_visual_rows": 8232,
+       "private_visual_kv_bytes": 101154816,
+       "cache_geometry_verified": true
+      },
+      "borrowed_stride": {
+       "wall_seconds": 2.030375,
+       "tokens_per_second": 3.448,
+       "speedup_vs_ar": 1.306,
+       "first_draft_cache_rows": 364,
+       "private_visual_kv_bytes": 0,
+       "cache_geometry_verified": true
+      },
+      "borrowed_live": {
+       "wall_seconds": 2.227916,
+       "tokens_per_second": 3.142,
+       "speedup_vs_ar": 1.19,
+       "first_draft_cache_rows": 364,
+       "private_visual_kv_bytes": 0,
+       "cache_geometry_verified": true
+      }
+     },
+     "passed": true
+    },
+    "proj-16k": {
+     "checkpoint": "200K (projected)",
+     "prompt_tokens": 17116,
+     "video_tokens": 16464,
+     "target_ar_seconds": 4.650318,
+     "target_ar_tokens_per_second": 1.505,
+     "peak_allocated_bytes": 33276096512,
+     "peak_allocated_gib": 30.991,
+     "arms": {
+      "projected_full": {
+       "wall_seconds": 3.949524,
+       "tokens_per_second": 1.772,
+       "speedup_vs_ar": 1.177,
+       "first_draft_cache_rows": 17124,
+       "private_visual_rows": 16464,
+       "private_visual_kv_bytes": 202309632,
+       "cache_geometry_verified": true
+      },
+      "borrowed_stride": {
+       "wall_seconds": 3.991954,
+       "tokens_per_second": 1.754,
+       "speedup_vs_ar": 1.165,
+       "first_draft_cache_rows": 660,
+       "private_visual_kv_bytes": 0,
+       "cache_geometry_verified": true
+      },
+      "borrowed_live": {
+       "wall_seconds": 3.960084,
+       "tokens_per_second": 1.768,
+       "speedup_vs_ar": 1.174,
+       "first_draft_cache_rows": 660,
+       "private_visual_kv_bytes": 0,
+       "cache_geometry_verified": true
+      }
+     },
+     "passed": true
+    },
+    "proj-32k": {
+     "checkpoint": "200K (projected)",
+     "prompt_tokens": 34170,
+     "video_tokens": 32928,
+     "target_ar_seconds": 9.47993,
+     "target_ar_tokens_per_second": 0.738,
+     "peak_allocated_bytes": 47678078976,
+     "peak_allocated_gib": 44.404,
+     "arms": {
+      "projected_full": {
+       "wall_seconds": 14.008218,
+       "tokens_per_second": 0.5,
+       "speedup_vs_ar": 0.677,
+       "target_prefill_seconds": 13.421116,
+       "first_draft_cache_rows": 34178,
+       "private_visual_rows": 32928,
+       "private_visual_kv_bytes": 404619264,
+       "cache_geometry_verified": true
+      },
+      "borrowed_stride": {
+       "wall_seconds": 9.042702,
+       "tokens_per_second": 0.774,
+       "speedup_vs_ar": 1.048,
+       "target_prefill_seconds": 8.434816,
+       "first_draft_cache_rows": 1250,
+       "private_visual_kv_bytes": 0,
+       "cache_geometry_verified": true
+      },
+      "borrowed_live": {
+       "wall_seconds": 9.044123,
+       "tokens_per_second": 0.774,
+       "speedup_vs_ar": 1.048,
+       "target_prefill_seconds": 8.454498,
+       "first_draft_cache_rows": 1250,
+       "private_visual_kv_bytes": 0,
+       "cache_geometry_verified": true
+      }
+     },
+     "passed": true
+    }
+   },
+   "oom_64k": {
+    "prompt_tokens": 67977,
+    "video_tokens": 65562,
+    "target_ar_seconds": [
+     24.452609,
+     24.490345,
+     24.390052
+    ],
+    "target_ar_note": "AR completed in every attempt; OOM occurred when the first speculative arm allocated its verification buffers.",
+    "a1_default_allocator": {
+     "requested_bytes": 1675037245,
+     "requested_gib": 1.56,
+     "allocated_gib": 54.78,
+     "free_gib": 0.9,
+     "reserved_gib": 59.54
+    },
+    "a1_expandable_segments": {
+     "requested_bytes": 1675037245,
+     "requested_gib": 1.56,
+     "allocated_gib": 59.43,
+     "free_gib": 0.795,
+     "reserved_gib": 59.66
+    },
+    "projected_default_allocator": {
+     "requested_bytes": 1675037245,
+     "requested_gib": 1.56,
+     "allocated_gib": 59.34,
+     "free_gib": 0.914,
+     "reserved_gib": 59.54
+    },
+    "contended_attempt_excluded": {
+     "allocated_gib": 17.02,
+     "free_gib": 0.059,
+     "requested_mib": 98.0,
+     "reason": "a duplicate external run shared npu:0; this attempt is not a capacity measurement"
+    },
+    "hypothetical_private_visual_kv_bytes": 805625856,
+    "hypothetical_private_visual_kv_mib": 768.3
+   }
+  },
+  "derived": {
+   "draft_private_visual_kv_bytes_per_token": 12288,
+   "target_visual_kv_bytes_per_token": 147456,
+   "target_visual_kv_by_video_tokens": {
+    "8232": {
+     "bytes": 1213857792,
+     "gib": 1.13
+    },
+    "16464": {
+     "bytes": 2427715584,
+     "gib": 2.261
+    },
+    "32928": {
+     "bytes": 4855431168,
+     "gib": 4.522
+    },
+    "65562": {
+     "bytes": 9667510272,
+     "gib": 9.004
+    }
+   },
+   "projected_draft_private_visual_kv_bytes": {
+    "8k": 101154816,
+    "16k": 202309632,
+    "32k": 404619264,
+    "64k": 805625856
+   },
+   "note": "The drafter's private visual KV is 0 for every borrowed arm because the draft cache holds text rows only; the target's own visual KV is not private to the drafter."
+  }
+ },
+ "gates": {
+  "pytest": {
+   "result": "29 passed, 4 skipped, rc=0",
+   "skips": "4 skipped tests are CUDA / CUDA Graph only; NPU operator coverage is in the visual-shard tests",
+   "files": [
+    "tests/test_benchmark_shared_visual_generate.py",
+    "tests/test_benchmark_shared_visual_video.py",
+    "tests/test_sample_video_frames.py",
+    "tests/test_warmstart_borrowed_pavb.py",
+    "tests/test_post_attention_value_bridge.py",
+    "tests/test_native_video_acceptance.py"
+   ],
+   "environment": "project CANN environment; the system toolkit environment alone cannot initialize torch_npu on this host",
+   "scope_note": "5 primary files: 26 passed, 4 skipped; tests/test_native_video_acceptance.py: 3 passed."
+  },
+  "docs_check": {
+   "relative_links": 392,
+   "referenced_paths": 451,
+   "cli_flags": 166,
+   "result": "docs OK"
+  },
+  "json_valid": true,
+  "desensitization_hits": 0,
+  "node_a_cards_idle": true,
+  "frozen_docs_untouched": true,
+  "related_modules": {
+   "status": "green",
+   "scope": [
+    "tests/test_branch_scoring.py",
+    "tests/test_shared_visual_kv.py",
+    "tests/test_shared_visual_proposer.py",
+    "tests/test_visual_round.py",
+    "tests/test_visual_sharded_attention.py",
+    "tests/test_capture_video_features_cli.py",
+    "tests/test_train_opd_video.py"
+   ],
+   "note": "Run individually to avoid cross-suite contention; each exited 0."
+  }
+ },
+ "report": "reports/SPRINT3_NPU_VIDEO_AND_PAVB_REPORT.md",
+ "measurement_notes": [
+  "All A2-1 numbers come from the final train_summary.json artifacts on disk (steps, peaks, bytes); earlier partial reruns are superseded.",
+  "The A1 run768 native-video JSON predates the explicit --draft-attention-backend flag; the checkpoint loads sdpa by default and the 200K arms use an explicit sdpa flag.",
+  "Native-video speedups are computed against an AR baseline measured in the same process; one 64K attempt contaminated by a co-tenant (OOM at 17.02 GiB allocated) is excluded.",
+  "A1 run768 training loss is noisy (last10 mean 4.10 above first update 2.68); greedy token exactness on the frozen evaluation is the operative quality metric."
+ ]
+}

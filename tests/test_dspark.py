@@ -354,6 +354,37 @@ def test_dspark_sample_from_anchor_returns_block_size_proposals():
     assert tokens.shape == (1, 8)
 
 
+class _ShardHead(torch.nn.Module):
+    """Move inputs to a mapped shard and return logits there, as accelerate does."""
+
+    def __init__(self, head, device):
+        super().__init__()
+        self.head = head
+        self.shard = torch.device(device)
+
+    def forward(self, hidden_states):
+        return self.head(hidden_states.to(self.shard))
+
+
+@pytest.mark.skipif(
+    not (hasattr(torch, "npu") and torch.npu.is_available() and torch.npu.device_count() >= 2),
+    reason="needs two NPU devices to reproduce a device-mapped lm_head shard",
+)
+@torch.no_grad()
+def test_dspark_sampling_gathers_a_sharded_lm_head_back_to_the_draft_device():
+    """The Markov head lives with the draft; logits and anchor ids must follow."""
+    module = _tiny_dspark_module(sample_from_anchor=True)
+    draft = module.draft_model.to("npu:0")
+    target = torch.nn.Module()
+    target.lm_head = _ShardHead(module.lm_head.to("npu:1"), "npu:1")
+    block_output_ids = torch.full((1, 8), draft.mask_token_id, dtype=torch.long, device="npu:1")
+    block_output_ids[:, 0] = 7
+    draft_hidden = torch.zeros(1, 8, draft.config.hidden_size, device="npu:0")
+    tokens = draft._sample_draft_tokens(target, draft_hidden, block_output_ids)
+    assert tokens.device.type == "npu" and tokens.device.index == 0
+    assert tokens.shape == (1, 8)
+
+
 @torch.no_grad()
 def test_dspark_spec_generate_runs_in_anchor_mode():
     """Regression: the round window is `block_size + 1` in anchor mode.

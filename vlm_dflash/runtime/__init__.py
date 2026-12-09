@@ -382,18 +382,35 @@ def set_rng_state(state, device: str | torch.device) -> bool:
 
 @dataclass
 class TimingRun:
-    """One timed region using accelerator events, or a synchronized wall clock."""
+    """One timed region using accelerator events, or a synchronized wall clock.
+
+    ``devices`` may list several accelerators that cooperate inside the region
+    (e.g. a target sharded across two cards with the gather on the first). The
+    elapsed time is then the maximum event interval across those devices, and
+    falling back to the wall clock synchronizes all of them.
+    """
 
     device: torch.device
     start_event: Any = None
     end_event: Any = None
     started: float = 0.0
     stopped: float | None = None
+    devices: tuple[torch.device, ...] = ()
+    start_events: tuple[Any, ...] = ()
+    end_events: tuple[Any, ...] = ()
 
     @classmethod
-    def start(cls, device: str | torch.device) -> "TimingRun":
+    def start(cls, device: str | torch.device, devices=None) -> "TimingRun":
         resolved = torch.device(device)
-        run = cls(device=resolved)
+        if devices is None:
+            resolved_devices = (resolved,)
+        else:
+            resolved_devices = tuple(dict.fromkeys(torch.device(item) for item in devices))
+            if resolved not in resolved_devices:
+                resolved_devices = (resolved, *resolved_devices)
+        run = cls(device=resolved, devices=resolved_devices)
+        if len(resolved_devices) > 1:
+            return run._start_events_multi()
         api = _api_for(resolved)
         event_cls = getattr(api, "Event", None) if api is not None else None
         if event_cls is not None:
@@ -404,12 +421,45 @@ class TimingRun:
                 return run
             except Exception:
                 run.start_event = None
-        synchronize(resolved)
-        run.started = time.perf_counter()
-        return run
+        return run._start_wall()
+
+    def _start_events_multi(self) -> "TimingRun":
+        start_events = []
+        for device in self.devices:
+            api = _api_for(device)
+            event_cls = getattr(api, "Event", None) if api is not None else None
+            if event_cls is None:
+                return self._start_wall()
+            try:
+                with api.device(device):
+                    event = event_cls(enable_timing=True)
+                    event.record()
+                start_events.append(event)
+            except Exception:
+                return self._start_wall()
+        self.start_events = tuple(start_events)
+        return self
+
+    def _start_wall(self) -> "TimingRun":
+        for device in self.devices or (self.device,):
+            synchronize(device)
+        self.started = time.perf_counter()
+        return self
 
     def stop(self) -> None:
         if self.stopped is not None:
+            return
+        if self.start_events:
+            end_events = []
+            for device in self.devices:
+                api = _api_for(device)
+                event_cls = getattr(api, "Event", None) if api is not None else None
+                with api.device(device):
+                    event = event_cls(enable_timing=True)
+                    event.record()
+                end_events.append(event)
+            self.end_events = tuple(end_events)
+            self.stopped = 0.0
             return
         if self.start_event is not None:
             api = _api_for(self.device)
@@ -420,12 +470,20 @@ class TimingRun:
                     self.end_event.record()
                 self.stopped = 0.0
                 return
-        synchronize(self.device)
+        for device in self.devices or (self.device,):
+            synchronize(device)
         self.stopped = time.perf_counter()
 
     def elapsed_seconds(self) -> float:
         if self.stopped is None:
             self.stop()
+        if self.start_events and self.end_events:
+            for device in self.devices:
+                synchronize(device)
+            return max(
+                float(start.elapsed_time(end)) / 1000.0
+                for start, end in zip(self.start_events, self.end_events)
+            )
         if self.start_event is not None and self.end_event is not None:
             synchronize(self.device)
             return float(self.start_event.elapsed_time(self.end_event)) / 1000.0
