@@ -170,8 +170,16 @@ def video_decoder_context(args, report):
     from sglang.srt.utils import video_decoder
 
     backend = video_decoder._BACKEND if args.video_decoder == "auto" else args.video_decoder
-    report["video_decoder"] = {"backend": backend, "version": metadata.version(backend)}
-    with patch.object(video_decoder, "_BACKEND", backend):
+    info = {"backend": backend, "version": metadata.version(backend)}
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(video_decoder, "_BACKEND", backend))
+        if backend == "torchcodec" and hasattr(video_decoder, "_cuda_backend_enabled"):
+            # TorchCodec's multi-threaded CUDA decode allocates on TokenizerManager's default
+            # CUDA allocator outside SGLang's temporary processor pool, retaining tens of GiB
+            # alongside the scheduler on long videos. Keep TorchCodec decoding on CPU.
+            stack.enter_context(patch.object(video_decoder, "_cuda_backend_enabled", False))
+            info["device"] = "cpu"
+        report["video_decoder"] = info
         yield
 
 
