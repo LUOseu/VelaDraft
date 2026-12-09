@@ -200,6 +200,7 @@ If you find VelaDraft helpful in your research or engineering projects, please c
 
 ```bibtex
 @misc{veladraft2026,
+  author = {Luo,Yihan}
   title  = {VelaDraft: Unified Multimodal Speculative Decoding — Train, Optimize & Serve},
   year   = {2026},
   url    = {https://github.com/LUOseu/VelaDraft}
