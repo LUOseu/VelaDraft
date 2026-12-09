@@ -723,3 +723,39 @@ def test_cli_archives_warmup_native_evidence_and_case_boundaries(tmp_path, monke
     assert measured["server_info_before"]["scheduler_states"][0]["velaserve"]["proposal_calls"] == 1
     assert measured["server_info_after"]["scheduler_states"][0]["velaserve"]["proposal_calls"] == 2
     assert calls == [(rid, "ready", "decoded", [13], True) for rid in ("warmup-000000", "concurrency-1-r0-000000")]
+
+
+def test_video_decoder_context_forces_cpu_for_torchcodec_and_preserves_decord(monkeypatch, tmp_path):
+    fake_video_decoder = SimpleNamespace(_BACKEND="torchcodec", _cuda_backend_enabled=None)
+    fake_utils = SimpleNamespace(video_decoder=fake_video_decoder)
+    fake_srt = SimpleNamespace(utils=fake_utils)
+    fake_sglang = SimpleNamespace(srt=fake_srt)
+    monkeypatch.setitem(sys.modules, "sglang", fake_sglang)
+    monkeypatch.setitem(sys.modules, "sglang.srt", fake_srt)
+    monkeypatch.setitem(sys.modules, "sglang.srt.utils", fake_utils)
+    monkeypatch.setitem(sys.modules, "sglang.srt.utils.video_decoder", fake_video_decoder)
+    monkeypatch.setattr(bench.metadata, "version", lambda pkg: {"torchcodec": "0.17.0", "decord": "0.6.0"}[pkg])
+
+    image_report = {}
+    with bench.video_decoder_context(SimpleNamespace(video_mme=None, video_decoder="auto"), image_report):
+        assert fake_video_decoder._BACKEND == "torchcodec"
+        assert fake_video_decoder._cuda_backend_enabled is None
+    assert image_report == {}
+
+    tc_report = {}
+    with bench.video_decoder_context(
+        SimpleNamespace(video_mme=tmp_path / "ann.parquet", video_decoder="auto"), tc_report
+    ):
+        assert fake_video_decoder._BACKEND == "torchcodec"
+        assert fake_video_decoder._cuda_backend_enabled is False
+    assert fake_video_decoder._cuda_backend_enabled is None
+    assert tc_report["video_decoder"] == {"backend": "torchcodec", "version": "0.17.0", "device": "cpu"}
+
+    decord_report = {}
+    with bench.video_decoder_context(
+        SimpleNamespace(video_mme=tmp_path / "ann.parquet", video_decoder="decord"), decord_report
+    ):
+        assert fake_video_decoder._BACKEND == "decord"
+        assert fake_video_decoder._cuda_backend_enabled is None
+    assert fake_video_decoder._BACKEND == "torchcodec"
+    assert decord_report["video_decoder"] == {"backend": "decord", "version": "0.6.0"}
