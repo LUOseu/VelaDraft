@@ -126,22 +126,29 @@ def test_table3_timing_keeps_client_scheduler_and_gpu_domains_separate(tmp_path)
                               "first_token_s": 7280.25, "last_token_s": 7280.5},
         native_meta={"prefill_time": 0.25},  # Wall interval is not device timing.
     )
+    for request in (sglang, vllm):
+        request["workload_evidence"] = {"prompt_sha256": "same-prompt", "media_identity": "same-video"}
     _write(tmp_path, "triton-ar", case, [sglang])
     _write(tmp_path, "vllm-ar", case, [vllm])
     result = aggregate(tmp_path)
     rows = {row["arm"]: row for row in result["rows"]}
     assert rows["triton-ar"]["client_e2e_ms"] == 1000
     assert rows["triton-ar"]["engine_service_ms"] == 625
+    assert rows["triton-ar"]["engine_prefill_ms"] == 125
     assert rows["triton-ar"]["gpu_prefill_ms"] == 3.25
     assert rows["triton-ar"]["decode_tok_s"] == 4
     assert rows["vllm-ar"]["client_e2e_ms"] == 750
     assert rows["vllm-ar"]["engine_service_ms"] == 500
+    assert rows["vllm-ar"]["engine_prefill_ms"] == 250
+    assert rows["vllm-ar"]["engine_service_speedup_vs_triton_ar"] == 1.25
     assert rows["vllm-ar"]["gpu_prefill_ms"] is None
     assert rows["vllm-ar"]["decode_tok_s"] == 8
     write_outputs(result, tmp_path / "report", plots=False)
     markdown = (tmp_path / "report" / "tables.md").read_text()
-    assert "| Client E2E p50 ms | Engine service p50 ms | GPU prefill p50 ms | Decode p50 tok/s |" in markdown
-    assert "client_e2e_ms,engine_service_ms,gpu_prefill_ms,decode_tok_s" in (tmp_path / "report" / "tables.csv").read_text()
+    assert "| Engine prefill p50 ms | GPU prefill p50 ms | Decode p50 tok/s | Engine service speedup |" in markdown
+    assert "client_e2e_ms,engine_service_ms,engine_prefill_ms,gpu_prefill_ms,decode_tok_s" in (
+        tmp_path / "report" / "tables.csv"
+    ).read_text()
 
 
 @pytest.mark.parametrize("raw", [
@@ -160,6 +167,7 @@ def test_table3_unavailable_or_reversed_native_clock_stays_null(tmp_path, raw):
     actual, = aggregate(tmp_path)["rows"]
     assert actual["client_e2e_ms"] == 300
     assert actual["engine_service_ms"] is actual["gpu_prefill_ms"] is actual["decode_tok_s"] is None
+    assert actual["engine_prefill_ms"] is actual["engine_service_speedup_vs_triton_ar"] is None
 
 
 def test_unified_primary_manifest_coverage_tracks_controls_and_new_vela_weights(tmp_path):

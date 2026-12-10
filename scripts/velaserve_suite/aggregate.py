@@ -53,23 +53,27 @@ def _table3_times(request):
     submit, end = (_number(request.get(key)) for key in ("submit_s", "terminal_s"))
     client = (end - submit) * 1000 if submit is not None and end is not None and end > submit else None
     measured = request.get("native_engine_timing") or {}
-    service = decode = None
+    service = prefill = decode = None
     if measured.get("clock") in ("sglang_scheduler_monotonic", "vllm_engine_core_monotonic"):
         scheduled, first, last = (_number(measured.get(key)) for key in ("scheduled_s", "first_token_s", "last_token_s"))
         if scheduled is not None and first is not None and last is not None and 0 < scheduled <= first <= last:
             service = (last - scheduled) * 1000 if last > scheduled else None
+            prefill = (first - scheduled) * 1000 if first > scheduled else None
             length = len(request.get("tokens", []))
             if length > 1 and last > first:
                 decode = (length - 1) / (last - first)
     gpu = _number(request.get("gpu_prefill_ms"))
-    return dict(client_e2e_ms=client, engine_service_ms=service, gpu_prefill_ms=gpu if gpu is not None and gpu > 0 else None,
+    return dict(client_e2e_ms=client, engine_service_ms=service, engine_prefill_ms=prefill,
+                gpu_prefill_ms=gpu if gpu is not None and gpu > 0 else None,
                 decode_tok_s=decode)
 
 
 TABLE3_TIMING_COLUMNS = (
     ("Client E2E p50 ms", "client_e2e_ms"), ("Engine service p50 ms", "engine_service_ms"),
+    ("Engine prefill p50 ms", "engine_prefill_ms"),
     ("GPU prefill p50 ms", "gpu_prefill_ms"), ("Decode p50 tok/s", "decode_tok_s"),
 )
+TABLE3_COLUMNS = (*TABLE3_TIMING_COLUMNS, ("Engine service speedup", "engine_service_speedup_vs_triton_ar"))
 
 
 def _first_number(*values):
@@ -195,6 +199,7 @@ def _status_payload(payload, case, variant, slo):
         "stage_ms": {key: value for key, value in stages.items() if _number(value) is not None}
         if isinstance(stages, dict) else {},
         "speedup_vs_triton_ar": None,
+        "engine_service_speedup_vs_triton_ar": None,
         "comparison_verified": None,
     }
 
@@ -258,6 +263,8 @@ def aggregate(raw, *, upgraded=None, manifest=None, ttft_slo_ms=30000, tpot_slo_
             if (row["comparison_verified"] is not False and not row["video_geometry_mismatches"]
                     and not control["video_geometry_mismatches"]):
                 row["speedup_vs_triton_ar"] = _ratio(row["valid_output_tok_s"], control["valid_output_tok_s"])
+                if row["table"] == 3 and row["comparison_verified"] and row["speedup_vs_triton_ar"] is not None:
+                    row["engine_service_speedup_vs_triton_ar"] = _ratio(control["engine_service_ms"], row["engine_service_ms"])
         if row["eos_audit_status"] == "invalid":
             issues.append({"kind": "invalid_eos", "table": row["table"], "arm": row["arm"],
                            "workload": row["workload"]["id"], "variant": row["variant"]})
@@ -313,7 +320,7 @@ def write_outputs(result, out, *, plots=True):
     rows = [dict(row, workload_id=row["workload"]["id"],
                  peak_vram_mib=_ratio(row["peak_vram_bytes"], 2**20)) for row in result["rows"]]
     with (out / "tables.csv").open("w", newline="") as file:
-        writer = csv.DictWriter(file, fieldnames=["table", *(key for _, key in (*COLUMNS, *TABLE3_TIMING_COLUMNS))], extrasaction="ignore")
+        writer = csv.DictWriter(file, fieldnames=["table", *(key for _, key in (*COLUMNS, *TABLE3_COLUMNS))], extrasaction="ignore")
         writer.writeheader()
         writer.writerows(rows)
     slo = result["goodput_slo"]
@@ -329,11 +336,12 @@ def write_outputs(result, out, *, plots=True):
         if not subset:
             lines.extend(["No completed receipt is available for this table.", ""])
             continue
-        columns = (*COLUMNS, *TABLE3_TIMING_COLUMNS) if table == 3 else COLUMNS
+        columns = (*COLUMNS, *TABLE3_COLUMNS) if table == 3 else COLUMNS
         if table == 3:
             lines.extend([
                 "Client E2E uses the request frontend’s monotonic submit-to-terminal clock. Engine service "
-                "uses scheduler admission through final token in one native engine clock. Decode rate counts "
+                "uses forward entry in SGLang or scheduling in vLLM through the final token in one native clock. "
+                "Engine prefill uses the same start through the first token. Decode rate counts "
                 "tokens after the first over the first-to-final token interval in that same clock.", "",
                 "GPU prefill is the sum of CUDA-event target prefill stream spans recorded for singleton batches. "
                 "Shared prefill and missing native observations are reported as unavailable.", "",
