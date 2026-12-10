@@ -1,4 +1,5 @@
 import sys
+from dataclasses import replace
 from types import ModuleType, SimpleNamespace as NS
 
 import pytest
@@ -71,6 +72,45 @@ def test_full_probe_recovers_when_acceptance_improves():
     assert policy.planned_widths == (8,) * 8
 
 
+# Full-width decode chunks from the completed 16K and 32K FlashInfer receipts.
+# The initial prefill token and last (length-capped) output chunk are excluded.
+@pytest.mark.parametrize("prompt_tokens,committed,first_narrow", [
+    (17662, (
+        2, 1, 3, 2, 1, 2, 1, 1, 2, 1, 3, 3, 3, 1, 3, 2, 1, 1, 3, 2, 1, 2, 1, 1,
+        1, 1, 2, 2, 2, 2, 3, 2, 2, 2, 1, 1, 1, 2, 2, 2, 1, 2, 1, 1, 2, 2, 3, 1,
+        2, 3, 1, 3, 1, 1, 1, 1, 3, 1, 1, 2, 3, 2, 4, 1, 1, 1, 3, 1, 1, 2, 1, 2,
+    ), 33),
+    (35296, (
+        2, 1, 3, 2, 1, 2, 1, 1, 1, 2, 4, 1, 2, 2, 2, 2, 1, 4, 2, 4, 1, 2, 2, 1,
+        3, 1, 1, 1, 5, 2, 1, 1, 2, 1, 3, 3, 3, 3, 1, 2, 1, 1, 1, 2, 2, 1, 4, 2,
+        2, 2, 4, 1, 1, 2, 2, 3, 2, 1, 4, 1, 1, 1, 1, 1, 1, 3,
+    ), 60),
+])
+def test_observed_long_context_preserves_native_width_at_sub_microsecond_gain(prompt_tokens, committed, first_narrow):
+    def replay(model):
+        policy = verify.NativeVerifyBudget(model, CompactGraphConfig((1,)))
+        worker, requests = workload(1, prompt_tokens)
+        entry = worker._vela_text.requests[requests[0]]
+        pool = NS(page_size=16)
+        widths = []
+        for count in committed:
+            policy.plan_mixed_batch(worker, requests, pool=pool)
+            widths.append(policy.planned_widths[0])
+            # Keep the observed full-width history fixed when comparing scoring
+            # functions. This cannot simulate a backend's changed generation.
+            entry.acceptance.observe_survival(offered=7, accepted=count - 1,
+                                              prior=model.cost.prior(7), alpha=model.cost.alpha)
+            entry.prefix_len += count
+        return widths
+
+    model = verify.verification_policy(None, None, roofline_2d=True)
+    assert set(replay(model)) == {8}
+    precise = replace(model, cost=replace(model.cost, compact_min_saving_ms=0))
+    widths = replay(precise)
+    assert widths[:first_narrow - 1] == [8] * (first_narrow - 1)
+    assert widths[first_narrow - 1] == 4
+
+
 def test_acceptance_survival_updates_only_observable_slots_and_is_monotonic():
     state = verify.OnlineAcceptance(survival=(.5, .4, .3, .2))
     state.observe_survival(offered=2, accepted=0, prior=(.5, .4, .3, .2), alpha=.5)
@@ -109,10 +149,11 @@ def test_unconfigured_batch_can_use_ar_or_full_native_without_compact_capture():
 
 def test_costs_can_be_calibrated_with_a_partial_json_profile(tmp_path):
     path = tmp_path / "phase4-calibration.json"
-    path.write_text('{"hbm_bandwidth_gbps": 768, "probe_interval": 16}')
+    path.write_text('{"hbm_bandwidth_gbps": 768, "probe_interval": 16, "compact_min_saving_ms": 0.125}')
     policy = verify.verification_policy(None, None, roofline_2d=True, roofline_2d_config=path)
-    assert (policy.cost.hbm_bandwidth_gbps, policy.cost.probe_interval) == (768, 16)
-    for payload in ['{"hbm_bandwidth_gbps": 0}', '{"probe_interval": 1.5}', '{"prior_survival": [0.2, 0.3]}']:
+    assert (policy.cost.hbm_bandwidth_gbps, policy.cost.probe_interval, policy.cost.compact_min_saving_ms) == (768, 16, .125)
+    for payload in ('{"hbm_bandwidth_gbps": 0}', '{"probe_interval": 1.5}', '{"prior_survival": [0.2, 0.3]}',
+                    '{"compact_min_saving_ms": -1}'):
         path.write_text(payload)
         with pytest.raises(ValueError):
             verify.verification_policy(None, None, roofline_2d=True, roofline_2d_config=path)

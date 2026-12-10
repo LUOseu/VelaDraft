@@ -477,3 +477,20 @@ def test_ar_defers_initial_page_summary_until_first_proposal(monkeypatch):
     torch.testing.assert_close(router.select_batch(None, batch, [request]), torch.tensor([[1]]))
     assert observed == [7.0]
     assert request.route_query is None
+
+
+def test_opt_in_route_digest_tracks_selected_positions_for_reporting(monkeypatch):
+    from types import SimpleNamespace
+
+    route = VisualRoute.parse("page-summary:32:0")
+    router = NativeVisualRouter(route, 0, trace_selection=True)
+    selection = [torch.tensor([1, 3])]
+    monkeypatch.setattr(router, "select", lambda *args: selection[0])
+    request = SimpleNamespace(visual_positions=(1, 3, 5), page_route=PageRouteState(None, None, None))
+    batch = SimpleNamespace(seq_lens=torch.tensor([40]))
+    assert torch.equal(router.select_batch(None, batch, [request]), selection[0][None])
+    first = router.page_summary_stats()["selected_position_digests"]
+    selection[0] = torch.tensor([1, 5])
+    router.select_batch(None, batch, [request])
+    assert router.page_summary_stats()["selected_position_digests"] != first
+    assert "selected_position_digests" not in NativeVisualRouter(route, 0).page_summary_stats()

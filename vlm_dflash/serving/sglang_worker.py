@@ -37,7 +37,8 @@ from ._sglang_verify_budget import (
     accept_verified_prefix, verification_policy,
 )
 from ._sglang_visual_route import (
-    BACKEND_ENV, FUSED_ROUTE_ENV, ROUTE_ENV, STATIC_ROUTE_ENV, NativeVisualRouter, PageRouteState, VisualRoute,
+    BACKEND_ENV, FUSED_ROUTE_ENV, ROUTE_ENV, ROUTE_TRACE_ENV, STATIC_ROUTE_ENV,
+    NativeVisualRouter, PageRouteState, VisualRoute,
 )
 from .native_visual_kv import NativeVisualRound, borrow_sglang_visual_round
 
@@ -788,6 +789,7 @@ class _VelaWorker:
                 raise ValueError("Native visual routing layer is outside the target decoder.")
             self._vela_router = NativeVisualRouter(
                 route, layer_id, self._vela_route_backend, fused=self._vela_fused_route,
+                trace_selection=_roofline_option_enabled(ROUTE_TRACE_ENV),
                 measure_entropy=self._vela_verify_budget is not None and self._vela_verify_budget.visual_entropy,
                 static_route=self._vela_static_route,
             )

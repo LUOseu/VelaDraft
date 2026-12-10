@@ -41,3 +41,40 @@ def test_complete_runtime_gate_preserves_independent_performance_target_status(t
     assert result["performance_targets"][0]["status"] == "fail"
     write("triton-vela-radix-32768", video(32768, 3))
     assert verify_gate(tmp_path)["status"] == "failed"
+
+
+def test_hotfix_checks_require_real_capacity_speed_and_rerouting():
+    from scripts.velaserve_suite.hotfix_checks import radix_dialogue, triton_video
+
+    def case(cached, digest, tpot=20):
+        return {"requests": [{"prompt_token_count": 33000, "num_cached_tokens": cached}],
+                "summary": {"tpot_ms": {"p50": tpot}, "e2e_ms": {"p50": 3000}},
+                "server_info_after": {"max_total_num_tokens": 114064, "scheduler_states": [{"velaserve": {
+                    "verify_splitkv": True, "verify_splitkv_planned_layers": 36, "draft_visual_kv_bytes": 0,
+                    "visual_route": {"selected_position_digests": [digest]},
+                }}]}}
+
+    assert all(triton_video(case(0, "a"))["checks"].values())
+    assert not triton_video(case(0, "a", 23))["checks"]["decode_min_45_tok_s"]
+    assert all(radix_dialogue([case(0, "a"), case(32768, "b"), case(32768, "b"), case(32768, "c")],
+                              borrowed=True)["checks"].values())
+    stagnant = radix_dialogue([case(0, "a"), case(10, "a"), case(32768, "a"), case(32768, "a")], borrowed=True)
+    assert not stagnant["checks"]["dynamic_route"]
+    assert not stagnant["checks"]["warm_prefix_approx_99_percent"]
+
+
+def test_reuse_keeps_old_failure_out_of_new_gate(tmp_path):
+    from scripts.velaserve_suite.reuse_gate_controls import PRIOR_REVISION, preserve_controls
+
+    prior = tmp_path / "prior" / "gates"
+    prior.mkdir(parents=True)
+    (prior.parent / "revision").write_text(PRIOR_REVISION)
+    out = tmp_path / "new"
+    (prior / "triton-vela-16384.exit").write_text("137")
+    (prior / "triton-vela-16384.json").write_text("{}")
+    (prior / "kernel-grid.exit").write_text("0")
+    (prior / "kernel-grid.json").write_text("{}")
+    assert preserve_controls(prior, out) == ["kernel-grid"]
+    assert preserve_controls(prior, out) == []
+    assert (out / "kernel-grid.json").stat().st_ino == (prior / "kernel-grid.json").stat().st_ino
+    assert not (out / "triton-vela-16384.exit").exists()

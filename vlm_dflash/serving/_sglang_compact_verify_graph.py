@@ -70,6 +70,20 @@ def validate_compact_triton(backend):
 
 
 @contextmanager
+def _current_verify_metadata(backend, batch):
+    original = backend.forward_metadata
+    try:
+        # DFlash may have preloaded the native full-width graph for this
+        # batch. Triton's graph planner refreshes its replay buffers without
+        # changing forward_metadata, which can still describe the last prefill.
+        # Plan the current token-addressed prefix before splitting its queries.
+        backend.init_forward_metadata(batch)
+        yield backend.forward_metadata
+    finally:
+        backend.forward_metadata = original
+
+
+@contextmanager
 def _preplanned_metadata(backend, batch, metadata):
     original = backend.forward_metadata
     initialize = backend.init_forward_metadata
@@ -96,10 +110,11 @@ def _preplanned_metadata(backend, batch, metadata):
 
 def eager_compact_triton(forward, backend, compact, layout, *args, **kwargs):
     offsets = compact.spec_info.ragged_verify_layout.qo_indptr_device
-    metadata = replace(backend.forward_metadata, qo_indptr=offsets, max_extend_len=max(layout.widths))
-    compact.mark_forward_metadata_ready()
-    with _preplanned_metadata(backend, compact, metadata):
-        return forward(compact, *args, **kwargs)
+    with _current_verify_metadata(backend, compact) as source:
+        metadata = replace(source, qo_indptr=offsets, max_extend_len=max(layout.widths))
+        compact.mark_forward_metadata_ready()
+        with _preplanned_metadata(backend, compact, metadata):
+            return forward(compact, *args, **kwargs)
 
 
 class CompactTargetGraph:
@@ -147,7 +162,10 @@ class CompactTargetGraph:
         source = self.backend.forward_metadata
         used_prefix = sum(prefix_lengths)
         if used_prefix > self.meta.kv_indices.numel() or used_prefix > source.kv_indices.numel():
-            raise RuntimeError("Compact graph prefix metadata exceeds its staged capacity.")
+            raise RuntimeError(
+                f"Compact verify prefix needs {used_prefix} token slots, but staging has "
+                f"{self.meta.kv_indices.numel()} and native metadata has {source.kv_indices.numel()}."
+            )
         stage_compact_rows(self.batch, compact, layout.widths, self.meta.qo_indptr, self.page_size)
         self.meta.kv_indptr.copy_(source.kv_indptr)
         self.meta.kv_indices[:used_prefix].copy_(source.kv_indices[:used_prefix])
@@ -261,13 +279,14 @@ class CompactTargetGraphs:
         if self.availability(pool, key) is None:
             self.eager_fallbacks += 1
             return eager_compact_triton(forward, runner.attn_backend, compact, layout, *args, **kwargs)
-        entry = self.entries.get(key)
-        if entry is None:
-            options = {} if self.reserved_keys is None else {"fixed_width": key[1] // key[0]}
-            entry = CompactTargetGraph(runner, compact, key[1], layout.block, decode_replay=decode_replay, **options)
-            self.entries[key] = entry
-            self.captures += 1
-        output = entry.run(forward, compact, layout, prefix_lengths, router, *args, **kwargs)
+        with _current_verify_metadata(runner.attn_backend, compact):
+            entry = self.entries.get(key)
+            if entry is None:
+                options = {} if self.reserved_keys is None else {"fixed_width": key[1] // key[0]}
+                entry = CompactTargetGraph(runner, compact, key[1], layout.block, decode_replay=decode_replay, **options)
+                self.entries[key] = entry
+                self.captures += 1
+            output = entry.run(forward, compact, layout, prefix_lengths, router, *args, **kwargs)
         self.layout_changes += int(entry.last_widths is not None and entry.last_widths != layout.widths)
         entry.last_widths = layout.widths
         padded = key[1] - layout.rows.numel()

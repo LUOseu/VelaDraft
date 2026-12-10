@@ -4,16 +4,22 @@ import argparse
 import json
 from pathlib import Path
 
+if __package__:
+    from .hotfix_checks import radix_dialogue, triton_video
+else:
+    from hotfix_checks import radix_dialogue, triton_video
+
 
 ARMS = ("triton-ar", "flashinfer-ar", "triton-vela", "flashinfer-vela")
 VISUAL = (16384, 32768)
 
 
-def expected_cases():
+def expected_cases(*, hotfix=False):
     return (
         "kernel-grid", "kernel-paired", "envelope", "cuda-kernel-tests",
         *(f"{arm}-{visual}" for arm in ARMS for visual in VISUAL),
-        *(f"{arm}-radix-32768" for arm in ("triton-ar", "triton-vela")),
+        *(f"{arm}-radix-{visual}" for arm in ("triton-ar", "triton-vela")
+          for visual in (VISUAL if hotfix else (32768,))),
     )
 
 
@@ -41,9 +47,9 @@ def _video_valid(data, visual, turns):
     return True
 
 
-def verify_gate(root):
+def verify_gate(root, *, hotfix=False):
     absent, exits, failures = [], {}, {}
-    for name in expected_cases():
+    for name in expected_cases(hotfix=hotfix):
         receipt = root / f"{name}.exit"
         if not receipt.is_file():
             absent.append(name)
@@ -63,22 +69,33 @@ def verify_gate(root):
     if envelopes is not None and (not isinstance(envelopes, list) or len(envelopes) != 16
                                   or any(row.get("max_abs_error") != 0 for row in envelopes)):
         failures["envelope"] = "Expected 16 exact resident-key envelope comparisons."
+    details = {}
     for arm in ARMS:
         for visual in VISUAL:
             name = f"{arm}-{visual}"
             data = _read(root, name, failures)
             if data is not None and not _video_valid(data, visual, 1):
                 failures[name] = "Expected one completed request with exact visual-token geometry."
+            elif hotfix and arm == "triton-vela" and data is not None:
+                details[name] = triton_video(data["cases"][0])
     for arm in ("triton-ar", "triton-vela"):
-        name = f"{arm}-radix-32768"
-        data = _read(root, name, failures)
-        if data is not None and not _video_valid(data, 32768, 4):
-            failures[name] = "Expected four valid video turns and a reported cache hit on each warm turn."
+        for visual in (VISUAL if hotfix else (32768,)):
+            name = f"{arm}-radix-{visual}"
+            data = _read(root, name, failures)
+            if data is not None and not _video_valid(data, visual, 4):
+                failures[name] = "Expected four valid video turns and a reported cache hit on each warm turn."
+            elif hotfix and data is not None:
+                details[name] = radix_dialogue(data["cases"], borrowed=arm == "triton-vela")
+    for name, detail in details.items():
+        failed_checks = [key for key, passed in detail["checks"].items() if not passed]
+        if failed_checks:
+            failures[name] = ", ".join(failed_checks)
 
     report = _read(root, "video_gate", failures)
     return {
         "status": "failed" if absent or exits or failures else "complete",
         "missing_exit_files": absent, "exit_failures": exits, "receipt_errors": failures,
+        "hotfix_results": details,
         "performance_targets": report.get("gates", []) if isinstance(report, dict) else [],
     }
 
@@ -87,8 +104,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("gate_root", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--sprint5b", action="store_true")
     args = parser.parse_args()
-    result = verify_gate(args.gate_root)
+    result = verify_gate(args.gate_root, hotfix=args.sprint5b)
     args.output.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
     if result["status"] != "complete":
         raise SystemExit(1)

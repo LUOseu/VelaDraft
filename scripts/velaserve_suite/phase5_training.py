@@ -501,6 +501,7 @@ def parse_args(argv=None):
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--export-dir", type=Path, default=RUN_ROOT / "exports/pavb_unified_v3")
     parser.add_argument("--smoke-run", type=Path, help="Validate a completed mixed smoke from the upstream GPU gate.")
+    parser.add_argument("--smoke-only", action="store_true", help="Validate the 20-update smoke and return its timing.")
     parser.add_argument("--asset-root", type=Path, default=ASSETS)
     parser.add_argument("--experiment-root", type=Path, default=EXPERIMENT)
     parser.add_argument("--video-panel", type=Path, default=RUN_ROOT / "longvale-committed-panel.jsonl")
@@ -552,6 +553,11 @@ def main(argv=None):
             record["smoke"] = make_training(smoke, steps=20, smoke=existing_smoke, assets=assets,
                                            work=work, environment=environment, gpu=gpu, args=args,
                                            base_digest=base_digest, cache_digest=cache_digest)
+            if args.smoke_only:
+                record["status"] = "smoke_complete"
+                record["projected_500_update_seconds"] = record["smoke"]["completed_update_wall_seconds"] * 25
+                write_json(status, record)
+                return
             write_json(status, record)
             full = work / "mixed_500"
             record["training"] = make_training(full, steps=500, smoke=False, assets=assets,

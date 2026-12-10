@@ -1,6 +1,7 @@
 """Route native SGLang visual pages with the verifier's last committed query."""
 
 from dataclasses import dataclass
+from hashlib import sha256
 
 import torch
 from torch.nn import functional as F
@@ -13,6 +14,7 @@ ROUTE_ENV = "VELA_SGLANG_VISUAL_ROUTE"
 BACKEND_ENV = "VELA_SGLANG_VISUAL_ROUTE_BACKEND"
 FUSED_ROUTE_ENV = "VELA_SGLANG_VISUAL_ROUTE_FUSED"
 STATIC_ROUTE_ENV = "VELA_SGLANG_STATIC_ROUTE"
+ROUTE_TRACE_ENV = "VELA_SGLANG_ROUTE_TRACE"
 _ROUTE_LOGIT_LIMIT = 8 * 1024 * 1024
 _PREFILL_VISUAL_CHUNK = 4096
 _COOLDOWN_MIN_ROUNDS = 8
@@ -187,7 +189,8 @@ def _visual_groups(lengths, max_rows):
 
 
 class NativeVisualRouter:
-    def __init__(self, route, layer, backend="torch", *, fused=False, measure_entropy=False, static_route=False):
+    def __init__(self, route, layer, backend="torch", *, fused=False, measure_entropy=False, static_route=False,
+                 trace_selection=False):
         if static_route and route.summary is None:
             raise ValueError(f"{STATIC_ROUTE_ENV} requires page-summary routing.")
         self.route = route
@@ -199,6 +202,8 @@ class NativeVisualRouter:
         self.measure_mass = False
         self.measure_entropy = measure_entropy
         self.static_route = static_route
+        self.trace_selection = trace_selection
+        self._last_selected = ()
         self.batch_visual_mass = None
         self.pending = None
         self.calls = 0
@@ -473,6 +478,11 @@ class NativeVisualRouter:
         if self.route.hysteretic_cooldown:
             stats.update(cooldown_min_rounds=config.refresh_rounds, cooldown_max_rounds=_COOLDOWN_MAX_ROUNDS,
                          cooldown_ema_alpha=_COOLDOWN_EMA_ALPHA)
+        if self.trace_selection:
+            stats["selected_position_digests"] = [
+                sha256(rows.detach().to(device="cpu", dtype=torch.int64).contiguous().numpy().tobytes()).hexdigest()
+                for rows in self._last_selected
+            ]
         return stats
 
     def select(self, runner, batch, row, request):
@@ -523,6 +533,8 @@ class NativeVisualRouter:
                 self.summary_refreshes[reason] = self.summary_refreshes.get(reason, 0) + 1
             self._store_page_entropies(entropy_updates)
             selected = [self.select(runner, batch, row, request) for row, request in enumerate(requests)]
+            if self.trace_selection:
+                self._last_selected = tuple(selected)
             if not any(rows.numel() for rows in selected):
                 return batch.seq_lens.new_full((len(requests), 1), -1, dtype=torch.long)
             if len(selected) == 1:

@@ -15,6 +15,7 @@ python3 - "$prior/queue.sh" "$root/gates/queue.sh" "$root/gates" <<'PY'
 from pathlib import Path
 import sys
 import re
+import os
 
 prior, destination, root = sys.argv[1:]
 text = Path(prior).read_text()
@@ -24,6 +25,11 @@ anchor = 'cd "$root"\nexec 9>'
 assert text.count(anchor) == 1
 text = text.replace(anchor, 'devices=("${VELA_GATE_GPU:?}")\n' + anchor, 1)
 text = re.sub(r'(?m)^(    (?:pids|used)=\$\(nvidia-smi .*?\))$', r'\1 || return 1', text)
+if os.environ.get("VELA_SPRINT5B") == "1":
+    assert text.count("        frames=(512)\n") == 1
+    text = text.replace("        frames=(512)\n", "        frames=(256 512)\n", 1)
+    text = text.replace("    export VELA_PHASE34_RADIX=0", "    unset VELA_SGLANG_ROUTE_TRACE\n    export VELA_PHASE34_RADIX=0", 1)
+    text = text.replace("        export VELA_PHASE34_RADIX=1", "        export VELA_PHASE34_RADIX=1 VELA_SGLANG_ROUTE_TRACE=1", 1)
 Path(destination).write_text(text)
 stage = Path(root) / "phase2_stages.py"
 source = stage.read_text()

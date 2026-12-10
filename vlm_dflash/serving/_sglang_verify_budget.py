@@ -91,10 +91,13 @@ class ContextRooflineCost:
     probe_interval: int = 8
     alpha: float = .25
     prior_survival: tuple[float, ...] = (.65, .45, .30, .20, .12, .08, .05)
+    # Compare compact and native verification at equal expected progress.
+    # Sub-microsecond modeled differences cannot resolve these graph costs.
+    compact_min_saving_ms: float = .05
 
     def __post_init__(self):
         positive = (self.hbm_bandwidth_gbps, self.effective_tflops, self.model_weight_bytes, self.kv_bytes_per_token)
-        nonnegative = (self.draft_ms, self.draft_ms_per_request)
+        nonnegative = (self.draft_ms, self.draft_ms_per_request, self.compact_min_saving_ms)
         numbers = (*positive, *nonnegative, self.alpha)
         if (any(type(x) not in (int, float) or not isfinite(x) for x in numbers)
                 or min(positive) <= 0 or min(nonnegative) < 0 or not 0 < self.alpha <= 1
@@ -686,11 +689,21 @@ class NativeVerifyBudget:
                 )
             expected_additional = tuple(accumulate(map(sum, zip(*(state.survival_estimate(prior) for state in states)))))
 
+            def progress(width):
+                return batch + (expected_additional[width - 2] if width > 1 else 0.)
+
             def throughput(width):
-                accepted = expected_additional[width - 2] if width > 1 else 0.
-                return (batch + accepted) / cost.step_ms(batch, width, total_kv_tokens)
+                return progress(width) / cost.step_ms(batch, width, total_kv_tokens)
 
             width = max(widths, key=throughput)
+            if 1 < width < block and cost.compact_min_saving_ms > 0:
+                full_step_ms = cost.step_ms(batch, block, total_kv_tokens)
+                compact_equal_progress_ms = progress(block) / throughput(width)
+                if full_step_ms - compact_equal_progress_ms < cost.compact_min_saving_ms:
+                    # The decoder already has a native full-width graph.
+                    # Keep it unless compaction saves a resolvable amount.
+                    width = block
+                    self.roofline_decisions["compact_gain_below_resolution"] += 1
         self.roofline_decisions[f"width_{width}"] += 1
         self.planned_widths = (width,) * batch
 

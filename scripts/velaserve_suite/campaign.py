@@ -127,7 +127,8 @@ def _file_digest(path):
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
-def run_campaign(manifest, *, mode, source, output, checkpoint, execute, data_root=SSD_ASSETS, revision=None):
+def run_campaign(manifest, *, mode, source, output, checkpoint, execute, data_root=SSD_ASSETS, revision=None,
+                 tables=None):
     if (mode == "unified") != (checkpoint is not None):
         raise ValueError("An exported checkpoint is required exactly for the unified campaign.")
     output.mkdir(parents=True, exist_ok=True)
@@ -147,6 +148,8 @@ def run_campaign(manifest, *, mode, source, output, checkpoint, execute, data_ro
     }
     statuses = []
     for job in campaign_jobs(manifest, mode):
+        if tables is not None and job.table not in tables:
+            continue
         path = output / f"{job.stem}.json"
         provenance = output / f"{job.stem}.identity.json"
         prior = _read_receipt(path, job)
@@ -220,13 +223,15 @@ def main():
     parser.add_argument("--checkpoint", type=Path)
     parser.add_argument("--data-root", type=Path, default=SSD_ASSETS)
     parser.add_argument("--plan-only", action="store_true")
+    parser.add_argument("--tables", type=int, nargs="+", choices=TABLE_ORDER)
     args = parser.parse_args()
     manifest = json.loads(args.manifest.read_text())
     revision = (args.source.parent / "revision").read_text().strip()
     if args.plan_only:
         print(json.dumps([command_for(job, source=args.source, output=args.output_dir, checkpoint=args.checkpoint,
                                       data_root=args.data_root, image_count=manifest["image_count"])
-                          for job in campaign_jobs(manifest, args.mode)], indent=2))
+                          for job in campaign_jobs(manifest, args.mode)
+                          if args.tables is None or job.table in args.tables], indent=2))
         return
     if args.checkpoint is not None and any(not (args.checkpoint / name).is_file()
                                             for name in ("config.json", "bridge.json", "model.safetensors")):
@@ -243,7 +248,8 @@ def main():
         return execute_guarded(command, gpu=args.gpu, log=log, environment=environment)
 
     rows = run_campaign(manifest, mode=args.mode, source=args.source, output=args.output_dir,
-                        checkpoint=args.checkpoint, execute=execute, data_root=args.data_root, revision=revision)
+                        checkpoint=args.checkpoint, execute=execute, data_root=args.data_root, revision=revision,
+                        tables=args.tables)
     print(json.dumps(rows, indent=2))
     if not all(row["status"] in ("complete", "reused") for row in rows):
         raise SystemExit(1)
