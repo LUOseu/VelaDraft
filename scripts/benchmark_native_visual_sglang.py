@@ -371,12 +371,16 @@ async def measure_case(engine, sampling, sessions, case_id, timeout, *, concurre
     return {"requests": rows, "summary": summarize(rows)}
 
 
+def snapshot_from_server_info(info):
+    states = [{key: state[key] for key in SERVER_METRICS if key in state} for state in info["internal_states"]]
+    snapshot = {key: info.get(key) for key in ("max_total_num_tokens", "max_req_input_len", "startup_time")}
+    return {"status": "available", "scheduler_states": states, **snapshot}
+
+
 def server_snapshot(engine):
     try:
         info = engine.get_server_info()
-        states = [{key: state[key] for key in SERVER_METRICS if key in state} for state in info["internal_states"]]
-        snapshot = {key: info.get(key) for key in ("max_total_num_tokens", "max_req_input_len", "startup_time")}
-        return {"status": "available", "scheduler_states": states, **snapshot}, info
+        return snapshot_from_server_info(info), info
     except Exception as error:  # noqa: BLE001 - Native server info is optional telemetry.
         return {"status": "unavailable", "error": common.describe_error(error)}, {}
 

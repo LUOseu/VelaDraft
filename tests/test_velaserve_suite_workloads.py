@@ -299,6 +299,29 @@ def test_sglang_video_apc_uses_distinct_namespace_without_image_hashes():
     assert "mm_hashes" not in seen
 
 
+def test_sglang_snapshot_awaits_scheduler_inside_the_running_frontend_loop():
+    import asyncio
+    from types import SimpleNamespace
+
+    class Manager:
+        startup_time = {"scheduler_e2e": 0.125}
+
+        async def get_internal_state(self):
+            return [{"velaserve": {"draft_visual_kv_bytes": 0}, "unrelated": True}]
+
+    class Engine:
+        tokenizer_manager = Manager()
+        _scheduler_init_result = SimpleNamespace(scheduler_infos=[{"max_total_num_tokens": 114064}])
+
+        def get_server_info(self):
+            raise RuntimeError("this event loop is already running.")
+
+    adapter = runtime.AuditedSGLang(Engine(), None, False)
+    snapshot = asyncio.run(adapter.snapshot())
+    assert snapshot["max_total_num_tokens"] == 114064
+    assert snapshot["scheduler_states"] == [{"velaserve": {"draft_visual_kv_bytes": 0}}]
+
+
 def test_sglang_native_retractions_and_optional_waiting_preserve_unknown(tmp_path):
     path = tmp_path / "stages.jsonl"
     rows = [

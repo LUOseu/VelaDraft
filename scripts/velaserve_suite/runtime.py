@@ -232,8 +232,16 @@ class AuditedSGLang:
             kwargs["cache_salt"] = identity
         return await self.engine.async_generate(*args, **kwargs)
 
-    def snapshot(self):
-        return sgl.server_snapshot(self.engine)[0]
+    async def snapshot(self):
+        # Engine.get_server_info drives this same frontend loop synchronously.
+        # Query its native scheduler communicator from the active loop instead.
+        try:
+            states = await self.tokenizer_manager.get_internal_state()
+            info = self.engine._scheduler_init_result.scheduler_infos[0]
+            return sgl.snapshot_from_server_info({**info, "internal_states": states,
+                                                  "startup_time": self.tokenizer_manager.startup_time})
+        except Exception as error:
+            return {"status": "unavailable", "error": vload.describe_error(error)}
 
     async def measure(self, sampling, requests, case, timeout):
         self.media = {item["media"]: item["media_identity"] for item in requests[1]}
@@ -288,7 +296,7 @@ class AuditedVLLM:
     async def abort(self, request_id):
         await self.engine.abort(request_id)
 
-    def snapshot(self):
+    async def snapshot(self):
         cache = self.engine.vllm_config.cache_config
         blocks, block = cache.num_gpu_blocks, cache.block_size
         return {"status": "available", "gpu_kv_blocks": blocks, "kv_page_tokens": block,
@@ -428,10 +436,10 @@ async def measure_cases(adapter, cases, args, processor, assets, report, profile
                 report["warmup_failure"] = warmup
                 raise RuntimeError("Native warmup did not complete. See warmup_failure.")
             profile["warmed"] = True
-        before = adapter.snapshot()
+        before = await adapter.snapshot()
         with vram_probe() as peaks, trace_context() as trace:
             result = await adapter.measure(sampling, inputs, case, args.timeout)
-        after = adapter.snapshot()
+        after = await adapter.snapshot()
         read_receipt(profile.get("native_timing_path"), result["requests"])
         result.update(server_info_before=before, server_info_after=after,
                       kv_pool_slots=after.get("max_total_num_tokens"), peak_vram_bytes=max(peaks, default=None))
