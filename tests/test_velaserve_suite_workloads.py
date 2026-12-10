@@ -171,6 +171,7 @@ def test_native_apc_pins_metadata_and_uses_supported_vllm_metrics_options(native
     opts, env = runtime.backend_settings(case, "vela-static", *native_paths, 4)
     assert not opts["disable_radix_cache"]
     assert env["VELA_SGLANG_STATIC_ROUTE"] == "1" and env["VELA_SGLANG_PREFIX_CACHE_ENTRIES"] == "16"
+    assert env["VELA_SGLANG_ROUTE_TRACE"] == "1"
 
 
 def test_vllm_video_encoder_budget_covers_the_complete_encoded_item(native_paths):
@@ -277,7 +278,7 @@ def test_vllm_adapter_keeps_video_metadata_and_namespace_in_native_prompt(monkey
     assert adapter.observed["request"]["native_visual_tokens"] == 2
 
 
-def test_sglang_apc_uses_native_content_hashes_and_distinct_namespace():
+def test_sglang_video_apc_uses_distinct_namespace_without_image_hashes():
     import asyncio
     from types import SimpleNamespace
 
@@ -294,7 +295,7 @@ def test_sglang_apc_uses_native_content_hashes_and_distinct_namespace():
     adapter.media = {"/videos/316.mp4": "media-digest"}
     assert asyncio.run(adapter.async_generate(video_data="/videos/316.mp4")) == "result"
     assert seen["cache_salt"] == "media-digest"
-    assert seen["mm_content_hashes"] == ["media-digest"]
+    assert "mm_content_hashes" not in seen
     assert "mm_hashes" not in seen
 
 

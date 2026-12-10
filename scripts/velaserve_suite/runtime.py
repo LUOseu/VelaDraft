@@ -141,6 +141,7 @@ def backend_settings(case, arm, target, checkpoint, projected, maximum):
         "VELA_SGLANG_TEXT_ONLY_PREFILL": "0" if arm == "vela-no-text-prefill" else None,
         "VELA_SGLANG_PREFIX_CACHE_ENTRIES": "16" if apc and borrowed else None,
         "VELA_SGLANG_PREFIX_CACHE_BYTES": "268435456" if apc and borrowed else None,
+        "VELA_SGLANG_ROUTE_TRACE": "1" if apc and borrowed else None,
     })
     return settings, environment
 
@@ -226,7 +227,9 @@ class AuditedSGLang:
     async def async_generate(self, *args, **kwargs):
         if self.apc:
             identity = self.media[kwargs["video_data"]]
-            kwargs.update(mm_content_hashes=[identity], cache_salt=identity)
+            # The pinned Qwen-VL processor applies mm_content_hashes to
+            # images only. Keep native video hashing and isolate the prefix.
+            kwargs["cache_salt"] = identity
         return await self.engine.async_generate(*args, **kwargs)
 
     def snapshot(self):
