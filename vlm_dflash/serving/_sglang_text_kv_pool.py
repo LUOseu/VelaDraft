@@ -149,6 +149,17 @@ class TextKVPool:
             "text_kv_recovered_tokens_total": self.recovered_tokens_total,
         }
 
+    def slot_ids(self, chunks):
+        """Return the resident slot map in accepted-token order."""
+        slots = []
+        for chunk in chunks:
+            if (self.storage is None or id(chunk) not in self._leases or chunk.device != self.storage.device
+                    or chunk.untyped_storage().data_ptr() != self.storage.untyped_storage().data_ptr()):
+                raise ValueError("Indexed text attention requires resident text K/V leases.")
+            start = chunk.storage_offset() // self.storage.stride(2)
+            slots.extend(range(start, start + chunk.size(2)))
+        return slots
+
 
 def copy_text_chunks(chunks, destination, *, layer_index=None):
     if not chunks:
@@ -168,7 +179,7 @@ def copy_text_chunks(chunks, destination, *, layer_index=None):
 
 
 def install_text_kv_pool_sizing(runner, pool, *, device, dtype, allocation_region=nullcontext):
-    """Charge the real text pool before SGLang sizes the dense target KV pool."""
+    """Size the dense target pool for Vela's request-owned text K/V."""
     if getattr(runner, "token_to_kv_pool", None) is not None:
         raise ValueError("VelaServe text K/V pool sizing must run before target allocation.")
     initialize = runner.init_kv_cache_configurator
@@ -179,10 +190,11 @@ def install_text_kv_pool_sizing(runner, pool, *, device, dtype, allocation_regio
         if (config.is_draft_worker or config.is_hybrid_swa or config.use_mla_backend
                 or config.mambaish_config is not None or config.kv_shard_spec is not None):
             raise ValueError("VelaServe text K/V pool sizing requires the native dense target cache.")
-        # SGLang's DefaultPoolConfigurator charges a stock DFlash allocation
-        # per target slot. VelaServe has already replaced it with this pool.
-        with allocation_region():
-            pool.initialize(device=device, dtype=dtype)
+        # Charge a bounded text pool when configured. Borrowed visual K/V
+        # and request-owned text use no per-target-slot DFlash allocation.
+        if pool is not None:
+            with allocation_region():
+                pool.initialize(device=device, dtype=dtype)
         config.spec_aux_config = copy(config.spec_aux_config)
         config.spec_aux_config.dflash_draft_num_layers = None
         config.dflash_draft_cell_size_per_token = None

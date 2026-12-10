@@ -128,3 +128,39 @@ def test_target_sizing_charges_real_pool_and_removes_only_stock_kv_surcharge():
     assert runner.kv_cache_configurator.spec_aux_config.dflash_draft_num_layers is None
     assert runner.kv_cache_configurator.spec_aux_config.dflash_target_layer_ids == [1, 2, 3, 4, 5]
     assert runner.kv_cache_configurator.dflash_draft_cell_size_per_token is None
+
+
+def test_pool_slot_ids_follow_fragmented_leases_in_text_order():
+    pool = TextKVPool(8, layers=2, heads=2, head_dim=3)
+    left = _write(pool, [1, 2])
+    keep = _write(pool, [3, 4])
+    right = _write(pool, [5, 6])
+    tail = _write(pool, [7, 8])
+    right.clear()
+    left.clear()
+    wrapped = _write(pool, [9, 10, 11, 12])
+    assert pool.slot_ids(wrapped) == [4, 5, 0, 1]
+    assert pool.slot_ids(keep + tail) == [2, 3, 6, 7]
+    assert pool.slot_ids([]) == []
+    with pytest.raises(ValueError, match="resident"):
+        pool.slot_ids(_write(pool, [13]))
+
+
+def test_target_sizing_removes_phantom_stock_cache_without_text_pool():
+    class Runner:
+        spec_aux_config = NS(dflash_draft_num_layers=3, dflash_target_layer_ids=[1, 17, 33])
+
+        def init_kv_cache_configurator(self):
+            self.kv_cache_configurator = NS(
+                spec_aux_config=self.spec_aux_config, dflash_draft_cell_size_per_token=32,
+                is_draft_worker=False, is_hybrid_swa=False, use_mla_backend=False,
+                mambaish_config=None, kv_shard_spec=None,
+            )
+
+    runner = Runner()
+    install_text_kv_pool_sizing(runner, None, device="cpu", dtype=torch.float64)
+    runner.init_kv_cache_configurator()
+    assert runner.spec_aux_config.dflash_draft_num_layers == 3
+    assert runner.kv_cache_configurator.spec_aux_config.dflash_draft_num_layers is None
+    assert runner.kv_cache_configurator.spec_aux_config.dflash_target_layer_ids == [1, 17, 33]
+    assert runner.kv_cache_configurator.dflash_draft_cell_size_per_token is None

@@ -64,8 +64,9 @@ def stage_compact_rows(captured, current, widths, offsets, page_size):
 
 def validate_compact_triton(backend):
     if (type(backend).__name__ != "TritonAttnBackend" or (backend.sliding_window_size or 0) > 0
-            or backend.enable_deterministic or backend.use_verify_shared_kv or backend.use_verify_splitkv):
-        raise ValueError("Compact Triton verification requires direct causal extend attention without split-KV or windows.")
+            or backend.enable_deterministic or backend.use_verify_shared_kv
+            or (backend.use_verify_splitkv and not getattr(backend, "_vela_verify_splitkv", False))):
+        raise ValueError("Compact Triton verification requires a causal backend with packed query offsets and no windows.")
 
 
 @contextmanager

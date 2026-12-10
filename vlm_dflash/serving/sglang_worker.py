@@ -17,6 +17,7 @@ from ._sglang_compact_verify_graph import COMPACT_GRAPH_ENV, CompactGraphConfig
 from ._sglang_decode_replay import DECODE_REPLAY_ENV, NativeDecodeReplay, decode_replay_requested
 from ._sglang_pavb import PAVB_ARCH, validate_pavb_config
 from ._sglang_proposal_graph import ProposalGraph, ProposalGraphConfig, attend_packed_local, page_storage_signature
+from ._sglang_splitkv_verify import install_native_splitkv, splitkv_requested
 from ._sglang_text_kv_pool import (
     TEXT_KV_POOL_ENV, TextKVPool, copy_text_chunks, install_text_kv_pool_sizing, parse_text_kv_pool_tokens,
 )
@@ -647,15 +648,14 @@ class _VelaWorker:
             target, target_runner.spec_aux_config.dflash_target_layer_ids
         )
         self._vela_configure(layers)
-        if self._vela_text.pool is not None:
-            from sglang.srt.constants import GPU_MEMORY_TYPE_KV_CACHE
-            from sglang.srt.utils.torch_memory_saver_adapter import TorchMemorySaverAdapter
+        from sglang.srt.constants import GPU_MEMORY_TYPE_KV_CACHE
+        from sglang.srt.utils.torch_memory_saver_adapter import TorchMemorySaverAdapter
 
-            memory_saver = TorchMemorySaverAdapter.create(enable=get_exec().features.enable_memory_saver)
-            install_text_kv_pool_sizing(
-                target_runner, self._vela_text.pool, device=torch.device("cuda", gpu_id), dtype=draft_runner.dtype,
-                allocation_region=partial(memory_saver.region, GPU_MEMORY_TYPE_KV_CACHE),
-            )
+        memory_saver = TorchMemorySaverAdapter.create(enable=get_exec().features.enable_memory_saver)
+        install_text_kv_pool_sizing(
+            target_runner, self._vela_text.pool, device=torch.device("cuda", gpu_id), dtype=draft_runner.dtype,
+            allocation_region=partial(memory_saver.region, GPU_MEMORY_TYPE_KV_CACHE),
+        )
         if self._vela_decode_replay is not None:
             graph = get_exec().graph.cuda_graph_config
             if (not get_exec().deterministic.enable_deterministic_inference
@@ -717,6 +717,8 @@ class _VelaWorker:
         if compact_graph is not None and widths is None:
             raise ValueError(f"{COMPACT_GRAPH_ENV} requires a native verification-width policy.")
         self._vela_decode_replay = NativeDecodeReplay() if decode_replay_requested() else None
+        self._vela_splitkv_requested = splitkv_requested() and self._vela_decode_replay is None
+        self._vela_splitkv_installed = False
         self._vela_verify_budget = None if widths is None else NativeVerifyBudget(
             widths, compact_graph, decode_replay=self._vela_decode_replay is not None,
         )
@@ -797,8 +799,11 @@ class _VelaWorker:
     def init_attention_backends(self):
         # Draft layers use the VelaServe attention primitive directly.
         budget = getattr(self, "_vela_verify_budget", None)
+        backend = self.model_runner.attn_backend
         if budget is not None:
-            budget.validate_attention(self.model_runner.attn_backend)
+            budget.validate_attention(backend)
+        if self._vela_splitkv_requested:
+            self._vela_splitkv_installed = install_native_splitkv(backend)
 
     def _init_fused_kv_helper(self):
         self._use_fused_kv_materialize = False
@@ -852,6 +857,8 @@ class _VelaWorker:
             "peak_proposal_text_tokens": self._vela_peak_text,
             "borrowed_pages_alias_target_storage": self._vela_target_alias,
             "stock_draft_kv_pool_allocated": self.draft_model_runner.token_to_kv_pool is not None,
+            "verify_splitkv": self._vela_splitkv_installed,
+            "verify_splitkv_planned_layers": getattr(getattr(self.model_runner, "attn_backend", None), "vela_splitkv_planned_layers", 0),
             "verify_budget": None if self._vela_verify_budget is None else self._vela_verify_budget.stats(),
             **({"verify_decode_replay": self._vela_decode_replay.stats()}
                if self._vela_decode_replay is not None else {}),
@@ -1177,17 +1184,21 @@ class _VelaWorker:
     def _vela_propose(self, proposal, forward_batch, positions):
         config = self._vela_graph_config
         if config is not None:
+            pool = self._vela_text.pool
             storage = page_storage_signature(proposal.borrowed.pages)
+            if pool is not None and pool.storage is not None:
+                storage = (storage, pool.storage.untyped_storage().data_ptr())
             if storage != self._vela_graph_pages:
                 self._vela_graphs.clear()
                 self._vela_graph_pages = storage
-            if config.fits(proposal):
+            resident_text = pool is None or (pool.storage is not None and not pool.spill_tokens)
+            if config.fits(proposal) and resident_text:
                 embeds = forward_batch.input_embeds
                 batch_size = len(proposal.requests)
                 entry = self._vela_graphs.get(batch_size)
                 new_capture = entry is None
                 if new_capture:
-                    entry = ProposalGraph(config, proposal, embeds, positions, self.draft_model)
+                    entry = ProposalGraph(config, proposal, embeds, positions, self.draft_model, text_pool=pool)
                 entry.stage(proposal, embeds, positions)
                 self._vela_round = entry
                 output = entry.run(self.draft_model)

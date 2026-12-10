@@ -26,7 +26,9 @@ from vlm_dflash.eval.native_video import (
     audit_video_tokenization, expected_video_geometry, grade_video_case, prepare_video_requests,
 )
 from vlm_dflash.eval.video_mme import load_video_mme
-from vlm_dflash.serving._sglang_proposal_graph import BATCHES_ENV, DEFAULT_CAPACITY, TEXT_ENV, VISUAL_ENV
+from vlm_dflash.serving._sglang_proposal_graph import (
+    BATCHES_ENV, DEFAULT_CAPACITY, DEFAULT_TEXT_CAPACITY, TEXT_ENV, VISUAL_ENV,
+)
 from vlm_dflash.serving._sglang_compact_verify_graph import COMPACT_GRAPH_ENV
 from vlm_dflash.serving._sglang_decode_replay import DECODE_REPLAY_ENV
 from vlm_dflash.serving._sglang_text_kv_pool import TEXT_KV_POOL_ENV
@@ -145,7 +147,7 @@ def engine_configuration(args):
     return options, {
         "SGLANG_PLUGINS": "velaserve", LAYER_ENV: layers, CAPTURE_ENV: capture, "SGLANG_SIMULATE_ACC_LEN": "-1",
         BATCHES_ENV: ",".join(map(str, graph_batches)) if graph_batches else None,
-        TEXT_ENV: str(args.proposal_graph_text or DEFAULT_CAPACITY) if graph_batches else None,
+        TEXT_ENV: str(args.proposal_graph_text or DEFAULT_TEXT_CAPACITY) if graph_batches else None,
         VISUAL_ENV: str(args.proposal_graph_visual or DEFAULT_CAPACITY) if graph_batches else None,
         TEXT_KV_POOL_ENV: str(text_pool) if text_pool is not None else None,
         ROUTE_ENV: visual_route,
@@ -545,6 +547,7 @@ def run(args):
                     "_sglang_compact_verify_graph.py",
                     "_sglang_pavb.py", "_sglang_pavb_model.py",
                     "shared_visual_kv.py", "_shared_visual_kv_triton.py",
+                    "_sglang_splitkv_verify.py", "_sglang_vela_verify_triton.py",
                 )
             }
             report["borrowed_runtime_sources_sha256"]["post_attention_value_bridge.py"] = digest(
@@ -676,7 +679,7 @@ def parse_args(argv=None):
     parser.add_argument("--target-graph", action="store_true", help="Allow native CUDA graphs. Defaults to eager.")
     parser.add_argument("--proposal-graph-batches", type=int, nargs="+",
                         help="Exact borrowed draft batch sizes to capture, independent of target graphs.")
-    parser.add_argument("--proposal-graph-text", type=int, help=f"Text token capacity per row. Default {DEFAULT_CAPACITY}.")
+    parser.add_argument("--proposal-graph-text", type=int, help=f"Text token capacity per row. Default {DEFAULT_TEXT_CAPACITY}.")
     parser.add_argument("--proposal-graph-visual", type=int, help=f"Visual slot capacity per row. Default {DEFAULT_CAPACITY}.")
     parser.add_argument("--text-kv-pool-tokens", type=int,
                         help="Total resident draft text K/V rows for the borrowed arm, with host spill.")
