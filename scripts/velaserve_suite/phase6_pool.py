@@ -13,7 +13,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from scripts.velaserve_suite.campaign import (
-    _device_query, _file_digest, _read_receipt, _space, campaign_jobs,
+    DISK_FLOOR as PRIMARY_DISK_FLOOR, _device_query, _file_digest, _read_receipt, _space, campaign_jobs,
     command_for, execute_guarded, gpu_is_idle,
 )
 
@@ -37,8 +37,8 @@ def eligible_jobs(plan, *, model_ready):
             if model_ready or not job.arm.startswith("vela-")]
 
 
-def separate_result_root(root, job):
-    return root / ("unified" if job.arm.startswith("vela-") else "controls")
+def separate_result_root(root, job, *, primary=False):
+    return root / ("unified" if job.arm.startswith("vela-") and not primary else "controls")
 
 
 def released_model(path):
@@ -50,7 +50,7 @@ def released_model(path):
     if (evidence["status"] != "complete"
             or bridge["weights_sha256"] != evidence["weights_sha256"]
             or not (model / "model.safetensors").is_file()):
-        raise RuntimeError("Unified release receipt does not match the native export.")
+        raise RuntimeError("Release receipt does not match the native export.")
     return model
 
 
@@ -60,18 +60,19 @@ def write_status(path, record):
     temporary.replace(path)
 
 
-def ready_gpu(gpu):
+def ready_gpu(gpu, *, disk_floor=DISK_FLOOR):
     try:
-        return min(_space().values()) >= DISK_FLOOR and gpu_is_idle(
+        return min(_space().values()) > disk_floor and gpu_is_idle(
             _device_query(gpu, "memory.used", gpu=True), _device_query(gpu, "pid", gpu=False),
         )
     except (OSError, subprocess.SubprocessError):
         return False
 
 
-def worker(root, source, gpu, release, *, require_model=False, poll=10):
+def worker(root, source, gpu, release, *, require_model=False, primary=False, poll=10):
     plan = json.loads((root / "manifest.json").read_text())
-    revision = (root / "revision").read_text().strip()
+    revision = (root / ("primary-revision" if primary else "revision")).read_text().strip()
+    disk_floor = PRIMARY_DISK_FLOOR if primary else DISK_FLOOR
     for name in ("jobs", "controls", "unified"):
         (root / name).mkdir(parents=True, exist_ok=True)
     jobs = root / "jobs"
@@ -81,18 +82,18 @@ def worker(root, source, gpu, release, *, require_model=False, poll=10):
     all_jobs = eligible_jobs(plan, model_ready=True)
     while not all((jobs / f"{j.stem}.json").exists() for j in all_jobs):
         model = model or released_model(release)
-        if (require_model and model is None) or not ready_gpu(gpu):
+        if ((primary or require_model) and model is None) or not ready_gpu(gpu, disk_floor=disk_floor):
             time.sleep(poll)
             continue
         claimed = False
         with try_lease(gpu_lease) as leased:
-            if leased and ready_gpu(gpu):
+            if leased and ready_gpu(gpu, disk_floor=disk_floor):
                 for job in eligible_jobs(plan, model_ready=model is not None):
                     status = jobs / f"{job.stem}.json"
                     with try_lease(jobs / f"{job.stem}.lock") as job_lease:
                         if not job_lease or status.exists():
                             continue
-                        output = separate_result_root(root, job)
+                        output = separate_result_root(root, job, primary=primary)
                         receipt = output / f"{job.stem}.json"
                         log = jobs / f"{job.stem}.log"
                         checkpoint = model if job.arm.startswith("vela-") else None
@@ -106,7 +107,7 @@ def worker(root, source, gpu, release, *, require_model=False, poll=10):
                             print(f"GPU {gpu} starting {job.stem}", flush=True)
                             try:
                                 record.update(execute_guarded(command, gpu=gpu, log=log, environment=environment,
-                                                              disk_floor=DISK_FLOOR))
+                                                              disk_floor=disk_floor))
                                 data = _read_receipt(receipt, job)
                                 complete = not record["returncode"] and data and data.get("status") == "complete"
                                 record.update(status="complete" if complete else "failed")
@@ -129,8 +130,9 @@ def main():
     parser.add_argument("--gpu", required=True, type=int, choices=range(4))
     parser.add_argument("--release", required=True, type=Path)
     parser.add_argument("--require-model", action="store_true")
+    parser.add_argument("--primary", action="store_true", help="Use one selected checkpoint for all primary arms.")
     args = parser.parse_args()
-    worker(args.root, args.source, args.gpu, args.release, require_model=args.require_model)
+    worker(args.root, args.source, args.gpu, args.release, require_model=args.require_model, primary=args.primary)
 
 
 if __name__ == "__main__":

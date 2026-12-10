@@ -12,6 +12,7 @@ def test_spare_gpu_can_start_controls_before_unified_export(tmp_path):
     assert len(all_jobs) == 22
     assert separate_result_root(tmp_path, controls[0]).name == "controls"
     assert separate_result_root(tmp_path, next(j for j in all_jobs if j.arm == "vela-static")).name == "unified"
+    assert all(separate_result_root(tmp_path, job, primary=True).name == "controls" for job in all_jobs)
 
 
 def test_leases_prevent_two_workers_from_claiming_the_same_job(tmp_path):
