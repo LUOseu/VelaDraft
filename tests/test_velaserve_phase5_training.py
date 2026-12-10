@@ -48,6 +48,7 @@ def test_validate_smoke_checks_loss_resources_and_modality(tmp_path):
                                  max_step_seconds=60, expected_max_lr=3e-5)
     rows[-1]["lr"] = 3e-6
     (path / "train_log.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+    (run / "config.json").write_text(json.dumps({"train": {"lr": "3e-5"}}))
     assert phase5.validate_training(run, steps=20, parent_sha256="parent", max_peak_bytes=2048,
                                     max_step_seconds=60, expected_max_lr=3e-5)["learning_rate"]["last"] == 3e-6
     with pytest.raises(ValueError, match="checkpoint"):

@@ -124,7 +124,11 @@ def validate_training(run, *, steps, parent_sha256, max_peak_bytes, max_step_sec
         raise ValueError("The stage exceeded the optimizer step time limit.")
     if expected_max_lr is not None:
         config = load_json(run / "config.json")
-        if not (config["train"]["lr"] == expected_max_lr and math.isclose(max(rates), expected_max_lr)
+        configured_lr = config["train"]["lr"]
+        # The CLI keeps scientific-notation overrides as strings in the run JSON.
+        if isinstance(configured_lr, str):
+            configured_lr = float(configured_lr)
+        if not (configured_lr == expected_max_lr and math.isclose(max(rates), expected_max_lr)
                 and rates[-1] < max(rates)):
             raise ValueError("The full continuation did not record the expected decayed learning rate.")
     return {
