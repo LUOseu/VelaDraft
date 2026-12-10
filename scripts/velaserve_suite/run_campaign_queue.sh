@@ -44,6 +44,11 @@ serving_turn() {
     if [[ -s "$root/video-first" && ! -s "$root/baseline-video.exit" ]]; then
         return 0
     fi
+    if [[ -s "$root/training-device" && "$(cat "$root/training-device")" =~ ^[0-3]$ ]]; then
+        # An active training lease already protects the single-device
+        # priority. A newly idle second GPU can immediately serve the suite.
+        return 0
+    fi
     local count=0 device
     for device in 0 1 2 3; do
         if idle "$device"; then count=$((count + 1)); fi
@@ -147,6 +152,7 @@ if [[ "$role" == gate ]]; then
     runtime_prerequisite
     printf '%s\n' "$(cat revision)" > "$root/gates.ready"
 elif [[ "$role" == training ]]; then
+    printf '%s\n' "$gpu" > "$root/training-device"
     smoke=()
     prior=/tmp/vela_serve_v3/phase34
     if [[ -s "$prior/mixed-trainer.exit" && "$(cat "$prior/mixed-trainer.exit")" == 0 ]]; then
@@ -166,9 +172,11 @@ PY
     if [[ "$hotfix" == 1 && ! -s "$root/baseline-video.exit" ]] &&
         awk 'NF==1 && $1>3600 {slow=1} END{exit !slow}' "$root/smoke-projection"; then
         printf '%s\n' "500-update projection exceeds one hour" > "$root/video-first"
+        printf '%s\n' released > "$root/training-device"
         exec 8>&-
         until [[ -s "$root/baseline-video.exit" ]]; do sleep 10; done
         acquire_gpu
+        printf '%s\n' "$gpu" > "$root/training-device"
     fi
     rc=0
     bash "$suite/run_phase5_mixed_train.sh" --work-dir "$root/train" \
