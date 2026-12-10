@@ -71,7 +71,7 @@ def _table3_times(request):
 TABLE3_TIMING_COLUMNS = (
     ("Client E2E p50 ms", "client_e2e_ms"), ("Engine service p50 ms", "engine_service_ms"),
     ("Engine prefill p50 ms", "engine_prefill_ms"),
-    ("GPU prefill p50 ms", "gpu_prefill_ms"), ("Decode p50 tok/s", "decode_tok_s"),
+    ("GPU prefill p50 ms", "gpu_prefill_ms"),
 )
 TABLE3_COLUMNS = (*TABLE3_TIMING_COLUMNS, ("Engine service speedup", "engine_service_speedup_vs_triton_ar"))
 
@@ -159,11 +159,15 @@ def _status_payload(payload, case, variant, slo):
     if isinstance(stages, dict) and "cuda_event_ms" in stages:
         stages = stages["cuda_event_ms"]
     qms = [_queue_ms(request) for request in completed]
-    timing = [_table3_times(request) for request in completed] if table == 3 else []
-    table3 = {key: _percentile([row[key] for row in timing], .5) for _, key in TABLE3_TIMING_COLUMNS}
+    timing = [_table3_times(request) for request in completed]
+    native_decode = [row["decode_tok_s"] for row in timing if row["decode_tok_s"] is not None]
+    table3_timing = timing if table == 3 else []
+    table3 = {key: _percentile([row[key] for row in table3_timing], .5) for _, key in TABLE3_TIMING_COLUMNS}
     return {
         **table3,
-        "table3_timing_samples": {key: sum(row[key] is not None for row in timing) for _, key in TABLE3_TIMING_COLUMNS}
+        "decode_tok_s": _percentile(native_decode, .5), "native_decode_samples": len(native_decode),
+        "table3_timing_samples": {key: sum(row[key] is not None for row in table3_timing)
+                                  for key in (*table3, "decode_tok_s")}
         if table == 3 else None,
         "variant": variant, "table": table, "arm": arm, "workload": workload,
         "input_fingerprint": _input_fingerprint(requests),
@@ -304,6 +308,7 @@ def _fmt(value):
 COLUMNS = (
     ("Workload", "workload_id"), ("Arm", "arm"), ("Weights", "variant"), ("Status", "status"),
     ("Complete", "completed"), ("Offered", "offered"), ("Output tok/s", "valid_output_tok_s"),
+    ("Native decode p50 tok/s", "decode_tok_s"),
     ("Output tokens p50", "output_tokens_p50"),
     ("Speedup", "speedup_vs_triton_ar"), ("TTFT p50 ms", "ttft_p50_ms"), ("TTFT p99 ms", "ttft_p99_ms"),
     ("TPOT p99 ms", "tpot_p99_ms"), ("E2E p99 ms", "e2e_p99_ms"), ("Queue p99 ms", "queue_p99_ms"),
@@ -328,7 +333,8 @@ def write_outputs(result, out, *, plots=True):
         "# VelaServe flagship benchmark tables", "",
         f"Goodput counts completed requests with measurable TTFT and TPOT within "
         f"{_fmt(slo['ttft_ms'])} ms and {_fmt(slo['tpot_ms'])} ms, divided by wall time.",
-        "Speedups use matched complete Triton AR workloads. A dash denotes unavailable telemetry.", "",
+        "Speedups use matched complete Triton AR workloads. A dash denotes unavailable telemetry. "
+        "TPOT uses client delivery. Native decode uses scheduler timestamps.", "",
     ]
     for table, title in TITLE.items():
         lines.extend([f"## Table {table} — {title}", ""])

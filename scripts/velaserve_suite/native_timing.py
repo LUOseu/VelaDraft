@@ -1,4 +1,4 @@
-"""Optional SGLang scheduler-side timing receipt for Suite Table 3."""
+"""Optional SGLang scheduler timing and CUDA prefill receipts."""
 
 from collections import Counter, deque
 from functools import wraps
@@ -8,6 +8,7 @@ from pathlib import Path
 
 
 TIMING_ENV = "VELA_SUITE_NATIVE_TIMING_PATH"
+PREFILL_ENV = "VELA_SUITE_NATIVE_TIMING_PREFILL"
 
 
 def scheduler_times(time_stats):
@@ -102,8 +103,9 @@ def install():
         flush(finished)
         return result
 
-    TpModelWorker.forward_batch_generation = target
-    Scheduler.run_batch = run
+    if os.environ.get(PREFILL_ENV) == "1":
+        TpModelWorker.forward_batch_generation = target
+        Scheduler.run_batch = run
     Scheduler.process_batch_result = process
 
 

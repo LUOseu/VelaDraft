@@ -22,7 +22,7 @@ from vlm_dflash.eval.native import target_stop_token_ids
 from vlm_dflash.eval.native_video import audit_video_tokenization, expected_video_geometry
 from vlm_dflash.target.prompts import render_conversation
 
-from scripts.velaserve_suite.native_timing import TIMING_ENV, read_receipt
+from scripts.velaserve_suite.native_timing import PREFILL_ENV, TIMING_ENV, read_receipt
 from scripts.velaserve_suite.workloads import VIDEO_PROMPT, messages, qa_turns
 
 
@@ -472,8 +472,9 @@ def run_sglang(args, cases, assets, processor, report, output, maximum):
     settings, environment = backend_settings(case, args.arm, args.target, args.checkpoint, args.projected, maximum)
     stage = output.with_name(output.stem + f"-stages-{case.frames or 'image'}.jsonl")
     environment["VELA_PHASE2_STAGE_PATH"] = str(stage) if args.stage_timing else None
-    native_timing = stage.with_name(stage.stem + "-native.jsonl") if args.stage_timing and case.table == 3 else None
+    native_timing = stage.with_name(stage.stem + "-native.jsonl") if args.stage_timing else None
     environment[TIMING_ENV] = str(native_timing) if native_timing is not None else None
+    environment[PREFILL_ENV] = "1" if native_timing is not None and case.table == 3 else None
     report["configurations"].append({"frames": case.frames, "engine": settings, "environment": environment})
     mode = case.frames is not None
     with scope_environment(environment), video_alignment(mode):

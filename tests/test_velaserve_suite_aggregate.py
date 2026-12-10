@@ -145,10 +145,22 @@ def test_table3_timing_keeps_client_scheduler_and_gpu_domains_separate(tmp_path)
     assert rows["vllm-ar"]["decode_tok_s"] == 8
     write_outputs(result, tmp_path / "report", plots=False)
     markdown = (tmp_path / "report" / "tables.md").read_text()
-    assert "| Engine prefill p50 ms | GPU prefill p50 ms | Decode p50 tok/s | Engine service speedup |" in markdown
-    assert "client_e2e_ms,engine_service_ms,engine_prefill_ms,gpu_prefill_ms,decode_tok_s" in (
-        tmp_path / "report" / "tables.csv"
-    ).read_text()
+    assert "| Engine prefill p50 ms | GPU prefill p50 ms | Engine service speedup |" in markdown
+    assert "| Native decode p50 tok/s |" in markdown
+    columns = (tmp_path / "report" / "tables.csv").read_text().splitlines()[0].split(",")
+    assert set(("client_e2e_ms", "engine_service_ms", "engine_prefill_ms", "gpu_prefill_ms", "decode_tok_s")) <= set(columns)
+
+
+def test_video_decode_uses_scheduler_timestamps_when_client_delivery_is_coalesced(tmp_path):
+    case = {"id": "video-16k-c4", "table": 2, "modality": "video", "concurrency": 4}
+    row = _request([1, 2, 3], first=3.999, end=4.0)
+    row["native_engine_timing"] = {"clock": "sglang_scheduler_monotonic", "scheduled_s": 100.0,
+                                  "first_token_s": 101.0, "last_token_s": 103.0}
+    _write(tmp_path, "flashinfer-ar", case, [row])
+    actual, = aggregate(tmp_path)["rows"]
+    assert actual["decode_tok_s"] == 1.0
+    assert actual["native_decode_samples"] == 1
+    assert actual["tpot_p50_ms"] == pytest.approx(0.5)
 
 
 @pytest.mark.parametrize("raw", [
