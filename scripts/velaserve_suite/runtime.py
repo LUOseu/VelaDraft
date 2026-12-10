@@ -103,6 +103,11 @@ def backend_settings(case, arm, target, checkpoint, projected, maximum):
             "mm_processor_kwargs": {"do_resize": False, "do_sample_frames": False}
             if case.modality == "video" else {"min_pixels": MIN_PIXELS, "max_pixels": MAX_PIXELS},
         }
+        if case.modality == "video":
+            # vLLM 0.22.1 sizes its encoder cache from the batch-token
+            # budget and rejects an indivisible item larger than that cache.
+            settings.update(max_num_batched_tokens=max(4096, case.visual_tokens),
+                            long_prefill_token_threshold=4096)
         return settings, {}
     arm_name = "borrowed" if arm.startswith("vela-") else "projected" if arm == "projected" else "ar"
     borrowed = arm_name == "borrowed"

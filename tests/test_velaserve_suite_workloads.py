@@ -173,6 +173,17 @@ def test_native_apc_pins_metadata_and_uses_supported_vllm_metrics_options(native
     assert env["VELA_SGLANG_STATIC_ROUTE"] == "1" and env["VELA_SGLANG_PREFIX_CACHE_ENTRIES"] == "16"
 
 
+def test_vllm_video_encoder_budget_covers_the_complete_encoded_item(native_paths):
+    for table in (2, 3):
+        for case in workloads.table_cases(table, "vllm-ar"):
+            opts, _ = runtime.backend_settings(case, "vllm-ar", *native_paths, case.concurrency)
+            assert opts["max_num_batched_tokens"] >= case.visual_tokens
+            assert opts["long_prefill_token_threshold"] == 4096
+    image = workloads.table_cases(1, "vllm-ar")[0]
+    opts, _ = runtime.backend_settings(image, "vllm-ar", *native_paths, 1)
+    assert opts["max_num_batched_tokens"] == 4096
+
+
 def test_output_audit_catches_post_eos_and_reports_grounded_qa_results():
     class Tokenizer:
         all_special_ids = [1, 2]
