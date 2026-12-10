@@ -33,6 +33,21 @@ if os.environ.get("VELA_SPRINT5B") == "1":
 Path(destination).write_text(text)
 stage = Path(root) / "phase2_stages.py"
 source = stage.read_text()
+# Vela's sampler can call the instrumented native sampler through super().
+# The inner detail interval is covered by its outer interval of the same kind.
+if "    def wrap(cls, method, phase, *, detail=False):" in source:
+    replacements = (
+        ("    nested = False\n\n    def wrap(", "    nested = False\n    detail_active = set()\n\n    def wrap("),
+        ("if current is None or (nested and not detail) or torch.cuda.is_current_stream_capturing():",
+         "if current is None or (phase in detail_active if detail else nested) or torch.cuda.is_current_stream_capturing():"),
+        ("            if not detail:\n                nested = True\n",
+         "            if detail:\n                detail_active.add(phase)\n            else:\n                nested = True\n"),
+        ("                if not detail:\n                    nested = False\n",
+         "                if detail:\n                    detail_active.remove(phase)\n                else:\n                    nested = False\n"),
+    )
+    for before, after in replacements:
+        assert source.count(before) == 1
+        source = source.replace(before, after, 1)
 needle = '            current["step"] = batch.forward_iter\n'
 assert source.count(needle) == 1
 stage.write_text(source.replace(

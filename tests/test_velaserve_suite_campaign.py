@@ -87,10 +87,30 @@ def test_gate_preparation_inherits_fixed_gpu_and_instruments_queue_samples(tmp_p
     for name in ("panel.py", "activate_stage_hooks.py", "kernel_benchmark.py", "phase1-target.csv",
                  "prefill_envelopes.py", "summarize_video_gate.py"):
         (prior / name).write_text("")
-    (prior / "phase2_stages.py").write_text('if True:\n            current["step"] = batch.forward_iter\n')
+    (prior / "phase2_stages.py").write_text(
+        'def install():\n'
+        '    nested = False\n\n'
+        '    def wrap(cls, method, phase, *, detail=False):\n'
+        '        def measured():\n'
+        '            if current is None or (nested and not detail) or torch.cuda.is_current_stream_capturing():\n'
+        '                return\n'
+        '            if not detail:\n'
+        '                nested = True\n'
+        '            try:\n'
+        '                pass\n'
+        '            finally:\n'
+        '                if not detail:\n'
+        '                    nested = False\n'
+        '    if True:\n'
+        '            current["step"] = batch.forward_iter\n'
+    )
     (prior / "queue.sh").write_text('#!/usr/bin/env bash\nroot=/tmp/vela_serve_v3/phase34\ncd "$root"\nexec 9>lock\n')
     script = Path(__file__).resolve().parents[1] / "scripts/velaserve_suite/prepare_phase34_gates.sh"
     subprocess.run(["bash", str(script), str(root), str(prior)], check=True)
     assert (root / "gates/source").resolve() == root / "source"
     assert 'devices=("${VELA_GATE_GPU:?}")' in (root / "gates/queue.sh").read_text()
     assert 'current["waiting_requests"] = len(self.waiting_queue)' in (root / "gates/phase2_stages.py").read_text()
+    generated = (root / "gates/phase2_stages.py").read_text()
+    assert "phase in detail_active if detail else nested" in generated
+    assert "detail_active.add(phase)" in generated and "detail_active.remove(phase)" in generated
+    compile(generated, "phase2_stages.py", "exec")
