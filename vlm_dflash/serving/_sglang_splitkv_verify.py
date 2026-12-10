@@ -16,6 +16,40 @@ def splitkv_requested(environment=os.environ):
     return value == "1"
 
 
+class VerifyScratch:
+    """Own scratch used sequentially by layers on one non-overlapping backend."""
+
+    def __init__(self):
+        self._buffers = None
+        self._captured = False
+        self._retained = []
+
+    @property
+    def retained_graph_buffers(self):
+        return len(self._retained)
+
+    def reserve(self, part_entries, stat_entries, *, device, capturing):
+        old = self._buffers
+        if old is not None and old[0].device != torch.device(device):
+            raise ValueError("A VelaVerify scratch owner cannot change devices.")
+        fits = old is not None and old[0].numel() >= part_entries and old[1].numel() >= stat_entries
+        if not fits:
+            if capturing:
+                raise RuntimeError("VelaVerify scratch requires a warmup of this shape before CUDA capture.")
+            shape = (part_entries, stat_entries)
+            if old is not None:
+                shape = tuple(max(size, tensor.numel()) for size, tensor in zip(shape, old, strict=True))
+            buffers = tuple(torch.empty(size, dtype=torch.float32, device=device) for size in shape)
+            if self._captured:
+                # External Triton pointers in older native or compact graphs
+                # still reference this pair after eager warmup grows scratch.
+                self._retained.append(old)
+            self._buffers = buffers
+            self._captured = False
+        self._captured |= capturing
+        return self._buffers
+
+
 @torch.compiler.disable
 def _verify(
     backend, kernel, q, k, v, out, k_buffer, v_buffer, qo_indptr, kv_indptr,
@@ -46,7 +80,7 @@ def _verify(
         q, k_buffer, v_buffer, out, qo_indptr, kv_indptr, kv_indices,
         max_width=max_extend_len, max_kv_len=max_kv_len, page_size=backend.page_size,
         kv_layout=backend.token_to_kv_pool.kv_cache_layout, k_extend=k, v_extend=v,
-        sm_scale=sm_scale, logit_cap=logit_cap,
+        sm_scale=sm_scale, logit_cap=logit_cap, scratch=backend._vela_verify_scratch,
     )
     backend.vela_splitkv_planned_layers += 1
     return True
@@ -68,6 +102,7 @@ def install_native_splitkv(backend, *, kernel=None):
         from ._sglang_vela_verify_triton import verify_attention
 
         kernel = verify_attention
+    backend._vela_verify_scratch = VerifyScratch()
     backend.verify_splitkv_fwd = partial(_verify, backend, kernel)
     backend.vela_splitkv_planned_layers = 0
     backend._vela_verify_splitkv = True

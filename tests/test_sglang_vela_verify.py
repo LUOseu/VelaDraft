@@ -6,6 +6,7 @@ import torch
 
 pytest.importorskip("triton")
 
+from vlm_dflash.serving._sglang_splitkv_verify import VerifyScratch
 from vlm_dflash.serving._sglang_vela_verify_triton import VerifyLaunch, choose_launch, verify_attention
 
 
@@ -107,11 +108,14 @@ def test_verify_graph_reads_live_ragged_metadata(widths):
     prefixes = [128, 333, 256, 1024]
     q, k, v, qo, kv, indices, options, expected = fixture(widths, prefixes, 16, "hnd", True)
     output = torch.empty_like(q)
-    verify_attention(q, k, v, output, qo, kv, indices, **options)
+    scratch = VerifyScratch()
+    verify_attention(q, k, v, output, qo, kv, indices, scratch=scratch, **options)
     torch.cuda.synchronize()
     graph = torch.cuda.CUDAGraph()
     with torch.cuda.graph(graph):
-        verify_attention(q, k, v, output, qo, kv, indices, **options)
+        verify_attention(q, k, v, output, qo, kv, indices, scratch=scratch, **options)
+    scratch.reserve(q.numel() * 64 + 1, q.numel() * 2, device=q.device, capturing=False)
+    assert scratch.retained_graph_buffers == 1
     graph.replay()
     torch.testing.assert_close(output.float(), expected, atol=3e-3, rtol=0.0)
     # Captured addresses and capacities remain fixed when both width and prefix

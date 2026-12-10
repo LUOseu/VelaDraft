@@ -6,8 +6,10 @@ import math
 import time
 from collections import Counter
 from contextlib import contextmanager
+from copy import copy
 from dataclasses import asdict, replace
 from errno import EXDEV
+from fractions import Fraction
 from functools import lru_cache, partial
 
 import torch
@@ -76,6 +78,11 @@ def _epoch_order(row_count, seed):
 def next_training_row(cursor, row_count, seed):
     epoch, offset = divmod(cursor, row_count)
     return int(_epoch_order(row_count, seed + epoch)[offset])
+
+
+def _mixed_video_updates(step, ratio):
+    """Count video updates before this optimizer boundary."""
+    return step * ratio.numerator // ratio.denominator
 
 
 def video_next_uses(rows, cursor, seed, objective, horizon, limit):
@@ -582,7 +589,20 @@ def _reconcile_milestone_checkpoints(directory, committed_step):
             path.unlink()
 
 
+def _validate_reference_sources(args):
+    image = getattr(args, "dataset_run", None) is not None
+    video = getattr(args, "video_panel", None) is not None
+    ratio = getattr(args, "video_mix_ratio", None)
+    if ratio is None and image == video:
+        raise ValueError("Supply --dataset-run or --video-panel, or use --video-mix-ratio with both.")
+    if ratio is not None and not (image and video and math.isfinite(ratio) and 0 < ratio < 1):
+        raise ValueError("--video-mix-ratio must be between zero and one and requires --dataset-run and --video-panel.")
+    if ratio is not None and getattr(args, "prepare_reference_prefill_cache", False):
+        raise ValueError("Prepare the shared image cache with --dataset-run before using --video-mix-ratio.")
+
+
 def _validate_args(args):
+    _validate_reference_sources(args)
     if min(args.steps, args.anchors, args.branches, args.chunk_rows) < 1 or args.save_every < 0:
         raise ValueError("Use positive steps, anchors, branches and chunk rows, and a nonnegative save interval.")
     if getattr(args, "save_weights_only", False) and (args.resume or args.save_every):
@@ -820,11 +840,10 @@ def _continuation_metadata(original, identity, *, training_backend, draft_device
         "feature_mode": "online",
         "feature_backend": "huggingface",
         "feature_source_digest": identity["dataset_sha256"],
-        "feature_source_digest_scope": (
-            "native video panel and capture/media manifests with verified frame hashes"
-            if options.get("reference_source") == "native_video"
-            else "regenerated reference rows, dataset metadata and image bytes"
-        ),
+        "feature_source_digest_scope": {
+            "native_video": "native video panel and capture/media manifests with verified frame hashes",
+            "mixed_image_video": "regenerated image reference digest and native video reference digest",
+        }.get(options.get("reference_source"), "regenerated reference rows, dataset metadata and image bytes"),
         "training_plan_version": _PLAN_VERSION,
         "training_plan_digest": digest,
         "objective_profile": options["objective"],
@@ -855,7 +874,7 @@ def _teacher_prefill_measurements(records, cache):
     for record in records:
         for row in record.get("micro_batches", ()):
             action = row.get("teacher_prefill_cache")
-            if action is None:
+            if action is None or row.get("reference_modality") == "image":
                 continue
             actions[action] += 1
             if "teacher_prefill_cache_tensor_bytes" in row:
@@ -918,13 +937,33 @@ def _run_locked(args, *, borrowed_visual=None):
     projected_budget = getattr(args, "projected_visual_budget", None)
     projected_routed = getattr(args, "projected_topk_vela_attn", False)
     selection = getattr(args, "visual_selection", "prefix")
+    video_panel = getattr(args, "video_panel", None)
+    ratio = getattr(args, "video_mix_ratio", None)
+    mix_ratio = Fraction(str(ratio)) if ratio is not None else None
+    video_only = video_panel is not None and mix_ratio is None
+    video_args = copy(args) if mix_ratio is not None else args
     reference_cache_path = getattr(args, "reference_prefill_cache", None)
     cache_final_hidden = getattr(args, "reference_cache_final_hidden", False)
     if cache_final_hidden and reference_cache_path is None:
         raise ValueError("--reference-cache-final-hidden requires a shared reference cache.")
     prepare_reference_cache = getattr(args, "prepare_reference_prefill_cache", False)
     route_layers = tuple(getattr(args, "visual_route_layers", (24, 28, 33)))
-    page_summary = _page_summary_options(args, route_layers, projected_budget, borrowed_visual)
+    video_borrowed = borrowed_visual
+    if mix_ratio is not None and selection == "topk_attn":
+        # The existing image cache stores compact final-prompt Top-K rows.
+        # Online long videos use bounded per-anchor routes instead.
+        page_summary = None
+        video_args.visual_selection = "page_summary"
+        if getattr(args, "visual_summary_page_size", None) is None:
+            video_args.visual_summary_page_size = 64
+        if getattr(args, "visual_summary_stride", None) is None:
+            video_args.visual_summary_stride = 32
+        if borrowed_visual is not None:
+            video_borrowed = dict(borrowed_visual, selection="page_summary", visual_selection="page_summary")
+            video_borrowed.pop("frozen_visual_backward", None)
+        video_summary = _page_summary_options(video_args, route_layers, projected_budget, video_borrowed)
+    else:
+        page_summary = video_summary = _page_summary_options(args, route_layers, projected_budget, borrowed_visual)
     if projected_budget is not None and (projected_budget < 1 or borrowed_visual is not None or backend != "sdpa"):
         raise ValueError("A projected visual budget requires a positive row count, SDPA and no borrowed visual KV.")
     if (projected_budget is not None or args.objective == "reference_ce") and (algorithm.name != "dflash" or model_type != "qwen3_vl"):
@@ -932,10 +971,12 @@ def _run_locked(args, *, borrowed_visual=None):
     if selection in ("full", "topk_attn") or reference_cache_path is not None:
         if args.objective != "reference_ce" or backend != "sdpa":
             raise ValueError("Full/Top-K selection and the shared cache require reference CE with SDPA.")
-    if page_summary is not None:
+    for summary in (page_summary, video_summary):
+        if summary is None:
+            continue
         if algorithm.name != "dflash" or model_type != "qwen3_vl" or args.objective == "edr":
             raise ValueError("Page-summary training requires Qwen3-VL DFlash reference CE or TV.")
-        if page_summary.layer >= contract["text"]["num_target_layers"]:
+        if summary.layer >= contract["text"]["num_target_layers"]:
             raise ValueError("Page-summary verifier layer is outside the target decoder.")
     if selection == "topk_attn" and projected_budget is None and borrowed_visual is None:
         raise ValueError("Top-K projected training requires a projected visual budget.")
@@ -948,7 +989,8 @@ def _run_locked(args, *, borrowed_visual=None):
     if prepare_reference_cache and (reference_cache_path is None or args.resume):
         raise ValueError("Cache preparation requires a destination and a fresh run.")
     if reference_cache_path is not None and (
-        getattr(args, "teacher_prefill_cache_mib", 0) or (borrowed_visual and borrowed_visual.get("anchor_execution") != "packed")
+        (mix_ratio is None and getattr(args, "teacher_prefill_cache_mib", 0))
+        or (borrowed_visual and borrowed_visual.get("anchor_execution") != "packed")
     ):
         raise ValueError("The shared reference cache uses packed anchors and is independent of the native-video LRU.")
     if selection == "topk_attn" or reference_cache_path is not None:
@@ -957,9 +999,9 @@ def _run_locked(args, *, borrowed_visual=None):
             raise ValueError("Specify valid distinct verifier layers for the final-prompt routing probe.")
         if reference_cache_path is not None and borrowed_visual and set(borrowed_visual["target_layer_ids"]) - set(route_layers):
             raise ValueError("The shared cache must include every native borrowed visual layer.")
-    video_panel = getattr(args, "video_panel", None)
     rope_chunk = getattr(args, "video_rope_chunk_rows", 0)
     mlp_chunk = getattr(args, "teacher_mlp_chunk_rows", 0)
+    image_mlp_chunk = 0 if mix_ratio is not None else mlp_chunk
     if mlp_chunk and model_type != "qwen3_vl":
         raise ValueError("Chunked teacher MLP prefill requires Qwen3-VL.")
     teacher_hidden_capture = getattr(args, "teacher_hidden_capture", "all")
@@ -974,12 +1016,16 @@ def _run_locked(args, *, borrowed_visual=None):
             raise ValueError("Borrowed visual KV layer index is outside the target decoder.")
     teacher_mode = _resolve_teacher_mode(model_type, args, cfg["target"].get("attn_implementation", "sdpa"))
     frozen_identity = identity_from_contract(contract)
+    video_rows = None
     if video_panel is not None:
         if model_type != "qwen3_vl":
             raise ValueError("Native video panels require Qwen3-VL.")
-        if borrowed_visual is not None and page_summary is None:
-            borrowed_visual = {**borrowed_visual, "selection": "first_prefix_visual_rows"}
-        rows, dataset_digest = load_video_panel(video_panel)
+        if video_borrowed is not None and video_summary is None:
+            video_borrowed = {**video_borrowed, "selection": "first_prefix_visual_rows"}
+        video_rows, video_digest = load_video_panel(video_panel)
+    if video_only:
+        rows, dataset_digest = video_rows, video_digest
+        borrowed_visual = video_borrowed
     else:
         rows_file = args.dataset_run / "regen" / "target_data.jsonl"
         meta_file = args.dataset_run / "data" / "meta.json"
@@ -987,6 +1033,10 @@ def _run_locked(args, *, borrowed_visual=None):
         if not rows:
             raise ValueError("The regenerated training set is empty.")
         dataset_digest = _source_digest(rows_file, meta_file, rows, media)
+    shared_cache_dataset_digest = dataset_digest
+    if mix_ratio is not None:
+        source_digests = {"image": dataset_digest, "video": video_digest}
+        dataset_digest = sha256_json(source_digests)
     probe_config = visual_probe_from_config(cfg, contract) if args.edr_visual_priority else None
     if args.edr_visual_priority and probe_config is None:
         raise ValueError("Visual EDR priority needs capture.visual_probe with explicit target layers.")
@@ -999,6 +1049,7 @@ def _run_locked(args, *, borrowed_visual=None):
         training_backend = "pavb_reference"
     proposal_slots = draft.block_size - int(not draft.sample_from_anchor)
     args.horizon = proposal_slots if args.horizon is None else args.horizon
+    video_args.horizon = args.horizon
     if not 1 <= args.horizon <= proposal_slots:
         raise ValueError(f"The checkpoint supports a proposal horizon in [1, {proposal_slots}].")
     dspark_confidence_coef = 0.0
@@ -1026,8 +1077,16 @@ def _run_locked(args, *, borrowed_visual=None):
     opts["teacher_mode"] = teacher_mode
     if teacher_hidden_capture == "selected":
         opts["teacher_hidden_capture"] = teacher_hidden_capture
-    if video_panel is not None:
+    if video_only:
         opts.update(reference_source="native_video", video_rope_chunk_rows=rope_chunk)
+    if mix_ratio is not None:
+        opts.update(
+            reference_source="mixed_image_video", reference_source_digests=source_digests,
+            video_mix_ratio=ratio, mixed_schedule="fixed_ratio_optimizer_updates_v1",
+            video_rope_chunk_rows=rope_chunk, video_visual_selection=getattr(video_args, "visual_selection", "prefix"),
+        )
+        if video_summary is not None:
+            opts["video_visual_page_summary"] = asdict(video_summary)
     if mlp_chunk:
         opts["teacher_mlp_chunk_rows"] = mlp_chunk
     cache_mib = getattr(args, "teacher_prefill_cache_mib", 0)
@@ -1058,11 +1117,12 @@ def _run_locked(args, *, borrowed_visual=None):
     reference_cache = None
     if reference_cache_path is not None:
         cache_identity = {
-            "dataset_sha256": dataset_digest, "target": frozen_identity,
+            "dataset_sha256": shared_cache_dataset_digest, "target": frozen_identity,
             "hidden_layers": list(draft.target_layer_ids), "route_and_native_layers": list(route_layers),
             "target_dtype": cfg["target"].get("dtype", "bfloat16"),
             "target_attention_backend": cfg["target"].get("attn_implementation", "sdpa"),
-            "sequence_length": seq_len, "video_rope_chunk_rows": rope_chunk, "teacher_mlp_chunk_rows": mlp_chunk,
+            "sequence_length": seq_len, "video_rope_chunk_rows": 0 if mix_ratio is not None else rope_chunk,
+            "teacher_mlp_chunk_rows": image_mlp_chunk,
         }
         if cache_final_hidden or getattr(args, "reference_kl_weight", 0.):
             cache_identity["include_final_hidden"] = True
@@ -1129,8 +1189,9 @@ def _run_locked(args, *, borrowed_visual=None):
             raise ValueError("OPD resume requires the same native GDN decoder and kernels.")
     if model.get_input_embeddings().weight.dtype != dtype:
         raise ValueError("Use matching train.draft_dtype and target.dtype for the shared target head.")
-    reference_prepare = (partial(prepare_video_reference, processor, model, identity=frozen_identity) if video_panel is not None
-                         else partial(prepare_sample_record, processor, media_dir=media, seq_length=seq_len))
+    video_prepare = partial(prepare_video_reference, processor, model, identity=frozen_identity)
+    image_prepare = None if video_only else partial(prepare_sample_record, processor, media_dir=media, seq_length=seq_len)
+    reference_prepare = video_prepare if video_only else image_prepare
     if prepare_reference_cache:
         reference_cache = ReferencePrefillCache(reference_cache_path, cache_identity, create=True)
         start = time.perf_counter()
@@ -1166,12 +1227,14 @@ def _run_locked(args, *, borrowed_visual=None):
     if algorithm.name == "dflare":
         initial_fusion = _dflare_fusion_snapshot(draft, masters.get("layer_fusion_weights"))
     optimizer, scheduler = _make_optimizer_and_scheduler(list(masters.values()), train, args.steps, device)
-    step, cursor = 0, 0
+    step, cursor, video_cursor = 0, 0, 0
     elapsed = 0.0
     clock_complete = True
     directory.mkdir(parents=True, exist_ok=True)
     if saved is not None:
         step, cursor = saved["step"], saved["cursor"]
+        if mix_ratio is not None:
+            video_cursor = saved["video_cursor"]
         draft.load_state_dict(saved["model"], strict=True)
         with torch.no_grad():
             for name, master in masters.items():
@@ -1251,6 +1314,7 @@ def _run_locked(args, *, borrowed_visual=None):
                 "digest": digest,
                 "step": step,
                 "cursor": cursor,
+                **({"video_cursor": video_cursor} if mix_ratio is not None else {}),
                 "completed_update_wall_seconds": elapsed if clock_complete else None,
                 "model": _clone_tree(draft.state_dict()) if snapshot is None else snapshot,
                 "master": _clone_tree(masters),
@@ -1264,9 +1328,8 @@ def _run_locked(args, *, borrowed_visual=None):
     ceiling = args.stop_after or args.steps
     prefill_cache = VideoTeacherPrefillCache(cache_mib << 20) if cache_mib else None
     reference_transfer = ReferencePrefillTransfer(model, device) if reference_cache is not None else None
-    prepare = reference_prepare
     if reference_cache is not None:
-        def prepare(row):
+        def prepare_shared_reference(row):
             key = row["id"]
             staged = reference_transfer.take(key)
             if staged is not None:
@@ -1278,16 +1341,14 @@ def _run_locked(args, *, borrowed_visual=None):
             if _select_anchors(missing, args.objective, args.horizon).numel():
                 raise ValueError(f"Committed reference cache is missing eligible sample {key!r}.")
             return missing
-    elif video_panel is not None:
-        if prefill_cache is not None:
-            video_prepare = prepare
-
-            def prepare(row):
-                entry = prefill_cache.get(row)
-                if entry is not None:
-                    return {"full_ids": entry.full_ids, "meta": entry.meta, "cached_prefill": entry}
-                stamp = video_file_stamp(row)
-                return {**video_prepare(row), "cache_source_stamp": stamp}
+    prepare_video = video_prepare
+    if prefill_cache is not None:
+        def prepare_video(row):
+            entry = prefill_cache.get(row)
+            if entry is not None:
+                return {"full_ids": entry.full_ids, "meta": entry.meta, "cached_prefill": entry}
+            stamp = video_file_stamp(row)
+            return {**video_prepare(row), "cache_source_stamp": stamp}
     backward = drafter.get("vela_backward", "atomic")
     contiguous_context = bool(drafter.get("vela_contiguous_context", False))
     print(
@@ -1305,45 +1366,64 @@ def _run_locked(args, *, borrowed_visual=None):
         rng = torch.Generator(device=device).manual_seed(seed + 1_000_003 * (step + 1))
         optimizer.zero_grad(set_to_none=True)
         draft.zero_grad(set_to_none=True)
+        use_video = video_only or (
+            mix_ratio is not None and _mixed_video_updates(step + 1, mix_ratio) > _mixed_video_updates(step, mix_ratio)
+        )
+        use_shared = reference_cache is not None and (mix_ratio is None or not use_video)
+        use_video_cache = prefill_cache is not None and use_video
+        step_rows = video_rows if use_video else rows
+        step_prepare = prepare_shared_reference if use_shared else prepare_video if use_video else image_prepare
+        step_args = video_args if use_video else args
+        step_page_summary = video_summary if use_video else page_summary
+        step_borrowed = video_borrowed if use_video else borrowed_visual
+        video_steps_remaining = (ceiling - step - 1 if mix_ratio is None else
+                                 _mixed_video_updates(ceiling, mix_ratio) - _mixed_video_updates(step + 1, mix_ratio))
         for micro in range(accumulation):
-            cursor, row, prepared, candidates = next_supervised_example(
-                rows, cursor, seed, prepare, args.objective, args.horizon
+            step_cursor = video_cursor if use_video and mix_ratio is not None else cursor
+            next_cursor, row, prepared, candidates = next_supervised_example(
+                step_rows, step_cursor, seed, step_prepare, args.objective, args.horizon
             )
+            if use_video and mix_ratio is not None:
+                video_cursor = next_cursor
+            else:
+                cursor = next_cursor
             candidates = candidates.to(device)
             cached_prefill = prepared.get("cached_prefill")
             prefetched_state = prepared.get("prefetched_state")
-            if reference_transfer is not None and reference_transfer.stream is not None and micro + 1 < accumulation:
-                next_id = rows[next_training_row(cursor, len(rows), seed)]["id"]
+            if use_shared and reference_transfer.stream is not None and micro + 1 < accumulation:
+                next_id = step_rows[next_training_row(next_cursor, len(step_rows), seed)]["id"]
                 if next_id in reference_cache.rows:
                     reference_transfer.stage(next_id, reference_cache.get(next_id))
-            cache_evictions_before = prefill_cache.evictions if prefill_cache is not None else 0
+            cache_evictions_before = prefill_cache.evictions if use_video_cache else 0
             store_prefill = None
             if cached_prefill is None:
                 inputs = build_target_inputs(model, prepared, device)
-                if prefill_cache is not None:
+                if use_video_cache:
                     future_uses = None
                     if cache_lookahead:
-                        remaining = (ceiling - step) * accumulation - micro - 1
+                        remaining = (video_steps_remaining + 1) * accumulation - micro - 1
                         future_uses = video_next_uses(
-                            rows, cursor, seed, args.objective, args.horizon, min(remaining, cache_lookahead)
+                            step_rows, next_cursor, seed, args.objective, args.horizon, min(remaining, cache_lookahead)
                         )
                     store_prefill = partial(prefill_cache.save, row, prepared, future_uses=future_uses)
             else:
                 inputs = {"input_ids": (prefetched_state.input_ids if prefetched_state is not None
                                         else prepared["full_ids"].unsqueeze(0).to(device))}
-            with chunked_vision_rope(rope_chunk):
+            with chunked_vision_rope(rope_chunk if use_video else 0):
                 loss, counts = _objective(
-                    model, draft, inputs, candidates, args, rng, probe_config, teacher_mode, backend, backward,
-                    borrowed_visual=borrowed_visual, contiguous_context=contiguous_context,
+                    model, draft, inputs, candidates, step_args, rng, probe_config, teacher_mode, backend, backward,
+                    borrowed_visual=step_borrowed, contiguous_context=contiguous_context,
                     dspark_confidence_coef=dspark_confidence_coef, teacher_hidden_capture=teacher_hidden_capture,
-                    teacher_mlp_chunk_rows=mlp_chunk,
+                    teacher_mlp_chunk_rows=mlp_chunk if use_video else image_mlp_chunk,
                     cached_prefill=cached_prefill, store_prefill=store_prefill,
-                    prefetched_state=prefetched_state, page_summary=page_summary,
+                    prefetched_state=prefetched_state, page_summary=step_page_summary,
                     reference_loss_mask=prepared["meta"]["loss_mask"] if args.objective == "reference_ce" else None,
                 )
-            if video_panel is not None:
+            if use_video:
                 counts["video_tokens"] = prepared["meta"]["video_tokens"]
-            if prefill_cache is not None:
+            if mix_ratio is not None:
+                counts["reference_modality"] = "video" if use_video else "image"
+            if use_video_cache:
                 counts["teacher_prefill_cache_tensor_bytes"] = prefill_cache.used_bytes
                 counts["teacher_prefill_cache_evictions"] = prefill_cache.evictions - cache_evictions_before
             (loss / accumulation).backward()
@@ -1393,6 +1473,7 @@ def _run_locked(args, *, borrowed_visual=None):
             "peak_allocated_bytes": runtime.max_memory_allocated(device) if peak_reset else None,
             "grad_norm": float(norm),
             "cursor": cursor,
+            **({"video_cursor": video_cursor} if mix_ratio is not None else {}),
             "lr": scheduler.get_last_lr()[0],
             "micro_batches": batch_log,
         }
@@ -1450,6 +1531,8 @@ def _run_locked(args, *, borrowed_visual=None):
             **({"checkpoint_milestone_steps": step_milestones} if step_milestones else {}),
             "time_milestones": [item for record in records for item in record.get("time_milestones", ())],
             "objective": args.objective,
+            **({"updates_by_modality": dict(Counter(record["micro_batches"][0]["reference_modality"] for record in records))}
+               if mix_ratio is not None else {}),
             "references_per_update": accumulation,
             "backend": training_backend,
             "target_device": export_metadata["target_device"],

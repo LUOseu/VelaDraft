@@ -103,12 +103,12 @@ def eager_compact_triton(forward, backend, compact, layout, *args, **kwargs):
 
 
 class CompactTargetGraph:
-    def __init__(self, runner, compact, bucket, block, decode_replay=None):
+    def __init__(self, runner, compact, bucket, block, decode_replay=None, *, fixed_width=None):
         self.runner = runner
         self.backend = runner.attn_backend
         self.bucket = bucket
         self.page_size = runner.token_to_kv_pool.page_size
-        self.padding_capacity = 0 if decode_replay is not None else min(block, self.page_size) - 1
+        self.padding_capacity = 0 if decode_replay is not None or fixed_width is not None else min(block, self.page_size) - 1
         self.decode_replay = decode_replay
         self.last_widths = None
         translator = runner.kv_index_translator
@@ -133,7 +133,7 @@ class CompactTargetGraph:
         plan.bind(self.batch, translator)
         self.meta = replace(
             source, qo_indptr=source.qo_indptr.new_empty((compact.batch_size + 1,)),
-            max_extend_len=block + self.padding_capacity,
+            max_extend_len=fixed_width if fixed_width is not None else block + self.padding_capacity,
             kv_indptr=torch.empty_like(source.kv_indptr),
             kv_indices=source.kv_indices.new_empty((compact.batch_size * self.backend.max_context_len,)),
         )
@@ -210,10 +210,13 @@ class CompactTargetGraph:
 
 
 class CompactTargetGraphs:
-    def __init__(self, config, *, exact_rows=False, allow_full_width=False):
+    def __init__(self, config, *, exact_rows=False, allow_full_width=False, fixed_widths=None):
         self.config = config
         self.exact_rows = exact_rows
         self.allow_full_width = allow_full_width
+        self.reserved_keys = None if fixed_widths is None else frozenset(
+            (batch, batch * width) for batch in config.batches for width in fixed_widths
+        )
         self.entries = {}
         self.pool = None
         self.captures = self.replays = self.layout_changes = self.eager_fallbacks = 0
@@ -228,6 +231,12 @@ class CompactTargetGraphs:
         if key is None:
             return None
         entries = self.entries if pool is self.pool else {}
+        if self.reserved_keys is not None:
+            # Exact shapes have dedicated slots even when earlier request
+            # batches populated every other allowed graph.
+            if key not in self.reserved_keys:
+                return None
+            return "warm" if key in entries else "cold"
         if key in entries:
             return "warm"
         return "cold" if len(entries) < MAX_GRAPHS else None
@@ -249,12 +258,13 @@ class CompactTargetGraphs:
             self.pool = pool
         key = self.key_for_rows(len(layout.widths), layout.rows.numel(), layout.block,
                                 pool.page_size, exact_rows=decode_replay is not None)
-        if key is None or (key not in self.entries and len(self.entries) >= MAX_GRAPHS):
+        if self.availability(pool, key) is None:
             self.eager_fallbacks += 1
             return eager_compact_triton(forward, runner.attn_backend, compact, layout, *args, **kwargs)
         entry = self.entries.get(key)
         if entry is None:
-            entry = CompactTargetGraph(runner, compact, key[1], layout.block, decode_replay=decode_replay)
+            options = {} if self.reserved_keys is None else {"fixed_width": key[1] // key[0]}
+            entry = CompactTargetGraph(runner, compact, key[1], layout.block, decode_replay=decode_replay, **options)
             self.entries[key] = entry
             self.captures += 1
         output = entry.run(forward, compact, layout, prefix_lengths, router, *args, **kwargs)

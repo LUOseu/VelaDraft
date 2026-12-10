@@ -149,14 +149,25 @@ class TextKVPool:
             "text_kv_recovered_tokens_total": self.recovered_tokens_total,
         }
 
-    def slot_ids(self, chunks):
+    def slot_ids(self, chunks, *, lease_owners=()):
         """Return the resident slot map in accepted-token order."""
         slots = []
         for chunk in chunks:
-            if (self.storage is None or id(chunk) not in self._leases or chunk.device != self.storage.device
+            if (self.storage is None or chunk.device != self.storage.device
                     or chunk.untyped_storage().data_ptr() != self.storage.untyped_storage().data_ptr()):
                 raise ValueError("Indexed text attention requires resident text K/V leases.")
-            start = chunk.storage_offset() // self.storage.stride(2)
+            token_stride = self.storage.stride(2)
+            start, remainder = divmod(chunk.storage_offset(), token_stride)
+            if id(chunk) not in self._leases:
+                end = start + chunk.size(2)
+                if remainder or chunk.stride() != self.storage.stride() or not any(
+                    id(owner) in self._leases and owner.device == chunk.device
+                    and owner.untyped_storage().data_ptr() == chunk.untyped_storage().data_ptr()
+                    and owner.storage_offset() // token_stride <= start
+                    and end <= owner.storage_offset() // token_stride + owner.size(2)
+                    for owner in lease_owners
+                ):
+                    raise ValueError("Indexed text attention requires a live parent for each leased view.")
             slots.extend(range(start, start + chunk.size(2)))
         return slots
 

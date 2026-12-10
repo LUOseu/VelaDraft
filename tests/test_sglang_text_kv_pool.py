@@ -164,3 +164,32 @@ def test_target_sizing_removes_phantom_stock_cache_without_text_pool():
     assert runner.kv_cache_configurator.spec_aux_config.dflash_draft_num_layers is None
     assert runner.kv_cache_configurator.spec_aux_config.dflash_target_layer_ids == [1, 17, 33]
     assert runner.kv_cache_configurator.dflash_draft_cell_size_per_token is None
+
+
+def test_borrowed_target_only_cell_sizing_reclaims_qwen3_vl_page_aligned_capacity():
+    layers, draft_layers, heads, head_dim, item_size, page = 36, 3, 8, 128, 2, 16
+    layer_cell = 2 * heads * head_dim * item_size
+    projected_budget = 106768 * (layers + draft_layers) * layer_cell
+
+    class Runner:
+        def init_kv_cache_configurator(self):
+            self.kv_cache_configurator = NS(
+                spec_aux_config=NS(dflash_draft_num_layers=draft_layers),
+                dflash_draft_cell_size_per_token=draft_layers * layer_cell,
+                is_draft_worker=False, is_hybrid_swa=False, use_mla_backend=False,
+                mambaish_config=None, kv_shard_spec=None,
+            )
+
+        def max_total_num_tokens(self):
+            self.init_kv_cache_configurator()
+            aux = self.kv_cache_configurator.dflash_draft_cell_size_per_token or 0
+            return projected_budget // ((layers * layer_cell + aux) * page) * page
+
+    projected = Runner()
+    borrowed = Runner()
+    install_text_kv_pool_sizing(borrowed, None, device="cpu", dtype=torch.bfloat16)
+
+    target_only = projected_budget // (layers * layer_cell * page) * page
+    assert projected.max_total_num_tokens() == 106768
+    assert borrowed.max_total_num_tokens() == target_only
+    assert target_only > projected.max_total_num_tokens()

@@ -129,7 +129,10 @@ class ProposalGraph:
             if self.text_pool.storage is not self.text_storage:
                 raise ValueError("Indexed proposal graph must be rebuilt after replacing its text pool storage.")
             if text_width:
-                rows = [self.text_pool.slot_ids(request.chunks) for request in proposal.requests]
+                rows = [
+                    self.text_pool.slot_ids(request.chunks, lease_owners=getattr(request, "lease_owners", ()))
+                    for request in proposal.requests
+                ]
                 for row, request in zip(rows, proposal.requests, strict=True):
                     if len(row) != request.text_tokens or len(row) > text_width:
                         raise ValueError("Resident text K/V leases must cover the proposal text prefix.")

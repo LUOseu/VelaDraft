@@ -173,7 +173,7 @@ def _pool_geometry(pool, page_size, layout):
 def verify_attention(
     q, k_buffer, v_buffer, o, qo_indptr, kv_indptr, kv_indices, *, max_width, max_kv_len,
     page_size=1, kv_layout="nhd", k_extend=None, v_extend=None, sm_scale=None, logit_cap=0.0,
-    config=None,
+    config=None, scratch=None,
 ):
     """Write causal verification output in-place for packed query rows.
 
@@ -216,11 +216,18 @@ def verify_attention(
     if (not 1 <= splits <= 64 or bm < group * max_width or bn < max_width
             or bm not in (16, 32, 64) or bn not in (16, 32, 64, 128)):
         raise ValueError("Invalid VelaVerify launch tile or split count.")
-    parts, stats = None, None
-    if splits > 1:
-        parts = torch.empty((rows, query_heads, splits, dim), dtype=torch.float32, device=q.device)
-        stats = torch.empty((rows, query_heads, splits, 2), dtype=torch.float32, device=q.device)
     with torch.cuda.device(q.device):
+        parts = stats = None
+        if splits > 1:
+            entries = rows * query_heads * splits
+            if scratch is None:
+                parts = torch.empty(entries * dim, dtype=torch.float32, device=q.device)
+                stats = torch.empty(entries * 2, dtype=torch.float32, device=q.device)
+            else:
+                parts, stats = scratch.reserve(
+                    entries * dim, entries * 2, device=q.device,
+                    capturing=torch.cuda.is_current_stream_capturing(),
+                )
         _verify[(splits, kv_heads, batch)](
             q, k_buffer, v_buffer, k_extend, v_extend, qo_indptr, kv_indptr, kv_indices, parts, stats, o,
             sm_scale if sm_scale is not None else dim**-0.5,

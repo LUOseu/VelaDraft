@@ -892,11 +892,14 @@ def build_parser() -> argparse.ArgumentParser:
         "train-opd", help="Continue a DFlash, DFlare, DFlash2 or DSpark drafter with shared-trunk branch distillation"
     )
     opd.add_argument("--config", required=True)
-    opd_source = opd.add_mutually_exclusive_group(required=True)
-    opd_source.add_argument(
+    opd.add_argument(
         "--dataset-run", type=Path, help="Prepared VelaDraft run with regen/target_data.jsonl"
     )
-    opd_source.add_argument("--video-panel", type=Path, help="JSONL of native Qwen3-VL video captures and decoded frames")
+    opd.add_argument("--video-panel", type=Path, help="JSONL of native Qwen3-VL video captures and decoded frames")
+    opd.add_argument(
+        "--video-mix-ratio", type=float,
+        help="Fraction of optimizer updates using video when both reference sources are provided (between zero and one)",
+    )
     opd.add_argument("--checkpoint", required=True, type=Path, help="Starting drafter weights")
     opd.add_argument("--run-dir", required=True, type=Path, help="Separate continuation directory")
     opd.add_argument("--steps", required=True, type=int)

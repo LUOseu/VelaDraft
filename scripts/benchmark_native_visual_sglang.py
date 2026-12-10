@@ -33,7 +33,8 @@ from vlm_dflash.serving._sglang_compact_verify_graph import COMPACT_GRAPH_ENV
 from vlm_dflash.serving._sglang_decode_replay import DECODE_REPLAY_ENV
 from vlm_dflash.serving._sglang_text_kv_pool import TEXT_KV_POOL_ENV
 from vlm_dflash.serving._sglang_verify_budget import (
-    VERIFY_CALIBRATION_ENV, VERIFY_ROOFLINE_AR_ENV, VERIFY_ROOFLINE_ENTROPY_ENV, VERIFY_ROOFLINE_ENV,
+    VERIFY_CALIBRATION_ENV, VERIFY_ROOFLINE_2D_CONFIG_ENV, VERIFY_ROOFLINE_2D_ENV,
+    VERIFY_ROOFLINE_AR_ENV, VERIFY_ROOFLINE_ENTROPY_ENV, VERIFY_ROOFLINE_ENV,
     VERIFY_ROOFLINE_MIXED_EMA_ENV, VERIFY_WIDTH_ENV, VerificationWidths,
 )
 from vlm_dflash.serving._sglang_visual_route import BACKEND_ENV, ROUTE_ENV, VisualRoute
@@ -126,7 +127,10 @@ def engine_configuration(args):
                 raise ValueError("Borrowed target layers differ from the local draft config")
             layers = ",".join(map(str, selected))
     visual_route = getattr(args, "visual_route", None)
+    roofline_2d = getattr(args, "verify_roofline_2d", False)
+    roofline_2d_config = getattr(args, "verify_roofline_2d_config", None)
     if (getattr(args, "verify_roofline_ar_fallback", False) or getattr(args, "verify_roofline_mixed_ema", False)
+            or roofline_2d
             or (visual_route is not None and VisualRoute.parse(visual_route).uses_query)):
         options["disable_prefill_cuda_graph"] = True
     if args.engine_options is not None:
@@ -155,6 +159,8 @@ def engine_configuration(args):
         VERIFY_WIDTH_ENV: getattr(args, "verify_width_by_visual", None),
         VERIFY_CALIBRATION_ENV: str(args.verify_calibrated_policy.resolve()) if getattr(args, "verify_calibrated_policy", None) else None,
         VERIFY_ROOFLINE_ENV: str(ridge) if ridge is not None else None,
+        VERIFY_ROOFLINE_2D_ENV: "1" if roofline_2d else None,
+        VERIFY_ROOFLINE_2D_CONFIG_ENV: str(roofline_2d_config.resolve()) if roofline_2d_config else None,
         VERIFY_ROOFLINE_AR_ENV: "1" if getattr(args, "verify_roofline_ar_fallback", False) else None,
         VERIFY_ROOFLINE_ENTROPY_ENV: "1" if getattr(args, "verify_roofline_visual_entropy", False) else None,
         VERIFY_ROOFLINE_MIXED_EMA_ENV: "1" if getattr(args, "verify_roofline_mixed_ema", False) else None,
@@ -543,7 +549,8 @@ def run(args):
             report["borrowed_runtime_sources_sha256"] = {
                 name: digest(worker.with_name(name)) for name in (
                     "_sglang_proposal_graph.py", "_sglang_visual_route.py", "_sglang_visual_route_triton.py",
-                    "_sglang_verify_budget.py", "_sglang_text_kv_pool.py", "native_visual_kv.py",
+                    "_sglang_verify_budget.py", "_sglang_dual_verify_graph.py", "_sglang_text_kv_pool.py",
+                    "native_visual_kv.py",
                     "_sglang_compact_verify_graph.py",
                     "_sglang_pavb.py", "_sglang_pavb_model.py",
                     "shared_visual_kv.py", "_shared_visual_kv_triton.py",
@@ -644,6 +651,10 @@ def parse_args(argv=None):
     verify.add_argument("--verify-calibrated-policy", type=Path, help="Native compact verification calibration and measured profiles.")
     verify.add_argument("--verify-roofline-ridge-rows", type=int,
                         help="Measured target verifier row ridge for full/short verification buckets.")
+    verify.add_argument("--verify-roofline-2d", action="store_true",
+                        help="Choose verification width from context bandwidth and online acceptance.")
+    parser.add_argument("--verify-roofline-2d-config", type=Path,
+                        help="JSON calibration overrides for the 2D Roofline controller.")
     parser.add_argument("--verify-roofline-ar-fallback", action="store_true",
                         help="Use native one-token AR when the shortest speculative bucket exceeds the row ridge.")
     parser.add_argument("--verify-roofline-mixed-ema", action="store_true",
@@ -744,13 +755,18 @@ def parse_args(argv=None):
         parser.error("--verify-roofline-ar-fallback requires --verify-roofline-ridge-rows")
     if args.verify_roofline_mixed_ema and args.verify_roofline_ridge_rows is None:
         parser.error("--verify-roofline-mixed-ema requires --verify-roofline-ridge-rows")
+    if args.verify_roofline_2d and (args.arm != "borrowed" or not args.target_graph):
+        parser.error("--verify-roofline-2d requires borrowed DFlash with native target graphs")
+    if args.verify_roofline_2d_config is not None and not args.verify_roofline_2d:
+        parser.error("--verify-roofline-2d-config requires --verify-roofline-2d")
     if args.verify_roofline_visual_entropy and (
         args.verify_roofline_ridge_rows is None or route is None or route.summary is None
     ):
         parser.error("--verify-roofline-visual-entropy requires --verify-roofline-ridge-rows and page-summary routing")
     if args.compact_target_graph_batches and (
-        all(setting is None for setting in (args.verify_width_by_visual, args.verify_calibrated_policy,
-                                             args.verify_roofline_ridge_rows))
+        (not args.verify_roofline_2d and all(setting is None for setting in (
+            args.verify_width_by_visual, args.verify_calibrated_policy, args.verify_roofline_ridge_rows,
+        )))
         or len(set(args.compact_target_graph_batches)) != len(args.compact_target_graph_batches)
         or any(n < 1 or n > args.max_num_seqs for n in args.compact_target_graph_batches)
     ):

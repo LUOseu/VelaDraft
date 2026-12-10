@@ -78,3 +78,42 @@ def test_compact_guard_still_rejects_original_split_kernel():
     backend.use_verify_splitkv = True
     with pytest.raises(ValueError, match="Compact Triton"):
         validate_compact_triton(backend)
+
+
+def test_verify_scratch_reuses_storage_across_layers_and_preserves_live_graphs():
+    from vlm_dflash.serving._sglang_splitkv_verify import VerifyScratch
+
+    scratch = VerifyScratch()
+    original = scratch.reserve(512, 16, device="cpu", capturing=False)
+    for _ in range(36):
+        pair = scratch.reserve(512, 16, device="cpu", capturing=True)
+        assert all(a is b for a, b in zip(pair, original, strict=True))
+    original[0].fill_(17)
+    with pytest.raises(RuntimeError, match="warmup"):
+        scratch.reserve(1024, 32, device="cpu", capturing=True)
+    grown = scratch.reserve(1024, 32, device="cpu", capturing=False)
+    assert grown[0].numel() == 1024 and grown[1].numel() == 32
+    assert scratch.reserve(512, 16, device="cpu", capturing=False)[0] is grown[0]
+    assert scratch.retained_graph_buffers == 1
+    assert original[0].data_ptr() != grown[0].data_ptr()
+    assert original[0].sum().item() == 512 * 17
+
+
+def test_verify_passes_one_backend_scratch_allocator_to_every_layer():
+    backend = TritonAttnBackend()
+    scratches = []
+
+    def kernel(*args, scratch, **kwargs):
+        scratches.append(scratch)
+
+    assert install_native_splitkv(backend, kernel=kernel)
+    q = torch.empty((8, 32, 128), dtype=torch.bfloat16)
+    candidate = torch.empty((8, 8, 128), dtype=torch.bfloat16)
+    pool = torch.empty((16, 8, 128), dtype=torch.bfloat16)
+    qo = torch.tensor([0, 8], dtype=torch.int32)
+    kv = torch.tensor([0, 16], dtype=torch.int32)
+    args = (q, candidate, candidate, q, pool, pool, qo, kv, torch.arange(16),
+            None, True, None, 8, 1., 1., 128**-0.5)
+    for _ in range(36):
+        assert backend.verify_splitkv_fwd(*args)
+    assert len(scratches) == 36 and all(scratch is scratches[0] for scratch in scratches)
