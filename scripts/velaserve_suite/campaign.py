@@ -179,11 +179,11 @@ def run_campaign(manifest, *, mode, source, output, checkpoint, execute, data_ro
     return statuses
 
 
-def execute_guarded(command, *, gpu, log, environment):
+def execute_guarded(command, *, gpu, log, environment, disk_floor=DISK_FLOOR):
     started = time.monotonic()
     while True:
         free = _space()
-        if min(free.values()) > DISK_FLOOR and gpu_is_idle(
+        if min(free.values()) > disk_floor and gpu_is_idle(
             _device_query(gpu, "memory.used", gpu=True), _device_query(gpu, "pid", gpu=False),
         ):
             break
@@ -196,7 +196,7 @@ def execute_guarded(command, *, gpu, log, environment):
             try:
                 child.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                if min(_space().values()) <= DISK_FLOOR:
+                if min(_space().values()) <= disk_floor:
                     reason = "disk_floor"
                     try:
                         os.killpg(child.pid, signal.SIGTERM)

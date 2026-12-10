@@ -14,6 +14,7 @@ import sys
 import time
 from contextlib import ExitStack, aclosing, contextmanager
 from copy import deepcopy
+from functools import partial
 from importlib import metadata
 from pathlib import Path
 from unittest.mock import patch
@@ -179,7 +180,15 @@ def video_decoder_context(args, report):
 
     backend = video_decoder._BACKEND if args.video_decoder == "auto" else args.video_decoder
     report["video_decoder"] = {"backend": backend, "version": metadata.version(backend)}
-    with patch.object(video_decoder, "_BACKEND", backend):
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(video_decoder, "_BACKEND", backend))
+        if getattr(args, "video_resize_alignment_32", False):
+            from sglang.srt.multimodal.processors import qwen_vl
+
+            stack.enter_context(patch.object(
+                qwen_vl, "preprocess_video", partial(qwen_vl.preprocess_video, image_factor=32),
+            ))
+            report["video_decoder"]["raw_resize_alignment"] = 32
         yield
 
 
@@ -636,6 +645,8 @@ def parse_args(argv=None):
     parser.add_argument("--video-height", type=int, default=448)
     parser.add_argument("--video-width", type=int, default=672)
     parser.add_argument("--video-decoder", choices=("auto", "decord"), default="auto")
+    parser.add_argument("--video-resize-alignment-32", action="store_true",
+                        help="Align native raw Qwen3-VL resizing to its 32-pixel merged patch geometry.")
     parser.add_argument("--arm", choices=tuple(ARM_NAMES), help="Inference arm. Omit for AR with no draft.")
     parser.add_argument("--draft", type=Path, help="Local SGLang DFlash checkpoint directory.")
     parser.add_argument("--visual-target-layers", help="Borrowed visual target layers in draft-layer order.")
@@ -708,13 +719,19 @@ def parse_args(argv=None):
             parser.error("--video-frame-profile requires --video-mme.")
         if args.video_description:
             parser.error("--video-description requires --video-mme.")
+        if args.video_resize_alignment_32:
+            parser.error("--video-resize-alignment-32 requires --video-mme.")
     else:
         if args.videos_dir is None or args.images_dir is not None:
             parser.error("--video-mme uses --videos-dir.")
         # The pinned raw-video loader rounds to 28; Qwen3-VL patches merge on 32.
         spatial_unit = math.lcm(28, 32)
+        if args.video_resize_alignment_32:
+            spatial_unit = 32
         if (args.video_frames < 2 or args.video_frames % 2 or min(args.video_height, args.video_width) < spatial_unit
                 or args.video_height % spatial_unit or args.video_width % spatial_unit):
+            if args.video_resize_alignment_32:
+                parser.error("Use a positive even video frame count and dimensions aligned to 32.")
             parser.error("Use a positive even video frame count and dimensions aligned to both 28 and 32.")
     if args.max_model_len is None:
         args.max_model_len = 40960 if args.video_mme is not None else 2048

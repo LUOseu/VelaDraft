@@ -22,11 +22,16 @@ REPO = Path(__file__).resolve().parents[2]
 RUN_ROOT = Path("/tmp/vela_serve_v3")
 ASSETS = Path("/tmp/vela-g0-ssd-20261130.q9cdF7")
 EXPERIMENT = Path("/home/lyh/vela-g0-scale-20261130")
-DISK_FLOOR = 12_000_000_000
+DISK_FLOOR = 10_000_000_000
 EXPORT_FLOOR = 8_000_000_000
 WRITE_MARGIN = 256_000_000
 IMAGE_PANELS = ("chartqa", "ocrbench", "allava")
 VIDEO_IDS = ("316", "555")
+VIDEO_AUDIT_TOKENS = (16384, 32768)
+SMOKE_UPDATES = 20
+FULL_UPDATES = 500
+FULL_LIMIT_SECONDS = 3000
+REDUCED_BUDGET_SECONDS = 2700
 RATIO = 0.5
 
 
@@ -51,6 +56,26 @@ def number(value, label, *, positive=False):
     if value < 0 or (positive and value == 0):
         raise ValueError(f"Invalid {label}.")
     return value
+
+
+def training_plan(smoke):
+    """Price a balanced continuation from the synchronized optimizer journal."""
+    if smoke["updates"] != SMOKE_UPDATES:
+        raise ValueError(f"The estimate requires exactly {SMOKE_UPDATES} complete smoke updates.")
+    elapsed = number(smoke["completed_update_wall_seconds"], "smoke update wall time", positive=True)
+    mean = elapsed / SMOKE_UPDATES
+    projected_full = mean * FULL_UPDATES
+    selected = FULL_UPDATES
+    if projected_full > FULL_LIMIT_SECONDS:
+        selected = min(FULL_UPDATES - 2, 2 * (math.floor(REDUCED_BUDGET_SECONDS / mean) // 2))
+        if selected < SMOKE_UPDATES:
+            raise ValueError(f"The reduced budget cannot support at least {SMOKE_UPDATES} balanced updates.")
+    return {
+        "smoke_checkpoint_sha256": smoke["checkpoint_sha256"], "smoke_updates": SMOKE_UPDATES,
+        "smoke_mean_seconds_per_update": mean, "projected_500_update_seconds": projected_full,
+        "selected_updates": selected, "projected_selected_update_seconds": mean * selected,
+        "policy": "full_at_3000s_or_less_else_even_floor_2700s",
+    }
 
 
 def validate_training(run, *, steps, parent_sha256, max_peak_bytes, max_step_seconds,
@@ -144,7 +169,7 @@ def image_rows(heldout, count, *, seed=42):
     return selected
 
 
-def acceptance_rows(path, *, expected_count):
+def acceptance_rows(path, *, expected_count, expected_visual_tokens=None):
     report = load_json(path)
     if report.get("status") != "complete" or len(report.get("cases", [])) != 1:
         raise ValueError(f"Incomplete native AL audit: {path}")
@@ -156,6 +181,11 @@ def acceptance_rows(path, *, expected_count):
         name = row["session_id"]
         if row["status"] != "completed" or name in rows:
             raise ValueError(f"Invalid native AL request: {name}")
+        if expected_visual_tokens is not None and (
+            row.get("video_geometry_matches") is not True
+            or row.get("native_video", {}).get("video_tokens") != expected_visual_tokens
+        ):
+            raise ValueError(f"Expected {expected_visual_tokens} actual visual tokens for {name}.")
         meta = row["native_meta"]
         rounds = meta.get("spec_verify_ct", 0)
         accepted = meta.get("spec_num_correct_drafts", 0)
@@ -169,9 +199,9 @@ def acceptance_rows(path, *, expected_count):
     return report, rows
 
 
-def pair_acceptance(before_path, after_path, *, expected_count, selected_panels):
-    before, base = acceptance_rows(before_path, expected_count=expected_count)
-    after, updated = acceptance_rows(after_path, expected_count=expected_count)
+def pair_acceptance(before_path, after_path, *, expected_count, selected_panels, expected_visual_tokens=None):
+    before, base = acceptance_rows(before_path, expected_count=expected_count, expected_visual_tokens=expected_visual_tokens)
+    after, updated = acceptance_rows(after_path, expected_count=expected_count, expected_visual_tokens=expected_visual_tokens)
     media_key = "video_assets" if selected_panels == ("video",) else "session_images"
     for key in ("source_sha256", "target_config_sha256", "target_processor_files_sha256",
                 "session_prompts_sha256", "sampling", "engine_options_sha256", media_key):
@@ -180,6 +210,10 @@ def pair_acceptance(before_path, after_path, *, expected_count, selected_panels)
     if base.keys() != updated.keys():
         raise ValueError("Unpaired AL audit session IDs.")
     groups = {key: [] for key in selected_panels}
+    if expected_visual_tokens is not None:
+        if set(base) != {f"{clip}-description" for clip in VIDEO_IDS}:
+            raise ValueError("The paired video AL audit requires both exact held-out clip IDs.")
+        groups.update({clip: [f"{clip}-description"] for clip in VIDEO_IDS})
     for name in base:
         kind = "video" if selected_panels == ("video",) else name.partition("/")[0]
         groups[kind].append(name)
@@ -299,14 +333,17 @@ def validate_baseline(assets, evidence_path):
             "tensor_matched": evidence["equal_tensors"], "audit_source": str(evidence_path)}
 
 
-def audit_command(assets, output, draft, image_manifest, image_count, panel, options):
+def audit_command(assets, output, draft, image_manifest, image_count, panel, options, *, video_tokens=16384):
     inputs = ["--source", image_manifest, "--images-dir", assets.images, "--limit", image_count,
               "--requests", image_count, "--max-model-len", "4096"]
     if panel == "video":
+        if video_tokens not in VIDEO_AUDIT_TOKENS:
+            raise ValueError("The paired video AL audit uses exact 16K and 32K shapes.")
         inputs = ["--video-mme", assets.annotations, "--videos-dir", assets.videos, "--video-id", VIDEO_IDS[0],
                   "--video-id", VIDEO_IDS[1], "--video-description", "--video-decoder", "decord",
-                  "--video-frames", "64", "--video-height", "448", "--video-width", "672",
-                  "--requests", len(VIDEO_IDS), "--max-model-len", "16384"]
+                  "--video-frames", video_tokens // 64, "--video-height", "256", "--video-width", "512",
+                  "--video-resize-alignment-32", "--requests", len(VIDEO_IDS),
+                  "--max-model-len", 20480 if video_tokens == 16384 else 40960]
     return [assets.sglang_python, REPO / "scripts/benchmark_native_visual_sglang.py", "--target", assets.target,
             "--output", output, "--draft", draft, "--arm", "borrowed", "--speculative-tokens", "7",
             "--visual-route", "page-summary:32:33:64:8:0.8:cooldown", "--engine-options", options,
@@ -407,7 +444,8 @@ def require_same_export_device(work, export):
         raise ValueError("The native and portable export paths must share one filesystem for the weight hardlink.")
 
 
-def make_training(run, *, steps, smoke, assets, work, environment, gpu, args, base_digest, cache_digest):
+def make_training(run, *, steps, smoke, assets, work, environment, gpu, args, base_digest, cache_digest,
+                  continuation=False):
     summary = run / "train/train_summary.json"
     if not summary.is_file():
         if smoke:
@@ -419,7 +457,7 @@ def make_training(run, *, steps, smoke, assets, work, environment, gpu, args, ba
     return validate_training(run, steps=steps, parent_sha256=base_digest,
                              max_peak_bytes=int(args.max_vram_gib * 2**30),
                              max_step_seconds=args.max_step_seconds, image_cache_sha256=cache_digest,
-                             expected_max_lr=3e-5 if steps == 500 else None)
+                             expected_max_lr=3e-5 if continuation else None)
 
 
 def publish_export(export, *, train_run, verified, assets, work, environment, gpu):
@@ -472,25 +510,33 @@ def run_acceptance(assets, export, *, work, environment, gpu, images_per_panel):
     options = work / "al-native-options.json"
     write_json(options, {"attention_backend": "triton", "page_size": 16, "sampling_backend": "pytorch"})
     runs = {}
-    for panel in ("images", "video"):
+    panels = [("images", None), *(("video", visual) for visual in VIDEO_AUDIT_TOKENS)]
+    digests = {alias: sha256_file(draft / "model.safetensors")
+               for alias, draft in (("starting", assets.baseline_export), ("unified", export))}
+    for panel, visual in panels:
+        label = panel if visual is None else f"video-{visual}"
         for alias, draft in (("starting", assets.baseline_export), ("unified", export)):
-            output = work / f"al-{panel}-{alias}.json"
+            output = work / f"al-{label}-{alias}.json"
             if not output.is_file():
-                run_stage(audit_command(assets, output, draft, sources, len(items), panel, options),
-                          name=f"al-{panel}-{alias}", work=work, environment=environment, gpu=gpu)
+                geometry = {"video_tokens": visual} if visual is not None else {}
+                run_stage(audit_command(assets, output, draft, sources, len(items), panel, options, **geometry),
+                          name=f"al-{label}-{alias}", work=work, environment=environment, gpu=gpu)
             observed = load_json(output)
-            digest = sha256_file(draft / "model.safetensors")
-            if observed.get("draft_checkpoint_sha256") != digest:
+            if observed.get("draft_checkpoint_sha256") != digests[alias]:
                 raise ValueError("AL report model identity differs from the requested export.")
-            runs[panel, alias] = output
+            runs[label, alias] = output
     result = {
         "definition": "Native AL is emitted tokens divided by verify rounds, excluding zero-verify requests.",
         "sampling": "Greedy natural EOS, fixed K=7. Output parity is recorded separately.",
         "heldout_image_manifest_sha256": sha256_file(sources),
         "images": pair_acceptance(runs["images", "starting"], runs["images", "unified"],
                                   expected_count=len(items), selected_panels=IMAGE_PANELS),
-        "video": pair_acceptance(runs["video", "starting"], runs["video", "unified"],
-                                 expected_count=len(VIDEO_IDS), selected_panels=("video",)),
+        "video": {
+            str(visual): pair_acceptance(runs[f"video-{visual}", "starting"], runs[f"video-{visual}", "unified"],
+                                         expected_count=len(VIDEO_IDS), selected_panels=("video",),
+                                         expected_visual_tokens=visual)
+            for visual in VIDEO_AUDIT_TOKENS
+        },
     }
     write_json(work / "paired_al.json", result)
     return result
@@ -501,7 +547,11 @@ def parse_args(argv=None):
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--export-dir", type=Path, default=RUN_ROOT / "exports/pavb_unified_v3")
     parser.add_argument("--smoke-run", type=Path, help="Validate a completed mixed smoke from the upstream GPU gate.")
-    parser.add_argument("--smoke-only", action="store_true", help="Validate the 20-update smoke and return its timing.")
+    stop_after = parser.add_mutually_exclusive_group()
+    stop_after.add_argument("--smoke-only", action="store_true",
+                            help="Validate the 20-update smoke and return its timing.")
+    stop_after.add_argument("--export-only", action="store_true",
+                            help="Stop after verified export so a dedicated live gate can run before paired AL.")
     parser.add_argument("--asset-root", type=Path, default=ASSETS)
     parser.add_argument("--experiment-root", type=Path, default=EXPERIMENT)
     parser.add_argument("--video-panel", type=Path, default=RUN_ROOT / "longvale-committed-panel.jsonl")
@@ -523,9 +573,11 @@ def main(argv=None):
     number(args.max_step_seconds, "maximum step time", positive=True)
     work, export = args.work_dir.resolve(), args.export_dir.resolve()
     work.mkdir(parents=True, exist_ok=True)
-    require_same_export_device(work, export)
+    if not args.smoke_only:
+        require_same_export_device(work, export)
     checkpoint_bytes = assets.checkpoint.stat().st_size
-    reserve = (2 if args.smoke_run is not None else 3) * checkpoint_bytes + WRITE_MARGIN
+    new_weights = int(args.smoke_run is None) + (0 if args.smoke_only else 2)
+    reserve = new_weights * checkpoint_bytes + WRITE_MARGIN
     starting = validate_baseline(assets, args.baseline_audit)
     if args.preflight:
         items = image_rows(assets.images, args.images_per_panel)
@@ -550,24 +602,38 @@ def main(argv=None):
             cache_digest = sha256_file(assets.reference_cache / "manifest.json")
             existing_smoke = args.smoke_run is not None
             smoke = args.smoke_run.resolve() if existing_smoke else work / "mixed_smoke"
-            record["smoke"] = make_training(smoke, steps=20, smoke=existing_smoke, assets=assets,
+            record["smoke"] = make_training(smoke, steps=SMOKE_UPDATES, smoke=existing_smoke, assets=assets,
                                            work=work, environment=environment, gpu=gpu, args=args,
                                            base_digest=base_digest, cache_digest=cache_digest)
             if args.smoke_only:
                 record["status"] = "smoke_complete"
-                record["projected_500_update_seconds"] = record["smoke"]["completed_update_wall_seconds"] * 25
+                record["projected_500_update_seconds"] = (
+                    record["smoke"]["completed_update_wall_seconds"] / SMOKE_UPDATES * FULL_UPDATES
+                )
                 write_json(status, record)
                 return
+            plan = training_plan(record["smoke"])
+            plan_file = work / "training-plan.json"
+            if plan_file.exists() and load_json(plan_file) != plan:
+                raise ValueError("The smoke disagrees with the previously committed training plan.")
+            write_json(plan_file, plan)
+            record["training_plan"] = plan
+            record["projected_500_update_seconds"] = plan["projected_500_update_seconds"]
             write_json(status, record)
-            full = work / "mixed_500"
-            record["training"] = make_training(full, steps=500, smoke=False, assets=assets,
+            updates = plan["selected_updates"]
+            full = work / f"mixed_{updates}"
+            record["training"] = make_training(full, steps=updates, smoke=False, assets=assets,
                                               work=work, environment=environment, gpu=gpu, args=args,
-                                              base_digest=base_digest, cache_digest=cache_digest)
+                                              base_digest=base_digest, cache_digest=cache_digest, continuation=True)
             write_json(status, record)
             if sha256_file(assets.checkpoint) != base_digest:
                 raise ValueError("The formal source checkpoint changed during Phase 5.")
             record["export"] = publish_export(export, train_run=full, verified=record["training"], assets=assets,
                                               work=work, environment=environment, gpu=gpu)
+            if args.export_only:
+                record["status"] = "export_complete"
+                write_json(status, record)
+                return
             write_json(status, record)
             record["paired_al"] = run_acceptance(assets, export, work=work, environment=environment, gpu=gpu,
                                                  images_per_panel=args.images_per_panel)

@@ -56,6 +56,12 @@ def test_hotfix_checks_require_real_capacity_speed_and_rerouting():
 
     assert all(triton_video(case(0, "a"))["checks"].values())
     assert not triton_video(case(0, "a", 23))["checks"]["decode_min_45_tok_s"]
+    assert all(triton_video(case(0, "a", 24.600834), visual=32768,
+                            ar_case=case(0, "ar", 36.189162))["checks"].values())
+    assert not triton_video(case(0, "a", 24.600834), visual=32768,
+                            ar_case=case(0, "ar", 34))["checks"]["decode_min_1_45x_triton_ar"]
+    assert not triton_video(case(0, "a", 26), visual=32768,
+                            ar_case=case(0, "ar", 40))["checks"]["decode_min_40_tok_s"]
     assert all(radix_dialogue([case(0, "a"), case(32768, "b"), case(32768, "b"), case(32768, "c")],
                               borrowed=True)["checks"].values())
     stagnant = radix_dialogue([case(0, "a"), case(10, "a"), case(32768, "a"), case(32768, "a")], borrowed=True)

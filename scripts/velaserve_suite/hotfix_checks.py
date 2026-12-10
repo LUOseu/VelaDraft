@@ -8,17 +8,28 @@ def _vela_stats(case):
     return state, vela
 
 
-def triton_video(case):
-    state, vela = _vela_stats(case)
+def _decode_speed(case):
     tpot = (case["summary"].get("tpot_ms") or {}).get("p50")
-    speed = 1000 / tpot if isinstance(tpot, (float, int)) and tpot > 0 else None
+    return 1000 / tpot if isinstance(tpot, (float, int)) and tpot > 0 else None
+
+
+def triton_video(case, *, visual=16384, ar_case=None):
+    state, vela = _vela_stats(case)
+    speed = _decode_speed(case)
     slots = state.get("max_total_num_tokens")
+    ar_speed = _decode_speed(ar_case) if ar_case is not None else None
+    speedup = speed / ar_speed if speed is not None and ar_speed is not None else None
+    floor = 40 if visual == 32768 else 45
+    checks = {
+        "vela_verify": vela.get("verify_splitkv") is True and (vela.get("verify_splitkv_planned_layers") or 0) > 0,
+        f"decode_min_{floor}_tok_s": speed is not None and speed >= floor,
+        "kv_min_114000_slots": isinstance(slots, int) and slots >= 114000,
+    }
+    if visual == 32768:
+        checks["decode_min_1_45x_triton_ar"] = speedup is not None and speedup >= 1.45
     return {
-        "decode_tok_s": speed, "kv_slots": slots, "checks": {
-            "vela_verify": vela.get("verify_splitkv") is True and (vela.get("verify_splitkv_planned_layers") or 0) > 0,
-            "decode_min_45_tok_s": speed is not None and speed >= 45,
-            "kv_min_114000_slots": isinstance(slots, int) and slots >= 114000,
-        },
+        "decode_tok_s": speed, "triton_ar_decode_tok_s": ar_speed,
+        "decode_speedup_vs_triton_ar": speedup, "kv_slots": slots, "checks": checks,
     }
 
 

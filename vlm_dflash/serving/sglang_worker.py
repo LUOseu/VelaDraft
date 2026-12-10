@@ -1419,6 +1419,10 @@ def _init_prefix_request(original, request, tree_cache=None, *args, **kwargs):
 
 def register_sglang_worker():
     """Install borrowed-page execution or the native capture-only control."""
+    if os.environ.get("VELA_SUITE_NATIVE_TIMING_PATH"):
+        from scripts.velaserve_suite.native_timing import install
+
+        install()
     borrowed = _LAYER_ENV in os.environ
     capture_only = os.environ.get(_CAPTURE_ENV) == "1"
     if decode_replay_requested() and not borrowed:

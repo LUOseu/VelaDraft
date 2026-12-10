@@ -109,3 +109,77 @@ def test_paired_prompt_fingerprint_prevents_unmatched_speedup_and_retains_qualit
     assert ablation["speedup_vs_triton_ar"] is None
     assert ablation["comparison_verified"] is False
     assert result["issues"][-1]["kind"] == "input_mismatch"
+
+
+def test_table3_timing_keeps_client_scheduler_and_gpu_domains_separate(tmp_path):
+    case = {"id": "hot-turn2", "table": 3, "modality": "video", "concurrency": 1, "turn": 2}
+    sglang = _request([1, 2, 3], first=0.4, end=1.0)
+    sglang.update(
+        native_engine_timing={"clock": "sglang_scheduler_monotonic", "scheduled_s": 1200.0,
+                              "first_token_s": 1200.125, "last_token_s": 1200.625},
+        gpu_prefill_ms=3.25,
+        native_meta={"forward_entry_time": 1700342514, "request_finished_ts": 1700342515},
+    )
+    vllm = _request([1, 2, 3], first=0.3, end=0.75)
+    vllm.update(
+        native_engine_timing={"clock": "vllm_engine_core_monotonic", "scheduled_s": 7280.0,
+                              "first_token_s": 7280.25, "last_token_s": 7280.5},
+        native_meta={"prefill_time": 0.25},  # Wall interval is not device timing.
+    )
+    _write(tmp_path, "triton-ar", case, [sglang])
+    _write(tmp_path, "vllm-ar", case, [vllm])
+    result = aggregate(tmp_path)
+    rows = {row["arm"]: row for row in result["rows"]}
+    assert rows["triton-ar"]["client_e2e_ms"] == 1000
+    assert rows["triton-ar"]["engine_service_ms"] == 625
+    assert rows["triton-ar"]["gpu_prefill_ms"] == 3.25
+    assert rows["triton-ar"]["decode_tok_s"] == 4
+    assert rows["vllm-ar"]["client_e2e_ms"] == 750
+    assert rows["vllm-ar"]["engine_service_ms"] == 500
+    assert rows["vllm-ar"]["gpu_prefill_ms"] is None
+    assert rows["vllm-ar"]["decode_tok_s"] == 8
+    write_outputs(result, tmp_path / "report", plots=False)
+    markdown = (tmp_path / "report" / "tables.md").read_text()
+    assert "| Client E2E p50 ms | Engine service p50 ms | GPU prefill p50 ms | Decode p50 tok/s |" in markdown
+    assert "client_e2e_ms,engine_service_ms,gpu_prefill_ms,decode_tok_s" in (tmp_path / "report" / "tables.csv").read_text()
+
+
+@pytest.mark.parametrize("raw", [
+    {"clock": "realtime_and_monotonic", "scheduled_s": 1.2, "first_token_s": 1.3, "last_token_s": 1.5},
+    {"clock": "sglang_scheduler_monotonic", "scheduled_s": 1.3, "first_token_s": 1.2, "last_token_s": 1.5},
+    {"clock": "vllm_engine_core_monotonic", "scheduled_s": 0, "first_token_s": 1.2, "last_token_s": 1.5},
+    {},
+])
+def test_table3_unavailable_or_reversed_native_clock_stays_null(tmp_path, raw):
+    case = {"id": "cold-turn1", "table": 3, "modality": "video", "concurrency": 1, "turn": 1}
+    row = _request([1, 2], end=0.3)
+    row.update(native_engine_timing=raw, gpu_prefill_ms=-1000,
+               native_meta={"forward_entry_time": 1700342514, "request_finished_ts": 1700342515,
+                            "prefill_finished_time": 1700342514.25})
+    _write(tmp_path, "triton-ar", case, [row])
+    actual, = aggregate(tmp_path)["rows"]
+    assert actual["client_e2e_ms"] == 300
+    assert actual["engine_service_ms"] is actual["gpu_prefill_ms"] is actual["decode_tok_s"] is None
+
+
+def test_unified_primary_manifest_coverage_tracks_controls_and_new_vela_weights(tmp_path):
+    controls, unified = tmp_path / "controls", tmp_path / "unified"
+    controls.mkdir()
+    unified.mkdir()
+    case = {"id": "shared-burst", "modality": "video", "table": 3, "concurrency": 4}
+    _write(controls, "triton-ar", case, [_request([1, 2])])
+    _write(unified, "vela-triton", case, [_request([1, 2])])
+    # A stale pre-upgrade ablation cannot satisfy the unified-primary campaign.
+    _write(controls, "vela-static", case, [_request([1, 2])])
+    manifest = {"runs": [{"table": 3, "arm": name, "workloads": [case]}
+                         for name in ("triton-ar", "vela-triton", "vela-static")]}
+    normal = aggregate(controls, upgraded=unified, manifest=manifest)
+    assert normal["coverage"]["scope"] == "baseline"
+    assert normal["coverage"]["missing"] == [[3, "vela-triton", "shared-burst"]]
+    primary = aggregate(controls, upgraded=unified, manifest=manifest, unified_primary=True)
+    assert primary["coverage"]["scope"] == "controls_and_unified_vela"
+    assert primary["coverage"]["missing"] == [[3, "vela-static", "shared-burst"]]
+    _write(unified, "vela-static", case, [_request([1, 2])])
+    full = aggregate(controls, upgraded=unified, manifest=manifest, unified_primary=True)
+    assert full["coverage"]["observed_workloads"] == 3
+    assert not full["coverage"]["missing"]

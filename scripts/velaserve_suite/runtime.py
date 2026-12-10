@@ -22,6 +22,7 @@ from vlm_dflash.eval.native import target_stop_token_ids
 from vlm_dflash.eval.native_video import audit_video_tokenization, expected_video_geometry
 from vlm_dflash.target.prompts import render_conversation
 
+from scripts.velaserve_suite.native_timing import TIMING_ENV, read_receipt
 from scripts.velaserve_suite.workloads import VIDEO_PROMPT, messages, qa_turns
 
 
@@ -261,8 +262,19 @@ class AuditedVLLM:
             prompt.update(multi_modal_uuids={modality: [identity]}, cache_salt=identity)
         async with aclosing(self.engine.generate(prompt, params, request_id)) as stream:
             async for output in stream:
-                if output.prompt_token_ids is not None and request_id not in self.observed:
-                    self.observed[request_id] = prompt_audit(output.prompt_token_ids, self.vision_id)
+                evidence = self.observed.setdefault(request_id, {})
+                if output.prompt_token_ids is not None and "native_prompt_ids_sha256" not in evidence:
+                    evidence.update(prompt_audit(output.prompt_token_ids, self.vision_id))
+                metrics = getattr(output, "metrics", None)
+                if metrics is not None and any(item.token_ids for item in output.outputs):
+                    # Copy the mutable RequestStateStats at a token-bearing
+                    # output so a later empty finish cannot extend decode.
+                    evidence["native_engine_timing"] = {
+                        "clock": "vllm_engine_core_monotonic",
+                        "scheduled_s": metrics.scheduled_ts,
+                        "first_token_s": metrics.first_token_ts,
+                        "last_token_s": metrics.last_token_ts,
+                    }
                 yield output
 
     async def abort(self, request_id):
@@ -412,6 +424,7 @@ async def measure_cases(adapter, cases, args, processor, assets, report, profile
         with vram_probe() as peaks, trace_context() as trace:
             result = await adapter.measure(sampling, inputs, case, args.timeout)
         after = adapter.snapshot()
+        read_receipt(profile.get("native_timing_path"), result["requests"])
         result.update(server_info_before=before, server_info_after=after,
                       kv_pool_slots=after.get("max_total_num_tokens"), peak_vram_bytes=max(peaks, default=None))
         stages, waiting = stage_summary(profile.get("stage_path"), {row["id"] for row in result["requests"]})
@@ -451,6 +464,8 @@ def run_sglang(args, cases, assets, processor, report, output, maximum):
     settings, environment = backend_settings(case, args.arm, args.target, args.checkpoint, args.projected, maximum)
     stage = output.with_name(output.stem + f"-stages-{case.frames or 'image'}.jsonl")
     environment["VELA_PHASE2_STAGE_PATH"] = str(stage) if args.stage_timing else None
+    native_timing = stage.with_name(stage.stem + "-native.jsonl") if args.stage_timing and case.table == 3 else None
+    environment[TIMING_ENV] = str(native_timing) if native_timing is not None else None
     report["configurations"].append({"frames": case.frames, "engine": settings, "environment": environment})
     mode = case.frames is not None
     with scope_environment(environment), video_alignment(mode):
@@ -461,7 +476,8 @@ def run_sglang(args, cases, assets, processor, report, output, maximum):
             profile = {"sampling": {
                 "temperature": 0.0, "top_k": 1, "max_new_tokens": case.max_new_tokens, "ignore_eos": False,
                 "stop_token_ids": target_stop_token_ids(args.target), "sampling_seed": 42,
-            }, "warmed": False, "images": {}, "stage_path": stage if args.stage_timing else None}
+            }, "warmed": False, "images": {}, "stage_path": stage if args.stage_timing else None,
+                "native_timing_path": native_timing}
             engine.loop.run_until_complete(measure_cases(adapter, cases, args, processor, assets, report, profile, output))
         finally:
             engine.shutdown()

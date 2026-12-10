@@ -69,15 +69,17 @@ def verify_gate(root, *, hotfix=False):
     if envelopes is not None and (not isinstance(envelopes, list) or len(envelopes) != 16
                                   or any(row.get("max_abs_error") != 0 for row in envelopes)):
         failures["envelope"] = "Expected 16 exact resident-key envelope comparisons."
-    details = {}
+    details, ar_cases = {}, {}
     for arm in ARMS:
         for visual in VISUAL:
             name = f"{arm}-{visual}"
             data = _read(root, name, failures)
             if data is not None and not _video_valid(data, visual, 1):
                 failures[name] = "Expected one completed request with exact visual-token geometry."
+            elif hotfix and arm == "triton-ar" and data is not None:
+                ar_cases[visual] = data["cases"][0]
             elif hotfix and arm == "triton-vela" and data is not None:
-                details[name] = triton_video(data["cases"][0])
+                details[name] = triton_video(data["cases"][0], visual=visual, ar_case=ar_cases.get(visual))
     for arm in ("triton-ar", "triton-vela"):
         for visual in (VISUAL if hotfix else (32768,)):
             name = f"{arm}-radix-{visual}"

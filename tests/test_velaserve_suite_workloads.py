@@ -269,3 +269,55 @@ def test_sglang_native_retractions_and_optional_waiting_preserve_unknown(tmp_pat
                                         {"native_meta": {"num_retractions": 0}}], waiting)
     assert receipt["preemption_events"] == 1 and receipt["max_reported_waiting_requests"] == 5
     assert runtime.sglang_scheduler([{"native_meta": {}}], None)["preemption_events"] is None
+
+
+def test_native_prefill_receipt_sums_singleton_chunks_and_declines_shared_batches(tmp_path):
+    from scripts.velaserve_suite.native_timing import read_receipt
+
+    path = tmp_path / "timing.jsonl"
+    native = {"clock": "sglang_scheduler_monotonic", "scheduled_s": 1200.0,
+              "first_token_s": 1200.1, "last_token_s": 1200.2}
+    samples = [
+        {"kind": "prefill", "ids": ["cold"], "cuda_ms": 3.0},
+        {"kind": "prefill", "ids": ["cold"], "cuda_ms": 3.25},
+        {"kind": "prefill", "ids": ["hot"], "cuda_ms": 2.0},
+        {"kind": "prefill", "ids": ["hot", "other"], "cuda_ms": 8.0},
+        {"kind": "completion", "id": "cold", "native_engine_timing": native, "prefill_batches": 2},
+        {"kind": "completion", "id": "other", "native_engine_timing": native, "prefill_batches": 1},
+        {"kind": "prefill", "ids": ["pending"], "cuda_ms": 4.0},
+        {"kind": "completion", "id": "pending", "native_engine_timing": native, "prefill_batches": 2},
+    ]
+    path.write_text("\n".join(json.dumps(row) for row in samples) + "\n")
+    rows = [{"id": "cold"}, {"id": "hot"}, {"id": "other"}, {"id": "missing"}, {"id": "pending"}]
+    read_receipt(path, rows)
+    assert rows == [
+        {"id": "cold", "native_engine_timing": native, "gpu_prefill_ms": 6.25},
+        {"id": "hot"}, {"id": "other", "native_engine_timing": native}, {"id": "missing"},
+        {"id": "pending", "native_engine_timing": native},
+    ]
+
+
+def test_vllm_native_clock_is_copied_before_empty_terminal_chunk(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    case = workloads.table_cases(3, "vllm-ar")[0]
+    monkeypatch.setattr(runtime, "read_video", lambda path, frames: ("video", {}))
+    shared = SimpleNamespace(scheduled_ts=11.0, first_token_ts=11.2, last_token_ts=11.2)
+
+    class Engine:
+        async def generate(self, prompt, sampling, request_id):
+            for last, tokens in [(11.2, [1]), (11.3, [2]), (99.0, [])]:
+                shared.last_token_ts = last
+                yield SimpleNamespace(prompt_token_ids=[6], outputs=[SimpleNamespace(token_ids=tokens)], metrics=shared)
+
+    adapter = runtime.AuditedVLLM(Engine(), {}, case, False, SimpleNamespace(convert_tokens_to_ids=lambda _: 6), {})
+
+    async def run():
+        async for _ in adapter.generate({"prompt": "video", "multi_modal_data": {"video": "a.mp4"}}, {}, "raw"):
+            pass
+
+    asyncio.run(run())
+    assert adapter.observed["raw"]["native_engine_timing"] == {
+        "clock": "vllm_engine_core_monotonic", "scheduled_s": 11.0, "first_token_s": 11.2, "last_token_s": 11.3,
+    }
