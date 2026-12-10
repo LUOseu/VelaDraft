@@ -4,11 +4,20 @@ from bisect import bisect_left
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+import os
 
 import torch
 
 
 _active_prefill_capture = ContextVar("vela_text_only_prefill_capture", default=None)
+TEXT_ONLY_PREFILL_ENV = "VELA_SGLANG_TEXT_ONLY_PREFILL"
+
+
+def text_only_prefill_enabled(environment=os.environ):
+    value = environment.get(TEXT_ONLY_PREFILL_ENV, "1")
+    if value not in ("0", "1"):
+        raise ValueError(f"{TEXT_ONLY_PREFILL_ENV} expects 0 or 1.")
+    return value == "1"
 
 
 def text_positions(start, end, visual_positions):

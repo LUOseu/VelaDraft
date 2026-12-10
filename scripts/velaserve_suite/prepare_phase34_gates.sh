@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Reuse the verified Sprint 3+4 probe drivers against this sprint's frozen source.
+set -euo pipefail
+root=$1
+prior=$2
+mkdir -p "$root/gates"
+if [[ ! -e "$root/gates/source" ]]; then
+    ln -s "$root/source" "$root/gates/source"
+fi
+for file in panel.py activate_stage_hooks.py phase2_stages.py kernel_benchmark.py phase1-target.csv \
+            prefill_envelopes.py summarize_video_gate.py; do
+    cp "$prior/$file" "$root/gates/$file"
+done
+python3 - "$prior/queue.sh" "$root/gates/queue.sh" "$root/gates" <<'PY'
+from pathlib import Path
+import sys
+import re
+
+prior, destination, root = sys.argv[1:]
+text = Path(prior).read_text()
+assert text.count("root=/tmp/vela_serve_v3/phase34\n") == 1
+text = text.replace("root=/tmp/vela_serve_v3/phase34\n", 'root="' + root + '"\n', 1)
+anchor = 'cd "$root"\nexec 9>'
+assert text.count(anchor) == 1
+text = text.replace(anchor, 'devices=("${VELA_GATE_GPU:?}")\n' + anchor, 1)
+text = re.sub(r'(?m)^(    (?:pids|used)=\$\(nvidia-smi .*?\))$', r'\1 || return 1', text)
+Path(destination).write_text(text)
+stage = Path(root) / "phase2_stages.py"
+source = stage.read_text()
+needle = '            current["step"] = batch.forward_iter\n'
+assert source.count(needle) == 1
+stage.write_text(source.replace(
+    needle, needle + '            if hasattr(self, "waiting_queue"):\n'
+    '                current["waiting_requests"] = len(self.waiting_queue)\n', 1,
+))
+PY
+bash -n "$root/gates/queue.sh"
+python3 "$root/gates/activate_stage_hooks.py"

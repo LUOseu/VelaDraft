@@ -581,6 +581,22 @@ def _atomic_link_checkpoint(source, path):
     tmp.replace(path)
 
 
+def _link_training_seed(source, path):
+    source = source.resolve(strict=True)
+    try:
+        _atomic_link_checkpoint(source, path)
+        return "hardlink"
+    except OSError as error:
+        if error.errno != EXDEV:
+            raise
+        # The guarded launcher validates the immutable source digest and can
+        # use a source on a different mount without allocating a second copy.
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.symlink_to(source)
+        tmp.replace(path)
+        return "symlink"
+
+
 def _reconcile_milestone_checkpoints(directory, committed_step):
     """Discard generated weights for updates that the resume state will replay."""
     for path in directory.glob("ckpt_step*.pt*"):
@@ -607,6 +623,8 @@ def _validate_args(args):
         raise ValueError("Use positive steps, anchors, branches and chunk rows, and a nonnegative save interval.")
     if getattr(args, "save_weights_only", False) and (args.resume or args.save_every):
         raise ValueError("--save-weights-only cannot be combined with --resume or a positive --save-every.")
+    if getattr(args, "link_initial_checkpoint", False) and not getattr(args, "save_weights_only", False):
+        raise ValueError("--link-initial-checkpoint requires --save-weights-only.")
     if args.stop_after is not None and not 1 <= args.stop_after <= args.steps:
         raise ValueError("--stop-after must lie inside the planned optimizer horizon.")
     budget = getattr(args, "time_budget_seconds", None)
@@ -1230,6 +1248,7 @@ def _run_locked(args, *, borrowed_visual=None):
     step, cursor, video_cursor = 0, 0, 0
     elapsed = 0.0
     clock_complete = True
+    initial_link = None
     directory.mkdir(parents=True, exist_ok=True)
     if saved is not None:
         step, cursor = saved["step"], saved["cursor"]
@@ -1256,7 +1275,9 @@ def _run_locked(args, *, borrowed_visual=None):
     else:
         write_json(args.run_dir / "contract.json", contract)
         write_json(args.run_dir / "config.json", cfg)
-        if weights_only and original.get("initialization", {}).get("mode") == "random":
+        if getattr(args, "link_initial_checkpoint", False):
+            initial_link = _link_training_seed(args.checkpoint, initial_checkpoint)
+        elif weights_only and original.get("initialization", {}).get("mode") == "random":
             try:
                 _atomic_link_checkpoint(args.checkpoint, initial_checkpoint)
             except OSError as error:
@@ -1521,6 +1542,7 @@ def _run_locked(args, *, borrowed_visual=None):
             **({"dflare_fusion": fusion} if fusion is not None else {}),
             "checkpoint_policy": checkpoint_policy,
             "checkpoint_bytes": checkpoint_bytes,
+            **({"initial_checkpoint_link": initial_link} if initial_link is not None else {}),
             "stopped_at": step,
             **_update_measurements(records),
             "completed_update_wall_seconds": elapsed,

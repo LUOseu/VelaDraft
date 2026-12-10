@@ -12,6 +12,7 @@ from .native_visual_kv import _sglang_pages, _sglang_slots
 ROUTE_ENV = "VELA_SGLANG_VISUAL_ROUTE"
 BACKEND_ENV = "VELA_SGLANG_VISUAL_ROUTE_BACKEND"
 FUSED_ROUTE_ENV = "VELA_SGLANG_VISUAL_ROUTE_FUSED"
+STATIC_ROUTE_ENV = "VELA_SGLANG_STATIC_ROUTE"
 _ROUTE_LOGIT_LIMIT = 8 * 1024 * 1024
 _PREFILL_VISUAL_CHUNK = 4096
 _COOLDOWN_MIN_ROUNDS = 8
@@ -186,7 +187,9 @@ def _visual_groups(lengths, max_rows):
 
 
 class NativeVisualRouter:
-    def __init__(self, route, layer, backend="torch", *, fused=False, measure_entropy=False):
+    def __init__(self, route, layer, backend="torch", *, fused=False, measure_entropy=False, static_route=False):
+        if static_route and route.summary is None:
+            raise ValueError(f"{STATIC_ROUTE_ENV} requires page-summary routing.")
         self.route = route
         self.layer = layer
         self.backend = backend
@@ -195,6 +198,7 @@ class NativeVisualRouter:
         self.fused_fallback_groups = 0
         self.measure_mass = False
         self.measure_entropy = measure_entropy
+        self.static_route = static_route
         self.batch_visual_mass = None
         self.pending = None
         self.calls = 0
@@ -389,11 +393,13 @@ class NativeVisualRouter:
             state = request.page_route
             if state is None and request.visual_positions:
                 request.route_query = query
-            elif state is not None and state.reference_query is not None and not cooldown:
+            elif state is not None and state.reference_query is not None and not cooldown and not self.static_route:
                 state.pending_ar_query = query
 
     @torch.no_grad()
     def commit_page_queries(self, requests, queries, counts):
+        if self.static_route:
+            return
         config = self.route.summary
         cooldown = self.route.hysteretic_cooldown
         refresh, compare, ema_rows = [], [], []
@@ -453,6 +459,7 @@ class NativeVisualRouter:
     def page_summary_stats(self):
         config = self.route.summary
         stats = {
+            "static_route": self.static_route,
             "summary_page_size": config.page_size,
             "summary_sink_tokens": config.sink_tokens,
             "refresh_rounds": config.refresh_rounds,

@@ -5,7 +5,11 @@ from types import SimpleNamespace as NS
 import torch
 
 from tests.test_sglang_worker import _Draft, _batch, _hidden, _Request, _vision_request
-from vlm_dflash.serving._sglang_prefill_capture import activate_prefill_capture, install_text_only_capture
+import pytest
+
+from vlm_dflash.serving._sglang_prefill_capture import (
+    TEXT_ONLY_PREFILL_ENV, activate_prefill_capture, install_text_only_capture, text_only_prefill_enabled,
+)
 from vlm_dflash.serving.sglang_worker import _AcceptedTextKV
 
 
@@ -17,6 +21,14 @@ class _Captures(list):
 class _Logits:
     def _get_pruned_states(self, hidden, before_norm, auxiliary, metadata):
         return auxiliary
+
+
+def test_text_only_prefill_ablation_is_explicit_and_defaults_to_enabled():
+    assert text_only_prefill_enabled({})
+    assert text_only_prefill_enabled({TEXT_ONLY_PREFILL_ENV: "1"})
+    assert not text_only_prefill_enabled({TEXT_ONLY_PREFILL_ENV: "0"})
+    with pytest.raises(ValueError, match=TEXT_ONLY_PREFILL_ENV):
+        text_only_prefill_enabled({TEXT_ONLY_PREFILL_ENV: "invalid"})
 
 
 def test_compact_capture_keeps_only_text_rows_without_changing_draft_kv():

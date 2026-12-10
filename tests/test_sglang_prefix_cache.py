@@ -25,15 +25,18 @@ def _request(row, suffix, *, label=b"x" * 32, salt="reader"):
     return request
 
 
-def test_shared_video_prefix_restores_leased_text_and_reroutes_new_question():
-    cache = _AcceptedTextKV(_Draft(), prefix_cache=_VelaPrefixCache(4, 2**24), pool_capacity=32)
+@pytest.mark.parametrize("static", [False, True])
+def test_shared_video_prefix_restores_leased_text_and_reroutes_new_question(static):
+    cache = _AcceptedTextKV(
+        _Draft(), prefix_cache=_VelaPrefixCache(4, 2**24, static_route=static), pool_capacity=32,
+    )
     first = _request(1, [7, 8, 9])
     second = _request(2, [7, 18, 19, 20])
     shared = 32770
     for request in (first, second):
         assert cache.prefix_cache.prepare_request(request)
     route = VisualRoute.parse("page-summary:16:0:32:8:0.8")
-    router = NativeVisualRouter(route, 0)
+    router = NativeVisualRouter(route, 0, static_route=static)
     router.scale = 1.0
     runner = _target_runner()
     size = 32784
@@ -53,6 +56,8 @@ def test_shared_video_prefix_restores_leased_text_and_reroutes_new_question():
     router.prefill_page_summaries(runner, original, [first_entry], [torch.tensor([[1.0, 0.0]])])
     first_route = first_entry.page_route
     cache.remember_prefix(first, first_entry)
+    if static:
+        router.commit_page_queries([first_entry], torch.tensor([[[-1.0, 0.0]]]), [1])
     old_chunk = first_entry.chunks[0]
     cache.release_finished(first.rid)
     assert cache.prefix_cache.match(second, shared, page_size=1)[0] == shared
@@ -72,9 +77,13 @@ def test_shared_video_prefix_restores_leased_text_and_reroutes_new_question():
     router.prefill_page_summaries(runner, warm, [restored], [torch.tensor([[-1.0, 0.0]])])
     assert router.summary_builds == 1
     selected = router.select_batch(runner, warm, [restored])[0]
-    assert not torch.equal(selected, first_route.selected)
     assert not restored.page_route.needs_prefill_query
-    assert torch.equal(restored.page_route.reference_query, torch.tensor([[-1.0, 0.0]]))
+    if static:
+        assert torch.equal(selected, first_route.selected)
+        assert router.calls == 1
+    else:
+        assert not torch.equal(selected, first_route.selected)
+        assert torch.equal(restored.page_route.reference_query, torch.tensor([[-1.0, 0.0]]))
 
 
 def test_mismatched_media_and_namespace_fail_closed_without_allocating_draft_rows():
@@ -91,6 +100,24 @@ def test_mismatched_media_and_namespace_fail_closed_without_allocating_draft_row
         assert cache.prefix_cache.prepare_request(other)
         assert cache.prefix_cache.match(other, 32770, page_size=1) == (0, None)
         assert other not in cache.requests
+
+
+def test_native_skip_insert_cannot_overwrite_shared_draft_prefix():
+    accepted = _AcceptedTextKV(_Draft(), prefix_cache=_VelaPrefixCache(2, 2**24))
+    first, overridden = _request(1, [7, 8, 9]), _request(2, [7, 8, 9])
+    for request, hidden in ((first, [1, 7, 8, 9]), (overridden, [2, 6, 7, 8])):
+        batch = _batch([request], [len(request.origin_input_ids)], prefixes=[0])
+        plan = accepted.prefill_capture(batch)
+        accepted.prefill(batch, _hidden(hidden), plan.native_rows, capture=plan)
+        accepted.prefix_cache.prepare_request(request)
+        if request is overridden:
+            # Native allocators can set this after the first side-cache probe.
+            request.skip_radix_cache_insert = True
+        accepted.remember_prefix(request, accepted.requests[request])
+    length, remembered = accepted.prefix_cache.match(first, 32770, page_size=1)
+    assert length == 32770
+    assert remembered.chunks[0] is accepted.requests[first].chunks[0]
+    assert accepted.prefix_cache.match(overridden, 32770, page_size=1) == (0, None)
 
 
 def _native_prefix(length):

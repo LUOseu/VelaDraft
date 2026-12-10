@@ -917,6 +917,8 @@ def build_parser() -> argparse.ArgumentParser:
     opd.add_argument("--resume", action="store_true")
     opd.add_argument("--save-weights-only", action="store_true",
                      help="Save evaluation and warm-start weights with their training journal")
+    opd.add_argument("--link-initial-checkpoint", action="store_true",
+                     help="Reference the immutable starting checkpoint instead of copying it in a weights-only run")
     opd.add_argument(
         "--save-every", default=0, type=int, help="Periodic resume-state interval in optimizer updates"
     )

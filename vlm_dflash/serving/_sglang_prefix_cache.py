@@ -69,6 +69,7 @@ class _PrefixSnapshot:
     visual_positions: tuple[int, ...]
     rope_delta: int
     selection: object | None
+    frozen_pages: torch.Tensor | None
     text_tokens: int
     bytes: int
 
@@ -76,25 +77,30 @@ class _PrefixSnapshot:
 class _VelaPrefixCache:
     """Own immutable text-chunk leases and route metadata, while RadixAttention owns target KV."""
 
-    def __init__(self, entries, max_bytes, max_text_tokens=None):
+    def __init__(self, entries, max_bytes, max_text_tokens=None, *, static_route=False):
         if entries < 1 or max_bytes < 1:
             raise ValueError("VelaServe prefix limits must be positive.")
         self.entries, self.max_bytes, self.max_text_tokens = entries, max_bytes, max_text_tokens
+        self.static_route = static_route
         self.snapshots = OrderedDict()
         self.bytes = self.text_tokens = self.hits = self.misses = self.evictions = 0
 
     @classmethod
-    def from_environment(cls, environment, pool):
+    def from_environment(cls, environment, pool, *, static_route=False):
         entries = int(environment.get(PREFIX_ENTRIES_ENV, 0))
         if entries < 0:
             raise ValueError(f"{PREFIX_ENTRIES_ENV} must be nonnegative.")
         if not entries:
             return None
         return cls(entries, int(environment.get(PREFIX_BYTES_ENV, _DEFAULT_BYTES)),
-                   None if pool is None else pool.capacity // 2)
+                   None if pool is None else pool.capacity // 2, static_route=static_route)
 
     def prepare_request(self, request):
         """Bind the native radix namespace to the visual payload, once before admission."""
+        # Native can opt a request out after its first probe. In particular
+        # embedding overrides may share token IDs while producing different K/V.
+        if getattr(request, "skip_radix_cache_insert", False):
+            return False
         if hasattr(request, "_vela_prefix_identity_valid"):
             return request._vela_prefix_identity_valid
         try:
@@ -138,6 +144,7 @@ class _VelaPrefixCache:
         if visual_positions and visual_positions[-1] >= entry.prefix_len:
             return
         selection = None if entry.page_route is None else entry.page_route.selection
+        frozen_pages = entry.page_route.selected if self.static_route and selection is not None else None
         chunks = tuple(entry.chunks)
         lease_owners = tuple(entry.lease_owners)
         # Every tensor lease owns a token range; count ranges instead of the
@@ -148,6 +155,8 @@ class _VelaPrefixCache:
             tensor.numel() * tensor.element_size()
             for tensor in (getattr(selection, field.name) for field in fields(selection))
         )
+        if frozen_pages is not None:
+            summary_bytes += frozen_pages.numel() * frozen_pages.element_size()
         footprint = chunk_bytes + summary_bytes + len(key[-1]) + 40 * len(visual_positions)
         if (footprint > self.max_bytes
                 or (self.max_text_tokens is not None and chunk_tokens > self.max_text_tokens)):
@@ -156,7 +165,7 @@ class _VelaPrefixCache:
             self._remove(key)
         self.snapshots[key] = _PrefixSnapshot(
             entry.prefix_len, chunks, lease_owners, visual_positions, entry.rope_delta,
-            selection, chunk_tokens, footprint,
+            selection, frozen_pages, chunk_tokens, footprint,
         )
         self.bytes += footprint
         self.text_tokens += chunk_tokens

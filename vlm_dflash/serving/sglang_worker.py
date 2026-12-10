@@ -22,7 +22,8 @@ from ._sglang_prefix_cache import (
     PREFIX_BYTES_ENV, PREFIX_ENTRIES_ENV, _VelaPrefixCache, prepare_prefix_match, retain_admitted_prefix,
 )
 from ._sglang_prefill_capture import (
-    activate_prefill_capture, active_prefill_capture, build_prefill_capture, install_text_only_capture, text_positions,
+    activate_prefill_capture, active_prefill_capture, build_prefill_capture, install_text_only_capture,
+    text_only_prefill_enabled, text_positions,
 )
 from ._sglang_proposal_graph import ProposalGraph, ProposalGraphConfig, attend_packed_local, page_storage_signature
 from ._sglang_splitkv_verify import install_native_splitkv, splitkv_requested
@@ -36,7 +37,7 @@ from ._sglang_verify_budget import (
     accept_verified_prefix, verification_policy,
 )
 from ._sglang_visual_route import (
-    BACKEND_ENV, FUSED_ROUTE_ENV, ROUTE_ENV, NativeVisualRouter, PageRouteState, VisualRoute,
+    BACKEND_ENV, FUSED_ROUTE_ENV, ROUTE_ENV, STATIC_ROUTE_ENV, NativeVisualRouter, PageRouteState, VisualRoute,
 )
 from .native_visual_kv import NativeVisualRound, borrow_sglang_visual_round
 
@@ -248,8 +249,10 @@ class _AcceptedTextKV:
         if remaining:
             raise RuntimeError("VelaServe cached draft prefix did not cover its text rows.")
         if snapshot.selection is not None and entry.visual_positions[-1] < start:
+            selected = snapshot.frozen_pages
             entry.page_route = PageRouteState(
-                snapshot.selection, snapshot.selection.fixed, None, needs_prefill_query=True,
+                snapshot.selection, snapshot.selection.fixed if selected is None else selected,
+                None, needs_prefill_query=selected is None,
             )
         self.prefix_cache.hits += 1
         return entry
@@ -723,8 +726,14 @@ class _VelaWorker:
         )
         self._vela_configure(layers)
         if not memory.disable_radix_cache:
-            self._vela_text.prefix_cache = _VelaPrefixCache.from_environment(os.environ, self._vela_text.pool)
-        self._vela_compact_prefill_capture = get_exec().graph.cuda_graph_config.prefill.backend == "disabled"
+            self._vela_text.prefix_cache = _VelaPrefixCache.from_environment(
+                os.environ, self._vela_text.pool, static_route=self._vela_static_route,
+            )
+        if self._vela_static_route and self._vela_text.prefix_cache is None:
+            raise ValueError(f"{STATIC_ROUTE_ENV} requires the borrowed RadixAttention prefix cache.")
+        self._vela_compact_prefill_capture = (
+            text_only_prefill_enabled() and get_exec().graph.cuda_graph_config.prefill.backend == "disabled"
+        )
         if self._vela_compact_prefill_capture:
             from sglang.srt.layers.aux_hidden_states import AuxHiddenStateList
 
@@ -780,6 +789,7 @@ class _VelaWorker:
             self._vela_router = NativeVisualRouter(
                 route, layer_id, self._vela_route_backend, fused=self._vela_fused_route,
                 measure_entropy=self._vela_verify_budget is not None and self._vela_verify_budget.visual_entropy,
+                static_route=self._vela_static_route,
             )
             self._vela_router.install(
                 target.model.layers[layer_id].self_attn,
@@ -811,6 +821,9 @@ class _VelaWorker:
             widths, compact_graph, decode_replay=self._vela_decode_replay is not None,
         )
         self._vela_route = VisualRoute.parse(os.environ.get(ROUTE_ENV))
+        self._vela_static_route = _roofline_option_enabled(STATIC_ROUTE_ENV)
+        if self._vela_static_route and (self._vela_route is None or self._vela_route.summary is None):
+            raise ValueError(f"{STATIC_ROUTE_ENV} requires page-summary routing.")
         if entropy and (self._vela_route is None or self._vela_route.summary is None):
             raise ValueError("Roofline visual entropy requires page-summary routing.")
         self._vela_route_backend = os.environ.get(BACKEND_ENV, "torch")
