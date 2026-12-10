@@ -8,6 +8,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -32,6 +33,7 @@ def build_parser():
     p.add_argument("--timeout", type=float, default=900)
     p.add_argument("--stage-timing", action="store_true",
                    help="Enable the optional SGLang scheduler stage overlay shipped by the campaign launcher.")
+    p.add_argument("--profile-frames", type=int, help=argparse.SUPPRESS)
     return p
 
 
@@ -60,7 +62,37 @@ def make_report(args, cases, assets):
     }
 
 
+def run_isolated_profiles(argv, profiles, report, output, save):
+    """Keep each native engine's metrics registry and process tree isolated."""
+    report["profiles"] = []
+    for profile in profiles:
+        frames = profile[0].frames
+        directory = output.parent / ".profiles" / output.stem / str(frames)
+        receipt = directory / output.name
+        command = [sys.executable, str(Path(__file__).resolve()), *argv,
+                   "--output-dir", str(directory), "--profile-frames", str(frames)]
+        completed = subprocess.run(command, check=False)
+        result = json.loads(receipt.read_text()) if receipt.is_file() else {}
+        expected = [case.to_dict() for case in profile]
+        if result and (result.get("table") != report["table"] or result.get("arm") != report["arm"]
+                       or result.get("workloads") != expected):
+            raise ValueError(f"Profile receipt does not match its workload: {receipt}")
+        report["profiles"].append({"frames": frames, "receipt": str(receipt), "returncode": completed.returncode,
+                                   "status": result.get("status")})
+        if result.get("device") is not None and report.setdefault("device", result["device"]) != result["device"]:
+            raise ValueError("Isolated profiles ran on different CUDA devices.")
+        for key in ("cases", "configurations"):
+            report[key].extend(result.get(key, ()))
+        if completed.returncode or result.get("status") != "complete":
+            report.setdefault("profile_failures", []).append({"frames": frames,
+                "workload_ids": [case.id for case in profile], "returncode": completed.returncode,
+                "error": result.get("error"), "details": result.get("profile_failures"),
+            })
+        save(output, report)
+
+
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.manifest:
@@ -71,6 +103,10 @@ def main(argv=None):
     if args.timeout <= 0:
         parser.error("--timeout must be positive.")
     cases = table_cases(args.table, args.arm, image_count=args.image_count)
+    if args.profile_frames is not None:
+        cases = [case for case in cases if case.frames == args.profile_frames]
+        if not cases:
+            parser.error("The selected video geometry is outside this arm's workload.")
     from scripts.velaserve_suite import runtime
     from vlm_dflash.eval.native import save
 
@@ -101,18 +137,21 @@ def main(argv=None):
             report["configurations"].append({"frames": profile[0].frames, "engine": opts, "environment": env})
         save(output, report)
         return
-    from transformers import AutoProcessor
-
-    from torch import cuda
-    if not cuda.is_available() or cuda.device_count() != 1:
-        raise RuntimeError("Expose exactly one guarded CUDA device before launching a campaign arm.")
-    report["device"] = {"name": cuda.get_device_name(0), "uuid": str(cuda.get_device_properties(0).uuid),
-                        "visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES")}
     report["status"] = "running"
     save(output, report)
     try:
-        processor = AutoProcessor.from_pretrained(args.target, local_files_only=True)
-        for profile in profiles:
+        if len(profiles) > 1:
+            run_isolated_profiles(argv, profiles, report, output, save)
+        else:
+            from torch import cuda
+            from transformers import AutoProcessor
+
+            if not cuda.is_available() or cuda.device_count() != 1:
+                raise RuntimeError("Expose exactly one guarded CUDA device before launching a campaign arm.")
+            report["device"] = {"name": cuda.get_device_name(0), "uuid": str(cuda.get_device_properties(0).uuid),
+                                "visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES")}
+            processor = AutoProcessor.from_pretrained(args.target, local_files_only=True)
+            profile, = profiles
             maximum = max(case.concurrency for case in profile)
             try:
                 if args.arm == "vllm-ar":

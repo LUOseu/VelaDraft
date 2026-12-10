@@ -8,7 +8,40 @@ import sys
 import pytest
 from PIL import Image
 
-from scripts.velaserve_suite import runtime, workloads
+from scripts.velaserve_suite import run_suite, runtime, workloads
+
+
+def test_native_video_profiles_use_fresh_processes_and_keep_receipts(tmp_path, monkeypatch):
+    cases = workloads.table_cases(2, "triton-ar")
+    frames = (256, 512, 1024)
+    profiles = [[c for c in cases if c.frames == frame] for frame in frames]
+    calls = []
+
+    def subprocess_run(command, *, check):
+        assert not check
+        directory = Path(command[-3])
+        frame = int(command[-1])
+        assert command[-2] == "--profile-frames"
+        calls.append(frame)
+        if frame == 512:
+            return subprocess.CompletedProcess(command, 1)
+        workloads = [c.to_dict() for c in cases if c.frames == frame]
+        directory.mkdir(parents=True)
+        (directory / "table2-triton-ar.json").write_text(json.dumps({
+            "table": 2, "arm": "triton-ar", "status": "complete", "workloads": workloads,
+            "device": {"uuid": "test-gpu"}, "cases": [{"workload": row} for row in workloads],
+        }))
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(run_suite.subprocess, "run", subprocess_run)
+    report = {"table": 2, "arm": "triton-ar", "cases": [], "configurations": []}
+    output = tmp_path / "table2-triton-ar.json"
+    run_suite.run_isolated_profiles(["--table", "2", "--arm", "triton-ar"], profiles, report, output,
+                                    lambda path, data: path.write_text(json.dumps(data)))
+    assert calls == list(frames)
+    assert len(report["cases"]) == 4 and len(report["profiles"]) == 3
+    assert report["profile_failures"][0]["workload_ids"] == ["video-32768-c1"]
+    assert json.loads(output.read_text())["device"] == {"uuid": "test-gpu"}
 
 
 def test_manifest_runs_every_requested_arm_and_case():
