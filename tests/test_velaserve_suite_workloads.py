@@ -266,6 +266,15 @@ def test_sglang_image_arms_keep_the_image_admission_profile(arm, native_paths):
     assert set(plan["mm_process_config"]) == {"image"}
 
 
+def test_roofline_calibration_reaches_the_native_worker(tmp_path, native_paths):
+    calibration = tmp_path / "draft-cost.json"
+    calibration.write_text('{"draft_ms": 5.70825, "draft_ms_per_request": 0.48517}')
+    case = workloads.table_cases(1, "vela-triton")[3]
+    _, env = runtime.backend_settings(case, "vela-triton", *native_paths, 64, roofline_config=calibration)
+    assert env["VELA_SGLANG_VERIFY_ROOFLINE_2D"] == "1"
+    assert env["VELA_SGLANG_VERIFY_ROOFLINE_2D_CONFIG"] == str(calibration.resolve())
+
+
 def test_output_audit_catches_post_eos_and_reports_grounded_qa_results():
     class Tokenizer:
         all_special_ids = [1, 2]

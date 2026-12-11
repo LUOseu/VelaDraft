@@ -87,7 +87,7 @@ def dimensions(case):
     return context[case.visual_tokens] if case.modality == "video" else 4096
 
 
-def backend_settings(case, arm, target, checkpoint, projected, maximum):
+def backend_settings(case, arm, target, checkpoint, projected, maximum, *, roofline_config=None):
     """Resolve native options without instantiating a model or initializing CUDA."""
     apc = case.table == 3
     graph_sizes = [size for size in GRAPH_SIZES if size <= maximum]
@@ -121,7 +121,7 @@ def backend_settings(case, arm, target, checkpoint, projected, maximum):
         video_mme=True if case.modality == "video" else None,
         video_frames=case.frames, video_height=HEIGHT, video_width=WIDTH,
         target_graph=True, visual_target_layers=None, speculative_tokens=7 if arm_name != "ar" else None,
-        verify_calibrated_policy=None, verify_roofline_2d=controller, verify_roofline_2d_config=None,
+        verify_calibrated_policy=None, verify_roofline_2d=controller, verify_roofline_2d_config=roofline_config,
         compact_target_graph_batches=compact if controller and attention == "triton" else None,
         visual_route=ROUTE if borrowed and arm != "vela-no-route" else None,
         proposal_graph_batches=graph_sizes if borrowed else None,
@@ -480,7 +480,8 @@ def run_sglang(args, cases, assets, processor, report, output, maximum):
     import sglang
 
     case = cases[0]
-    settings, environment = backend_settings(case, args.arm, args.target, args.checkpoint, args.projected, maximum)
+    settings, environment = backend_settings(case, args.arm, args.target, args.checkpoint, args.projected, maximum,
+                                             roofline_config=args.roofline_config)
     stage = output.with_name(output.stem + f"-stages-{case.frames or 'image'}.jsonl")
     environment["VELA_PHASE2_STAGE_PATH"] = str(stage) if args.stage_timing else None
     native_timing = stage.with_name(stage.stem + "-native.jsonl") if args.stage_timing else None

@@ -100,6 +100,7 @@ def build_parser():
     p.add_argument("--campaign-root", type=Path, default=CAMPAIGN_DEFAULT)
     p.add_argument("--target", type=Path)
     p.add_argument("--checkpoint", type=Path, help="Prepared SGLang native VelaServe export directory.")
+    p.add_argument("--roofline-config", type=Path, help="Explicit 2D Roofline calibration for the VelaServe image sweep.")
     p.add_argument("--projected", type=Path, help="Prepared SGLang native Projected DFlash export directory.")
     p.add_argument("--videos", type=Path)
     p.add_argument("--video-annotations", type=Path)
@@ -131,6 +132,7 @@ def make_report(args, cases, assets):
             "run_suite.py", "workloads.py", "runtime.py",
         )},
         "target_config_sha256": digest(args.target / "config.json"),
+        "roofline_cost_sha256": digest(args.roofline_config) if args.roofline_config is not None else None,
         "cases": [], "configurations": [],
     }
 
@@ -161,7 +163,9 @@ def run_isolated_profiles(argv, profiles, report, output, save, *, expected_conf
             raise ValueError(f"Profile receipt does not match its workload: {receipt}")
         if reused:
             if (result.get("status") != "complete" or
-                    any(report.get(key) != result.get(key) for key in ("assets", "target_config_sha256", "sampling"))):
+                    any(report.get(key) != result.get(key) for key in (
+                        "assets", "target_config_sha256", "sampling", "roofline_cost_sha256",
+                    ))):
                 raise ValueError(f"Reuse requires a complete profile with identical inputs: {receipt}")
             if expected_configs is not None:
                 engine, environment = expected_configs[frames]
@@ -195,6 +199,8 @@ def main(argv=None):
         return
     if args.table is None or args.arm is None:
         parser.error("--table and --arm are required unless --manifest is used.")
+    if args.roofline_config is not None and (args.table, args.arm) != (1, "vela-triton"):
+        parser.error("--roofline-config requires the Table 1 VelaServe Triton arm.")
     args.timeout = request_timeout(args.table, args.timeout)
     if args.timeout <= 0:
         parser.error("--timeout must be positive.")
@@ -229,7 +235,8 @@ def main(argv=None):
     if args.plan_only:
         for profile in profiles:
             opts, env = runtime.backend_settings(profile[0], args.arm, args.target, args.checkpoint, args.projected,
-                                                 max(case.concurrency for case in profile))
+                                                 max(case.concurrency for case in profile),
+                                                 roofline_config=args.roofline_config)
             report["configurations"].append({"frames": profile[0].frames, "engine": opts, "environment": env})
         save(output, report)
         return
@@ -239,7 +246,8 @@ def main(argv=None):
         if len(profiles) > 1:
             configs = {
                 profile[0].frames: runtime.backend_settings(profile[0], args.arm, args.target, args.checkpoint,
-                                                           args.projected, max(case.concurrency for case in profile))
+                                                           args.projected, max(case.concurrency for case in profile),
+                                                           roofline_config=args.roofline_config)
                 for profile in profiles
             }
             run_isolated_profiles(argv, profiles, report, output, save, expected_configs=configs)
