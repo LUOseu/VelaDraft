@@ -1,5 +1,7 @@
 # VelaServe V3
 
+See the [A800 benchmark guide](velaserve-a800.md) for the separate 80 GB PCIe campaign and its extended video workload.
+
 VelaServe is a native SGLang worker for greedy multimodal DFlash serving. A PAVB draft reads image and video K/V from the target's resident pages and owns its text K/V. VelaRoute selects the visual pages for each round, and the 2D Roofline scheduler chooses how many draft tokens the target should verify. SGLang owns target execution, acceptance, and cache commit. [Worker](../vlm_dflash/serving/sglang_worker.py)
 
 ## Prepare a checkpoint

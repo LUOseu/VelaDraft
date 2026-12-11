@@ -29,3 +29,15 @@ The A800 80 GB PCIe and SXM boards are rated at **1,935** and **2,039 GB/s** res
 The CPU preflight validates the planned context, per-video geometry, chunk limits, package and native linkage contracts, and both memory-fraction configurations. The native serving tests use the installed runtime dependencies. The broad repository suite can use the repository-tested CPU PyTorch and Hugging Face packages with `--test-dependencies`. On memory-constrained containers the preflight runs all test files in sequential groups and isolates the multiprocess fixtures. Actual GPU memory admission, CUDA graph capture, and attained throughput are established by the GPU campaign.
 
 On the PCIe deployment, FlashInfer 0.7.2 compiled its SM80 extension with the coherent system CUDA 12.8 toolkit. The launcher's `cuda-toolchain.sh` selected that compiler and its matching headers. Ninja came from the existing SGLang environment. The same script adds FlashInfer's bundled CCCL include paths for SGLang's sampling JIT. PyTorch and vLLM kept their pinned CUDA 13 builds.
+
+## Measured PCIe kernels
+
+These medians use 50 CUDA-event graph replays per operator. Triton decode has one query row per request, and the other operators have eight. The full grid covers 32K, 64K, and 128K prefixes at physical batch sizes 1, 4, and 8.
+
+| Prefix | Batch | VelaVerify (µs) | Triton decode W1 (µs) | Triton extend (µs) | FlashInfer FA2 (µs) | vLLM paged FA2 (µs) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 32,768 | 1 | 118.784 | 258.048 | 2753.536 | 100.352 | 804.864 |
+| 65,536 | 8 | 1521.664 | 1228.800 | 16659.456 | 1222.144 | 4262.912 |
+| 131,072 | 8 | 3023.872 | 2447.360 | 33386.496 | 2404.352 | 8623.104 |
+
+VelaVerify reached **1,420.44 effective GB/s** at 128K and batch 8, or **73.41%** of the rated **1,935 GB/s**. Effective bandwidth divides the unique visible K/V payload by replay time. The page-envelope kernel matched the gathered BF16 reference in all 16 cases and measured **2.61–4.87×** speedups against it on the A800.
