@@ -95,4 +95,4 @@ Native service is measured from scheduling to the last output token. Each contex
 | VelaServe dynamic route | 14 / 24 | 161.19 | 309.20 | 10.51 |
 | VelaServe static route | 14 / 24 | 200.91 | 283.53 | 6.02 |
 
-Warm prefix fractions across the four arms ranged from 99.424% to 99.997%. Both VelaServe arms reported zero draft visual KV bytes. Each VelaServe arm had one burst above 5 ms queue p99. The official panel uses short answers, so the analytical panel provides the longer decode comparison.
+Warm prefix fractions across the four arms ranged from 99.424% to 99.997%. Both VelaServe arms reported zero draft visual KV bytes. Dynamic routing used three or four distinct final page selections across the four turns of each clip and context. Static routing used one. Each VelaServe arm had one burst above 5 ms queue p99. The official panel uses short answers, so the analytical panel provides the longer decode comparison.
