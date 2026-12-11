@@ -99,7 +99,7 @@ VelaVerify shares each causal prefix tile across grouped query rows and merges s
 
 PAVB keeps a shared attention normalization across local text and borrowed visual values, then applies the learned bridge to the visual contribution. The router builds page envelopes from the target cache, and its tensor views follow each request's current page mapping. The target still stores its own image and video K/V, alongside the draft's text storage and route metadata. [PAVB](../vlm_dflash/serving/_sglang_pavb_model.py) · [Router](../vlm_dflash/serving/_sglang_visual_route.py) · [Visual KV bindings](../vlm_dflash/serving/native_visual_kv.py)
 
-When the prefix cache is enabled, the tokenizer hashes the processed visual tensors, prompt offsets, and multimodal position metadata on a bounded worker pool before sending the request to the scheduler. The scheduler reads the certificate, binds it to the caller's Radix cache namespace, and uses the exact token prefix to locate a side-cache entry. Requests without a verified certificate bypass shared prefix reuse. Cached side entries hold text K/V and visual page summaries while the target retains the visual pages. [Tokenizer certificate](../vlm_dflash/serving/_sglang_mm_identity.py) · [Prefix cache](../vlm_dflash/serving/_sglang_prefix_cache.py)
+When the prefix cache is enabled, the tokenizer hashes the processed visual tensors, prompt offsets, and multimodal position metadata on a bounded worker pool before sending the request to the scheduler. For eligible CPU tensors and arrays, it also derives SGLang's native pad hash from those same bytes. The scheduler reads the certificate, binds it to the caller's Radix cache namespace, and uses the exact token prefix to locate a side-cache entry. Requests without a verified certificate bypass shared prefix reuse. Cached side entries hold text K/V and visual page summaries while the target retains the visual pages. [Tokenizer certificate](../vlm_dflash/serving/_sglang_mm_identity.py) · [Prefix cache](../vlm_dflash/serving/_sglang_prefix_cache.py)
 
 To reuse a dialogue prefix, set `disable_radix_cache=False` in the engine and `VELA_SGLANG_PREFIX_CACHE_ENTRIES=16` in the environment. Send turns as requests with the complete shared history and the same media identity. The side cache validates the native prefix against text and multimodal identity, then restores draft text and route metadata. When the snapshot is missing, the worker rematches the longest usable prefix before prefill. For a native reference client that records the media digest and cache salt, see the campaign harness. [Prefix cache](../vlm_dflash/serving/_sglang_prefix_cache.py) · [Dialogue harness](../scripts/velaserve_suite/runtime.py)
 
@@ -186,6 +186,17 @@ Content tokens per second for 96 matched held-out images at each concurrency on 
 
 The refreshed C=32 and C=64 cases recorded zero periodic full-width probes at physical batch sizes of 32 or larger. Their throughput reached 95.14% and 91.91% of Triton AR, and 103.21% and 106.34% of Projected DFlash. The C=1 rerun made the same number of exact-AR and full-width decisions as the prior primary run. Its rate is a repeat measurement of the same width policy.
 
+In a separate sweep, the archived A6000 cost fit with feasible probing measured 46.56, 234.29, and 271.54 tok/s at C=1, C=32, and C=64. At C=64 it reached 96.71% of Triton AR. The primary comparison keeps the default cost model across the entire sweep.
+
+To reproduce the optional calibration, pass this JSON file with `VELA_SGLANG_VERIFY_ROOFLINE_2D_CONFIG`.
+
+```json
+{
+  "draft_ms": 5.708250741163889,
+  "draft_ms_per_request": 0.4851690689722697
+}
+```
+
 ### Isolated real-video decode throughput
 
 These are median per-request native decode rates in tokens per second across four Video-MME clips. Each arm ran separately on one A6000. All 96 measured requests carry ordered native scheduler timing.
@@ -199,62 +210,38 @@ These are median per-request native decode rates in tokens per second across fou
 
 At 32K C=1, median client TTFT was 15.22 s for vLLM AR, 34.35 s for VelaServe FlashInfer, and 46.13 s for VelaServe Triton. The two VelaServe arms allocated 114,064 target K/V slots each. Projected DFlash allocated 106,768.
 
-Use `python scripts/velaserve_suite/run_suite.py --manifest` to list the exact arms and workloads. The same runner accepts `--table`, `--arm`, and `--plan-only` with the local asset paths. Aggregate the collected receipts with `python scripts/velaserve_suite/aggregate.py RAW_DIR OUT_DIR --manifest MANIFEST_JSON`. [Runner options](../scripts/velaserve_suite/run_suite.py) · [Aggregator](../scripts/velaserve_suite/aggregate.py)
+### Official shared-prefix video QA
+
+The values below take the largest singleton queue p99 across the two clips at each context length.
+
+| Arm | Visual tokens | Archived queue p99 (ms) | Tokenizer-owned hashing queue p99 (ms) |
+| --- | ---: | ---: | ---: |
+| VelaServe Triton | 16,384 | 243.704 | 1.584 |
+| VelaServe Triton | 32,768 | 502.087 | 1.993 |
+| Static route | 16,384 | 240.332 | 1.424 |
+| Static route | 32,768 | 478.598 | 2.018 |
+
+Both VelaServe arms scored 14/24 and reused 99.424–99.887% of prompt tokens on warm turns, with 0 bytes of draft visual K/V. Dynamic routing selected 3–4 distinct visual page digests per clip and length. The static route selected one. Four-request burst queue p99 ranged from 0.923 to 163.165 ms across the two arms and visual lengths.
+
+### Analytical shared-prefix dialogue
+
+Each rate is the median across six single-request warm turns at the given length. The four arms produced 128 responses, each with at least 64 content tokens.
+
+| Arm | 16K native decode (tok/s) | 32K native decode (tok/s) | 16K native service (ms) | 32K native service (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Triton AR | 32.568 | 27.578 | 3566.125 | 4302.071 |
+| vLLM AR | 35.957 | 31.693 | 3312.361 | 3819.667 |
+| VelaServe Triton | 45.918 | 40.166 | 2766.429 | 3238.776 |
+| Static route | 47.111 | 39.881 | 2613.877 | 3167.607 |
+
+At 32K, median warm-turn client E2E was 9.639 s for vLLM AR, 13.955 s for static routing, 14.428 s for VelaServe Triton, and 14.709 s for Triton AR.
+
+Use `python scripts/velaserve_suite/run_suite.py --manifest --include-analytical` to list the exact arms and workloads. The same runner accepts `--table`, `--arm`, and `--plan-only` with the local asset paths. Aggregate the collected receipts with `python scripts/velaserve_suite/aggregate.py RAW_DIR OUT_DIR --manifest MANIFEST_JSON`. [Runner options](../scripts/velaserve_suite/run_suite.py) · [Aggregator](../scripts/velaserve_suite/aggregate.py)
 
 <!-- PHASE6_RESULTS_START -->
-The flagship run used one A6000 per arm, Qwen3-VL-8B-Instruct, and the verified formal-g0 draft. It resolved **181 workload cases across 22 table-arm runs**. **176 completed**, and five 64K cases recorded CUDA memory limits. The vLLM video sweep covered 16K and 32K. Each workload cell was measured once.
-
-### Image concurrency
-
-Output throughput counts content tokens per second across 96 natural-EOS requests, with a 128-token maximum.
-
-| Concurrency | Triton AR | FlashInfer AR | vLLM 0.22.1 | Projected DFlash | VelaServe |
-| --- | --- | --- | --- | --- | --- |
-| 1 | 31.94 | 32.34 | 38.02 | 48.70 | 44.61 |
-| 4 | 95.58 | 93.06 | 123.04 | 120.61 | 114.63 |
-| 8 | 145.41 | 145.48 | 198.25 | 168.80 | 156.94 |
-| 16 | 202.88 | 200.49 | 283.66 | 218.50 | 205.07 |
-| 32 | 252.93 | 261.03 | 357.47 | 233.15 | 226.53 |
-| 64 | 280.77 | 283.35 | 391.56 | 242.69 | 246.30 |
-
-The C=16 retry used compact CUDA replay after the packed-query fix. At C=32 and C=64, the default controller ran **134** and **111** width-1 rounds, all on native CUDA graphs. The optional measured draft-cost calibration at the same checkpoint yielded **233.33 tok/s** at C=32 and **253.14 tok/s** at C=64. It reduced C=16 throughput from 205.07 to 195.61 tok/s. The primary table uses the default cost model.
-
-For a calibrated deployment, pass the JSON cost model using `VELA_SGLANG_VERIFY_ROOFLINE_2D_CONFIG` together with `VELA_SGLANG_VERIFY_ROOFLINE_2D=1`. The evaluated JSON was:
-
-```json
-{
-  "draft_ms": 5.708250741163889,
-  "draft_ms_per_request": 0.4851690689722697
-}
-```
-
-### Real video at concurrency 1
-
-The table reports client decode tok/s after first-token receipt. Native scheduler values, client wall-throughput, and prefill measurements are in the audited benchmark bundle.
-
-| Visual tokens | Triton AR | FlashInfer AR | vLLM AR | Projected DFlash | VelaServe Triton | VelaServe FlashInfer |
-| --- | --- | --- | --- | --- | --- | --- |
-| 16384 | 32.69 | 33.86 | 36.12 | 21.05 | 44.47 | 46.12 |
-| 32768 | 27.67 | 29.35 | 31.79 | 13.16 | 38.05 | 39.01 |
+### Archived 64K memory outcomes
 
 At 64K and memory fraction 0.72, all four measured clips hit CUDA OOM for each SGLang AR arm and Projected DFlash. VelaServe Triton completed `316.mp4` at **30.41 native decode tok/s** and hit CUDA OOM on the other three clips. VelaServe FlashInfer hit CUDA OOM during vision-encoder warmup.
-
-### Warm shared-prefix video dialogue
-
-Native engine service is the median across six warm turns per context. The minimum burst hit fraction applies across eight post-dialogue requests per arm and context.
-
-| Visual tokens | Arm | Warm engine service p50 ms | Min burst prefix hit |
-| --- | --- | --- | --- |
-| 16384 | triton-ar | 322.00 | 99.52% |
-| 16384 | vllm-ar | 89.56 | 99.52% |
-| 16384 | vela-triton | 253.10 | 99.52% |
-| 16384 | vela-static | 415.71 | 99.52% |
-| 32768 | triton-ar | 516.72 | 99.75% |
-| 32768 | vllm-ar | 449.41 | 99.75% |
-| 32768 | vela-triton | 543.34 | 99.75% |
-| 32768 | vela-static | 445.43 | 99.75% |
-
-The dynamic route selected three or four distinct page digests per dialogue. The static route kept one digest per dialogue. Both used **0 B of draft visual KV**. GPU prefill readings and client E2E are stored alongside the native timings.
 
 ### KV stress at 16K and concurrency 12
 
