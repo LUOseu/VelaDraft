@@ -42,6 +42,12 @@ def test_native_video_profiles_use_fresh_processes_and_keep_receipts(tmp_path, m
     assert len(report["cases"]) == 4 and len(report["profiles"]) == 3
     assert report["profile_failures"][0]["workload_ids"] == ["video-32768-c1"]
     assert json.loads(output.read_text())["device"] == {"uuid": "test-gpu"}
+    calls.clear()
+    report = {"table": 2, "arm": "triton-ar", "cases": [], "configurations": []}
+    run_suite.run_isolated_profiles([], profiles, report, output,
+                                    lambda path, data: path.write_text(json.dumps(data)))
+    assert calls == [512]
+    assert [p["reused"] for p in report["profiles"]] == [True, False, True]
 
 
 def test_native_profile_rechecks_the_physical_gpu_before_engine_start(monkeypatch):

@@ -79,30 +79,45 @@ def make_report(args, cases, assets):
     }
 
 
-def run_isolated_profiles(argv, profiles, report, output, save):
+def run_isolated_profiles(argv, profiles, report, output, save, *, expected_configs=None):
     """Keep each native engine's metrics registry and process tree isolated."""
     report["profiles"] = []
     for profile in profiles:
         frames = profile[0].frames
         directory = output.parent / ".profiles" / output.stem / str(frames)
         receipt = directory / output.name
-        command = [sys.executable, str(Path(__file__).resolve()), *argv,
-                   "--output-dir", str(directory), "--profile-frames", str(frames)]
-        completed = subprocess.run(command, check=False)
+        reused = receipt.is_file()
+        if reused:
+            returncode = 0
+        else:
+            command = [sys.executable, str(Path(__file__).resolve()), *argv,
+                       "--output-dir", str(directory), "--profile-frames", str(frames)]
+            returncode = subprocess.run(command, check=False).returncode
         result = json.loads(receipt.read_text()) if receipt.is_file() else {}
         expected = [case.to_dict() for case in profile]
         if result and (result.get("table") != report["table"] or result.get("arm") != report["arm"]
                        or result.get("workloads") != expected):
             raise ValueError(f"Profile receipt does not match its workload: {receipt}")
-        report["profiles"].append({"frames": frames, "receipt": str(receipt), "returncode": completed.returncode,
-                                   "status": result.get("status")})
-        if result.get("device") is not None and report.setdefault("device", result["device"]) != result["device"]:
-            raise ValueError("Isolated profiles ran on different CUDA devices.")
+        if reused:
+            if (result.get("status") != "complete" or
+                    any(report.get(key) != result.get(key) for key in ("assets", "target_config_sha256", "sampling"))):
+                raise ValueError(f"Reuse requires a complete profile with identical inputs: {receipt}")
+            if expected_configs is not None:
+                engine, environment = expected_configs[frames]
+                configs = result.get("configurations", [])
+                if (len(configs) != 1 or configs[0].get("engine") != engine
+                        or any(configs[0].get("environment", {}).get(name) != value for name, value in environment.items())):
+                    raise ValueError(f"Reuse requires matching native settings: {receipt}")
+        device = result.get("device")
+        if device is not None and report.setdefault("device", device).get("name") != device.get("name"):
+            raise ValueError("Isolated profiles must run on the same GPU model.")
+        report["profiles"].append({"frames": frames, "receipt": str(receipt), "returncode": returncode,
+                                   "status": result.get("status"), "reused": reused, "device": device})
         for key in ("cases", "configurations"):
             report[key].extend(result.get(key, ()))
-        if completed.returncode or result.get("status") != "complete":
+        if returncode or result.get("status") != "complete":
             report.setdefault("profile_failures", []).append({"frames": frames,
-                "workload_ids": [case.id for case in profile], "returncode": completed.returncode,
+                "workload_ids": [case.id for case in profile], "returncode": returncode,
                 "error": result.get("error"), "details": result.get("profile_failures"),
             })
         save(output, report)
@@ -158,7 +173,12 @@ def main(argv=None):
     save(output, report)
     try:
         if len(profiles) > 1:
-            run_isolated_profiles(argv, profiles, report, output, save)
+            configs = {
+                profile[0].frames: runtime.backend_settings(profile[0], args.arm, args.target, args.checkpoint,
+                                                           args.projected, max(case.concurrency for case in profile))
+                for profile in profiles
+            }
+            run_isolated_profiles(argv, profiles, report, output, save, expected_configs=configs)
         else:
             from torch import cuda
             from transformers import AutoProcessor
