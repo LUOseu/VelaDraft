@@ -69,3 +69,17 @@ These native decode medians use six warm singleton turns per arm and visual leng
 | VelaServe static route | 83.67 | 74.03 | 58.04 | 2390.45 |
 
 All warm singleton queues stayed below 5 ms in the analytical dialogue. Four of six dynamic-route bursts and two of six static-route bursts met the same threshold. The largest burst queue p99 was 20.25 ms for dynamic routing and 19.92 ms for static routing.
+
+## Natural-EOS held-out images
+
+Content tokens/s across 96 requests per cell, with a 128-token output limit.
+
+| Arm | C=1 | C=4 | C=8 | C=16 | C=32 | C=64 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| SGLang Triton AR | 68.07 | 191.91 | 275.90 | 364.43 | 433.00 | 474.83 |
+| SGLang FlashInfer AR | 68.18 | 193.25 | 281.46 | 364.45 | 432.49 | 480.54 |
+| vLLM AR | 78.29 | 247.50 | 385.02 | 550.58 | 688.52 | 772.63 |
+| Projected DFlash | 92.52 | 213.70 | 278.70 | 326.40 | 355.51 | 360.70 |
+| VelaServe Triton | 86.83 | 200.09 | 271.40 | 335.62 | 393.01 | 441.95 |
+
+The VelaServe trace recorded zero full-width probes at physical batch size 32 or higher. It recorded 19 width-two probes at physical batch 32 in the C=32 workload and three in the C=64 workload.
