@@ -23,7 +23,9 @@ from vlm_dflash.eval.native_video import audit_video_tokenization, expected_vide
 from vlm_dflash.target.prompts import render_conversation
 
 from scripts.velaserve_suite.native_timing import PREFILL_ENV, TIMING_ENV, read_receipt
-from scripts.velaserve_suite.workloads import VIDEO_PROMPT, messages, qa_turns
+from scripts.velaserve_suite.workloads import (
+    ANALYTICAL_QUESTIONS, ANALYTICAL_TABLE, RADIX_TABLES, VIDEO_PROMPT, analytical_history, messages, qa_turns,
+)
 
 
 HEIGHT = 256
@@ -35,7 +37,7 @@ ROUTE = "page-summary:32:33:64:8:0.8:cooldown"
 GRAPH_SIZES = (1, 2, 4, 8, 12, 16, 24, 32, 48, 64)
 
 
-def prepare_requests(case, assets, processor):
+def prepare_requests(case, assets, processor, *, dialogue_history=()):
     """Return native requests and evidence about the exact admitted prompt."""
     payloads, evidence = [], []
     for idx in range(case.requests):
@@ -51,7 +53,13 @@ def prepare_requests(case, assets, processor):
             identifier = f"{clip}:{case.turn or idx + 1}"
             media, media_hash = str(asset["video_path"]), asset["video_sha256"]
             details = {"clip_id": clip, "visual_tokens_expected": case.visual_tokens, "frames": case.frames}
-            if case.scenario in ("dialogue", "warm_burst"):
+            if case.table == ANALYTICAL_TABLE:
+                if case.turn is None:
+                    questions, history = [ANALYTICAL_QUESTIONS[idx]], ()
+                else:
+                    questions, history = ANALYTICAL_QUESTIONS[:case.turn], dialogue_history
+                answer = None
+            elif case.scenario in ("dialogue", "warm_burst"):
                 turns = qa_turns(rows)
                 if case.turn is not None:
                     branch = turns[:case.turn]
@@ -72,11 +80,12 @@ def prepare_requests(case, assets, processor):
         profile = (case.frames, HEIGHT, WIDTH) if case.modality == "video" else (MIN_PIXELS, MAX_PIXELS)
         identity = hashlib.sha256(json.dumps([media_hash, profile], separators=(",", ":")).encode()).hexdigest()
         payloads.append((identifier, {"prompt": chat, "multi_modal_data": {case.modality: media}}))
+        history_policy = ("fixed_triton_analytical" if case.table == ANALYTICAL_TABLE else "fixed_official") if history else "none"
         evidence.append({
             "id": identifier, "media_sha256": media_hash, "media_identity": identity, "format": case.modality,
             "prompt_sha256": hashlib.sha256(chat.encode()).hexdigest(),
             "media_prefix_sha256": hashlib.sha256(chat.split(sentinel, 1)[0].encode()).hexdigest(),
-            "media": media, "answer": answer, "history_policy": "fixed_official" if history else "none",
+            "media": media, "answer": answer, "history_policy": history_policy,
             **details,
         })
     return payloads, evidence
@@ -89,7 +98,7 @@ def dimensions(case):
 
 def backend_settings(case, arm, target, checkpoint, projected, maximum, *, roofline_config=None):
     """Resolve native options without instantiating a model or initializing CUDA."""
-    apc = case.table == 3
+    apc = case.table in RADIX_TABLES
     graph_sizes = [size for size in GRAPH_SIZES if size <= maximum]
     if arm == "vllm-ar":
         settings = {
@@ -353,7 +362,7 @@ def finalize_case(result, case, evidence, tokenizer, stop_ids):
         "expected_length_count": intended if case.scenario == "long_response" else None,
         "video_geometry_mismatches": sum(row.get("video_geometry_matches") is not True for row in result["requests"]
                                          if case.modality == "video"),
-        "cache_target_99pct_count": cache_hits if case.table == 3 else None,
+        "cache_target_99pct_count": cache_hits if case.table in RADIX_TABLES else None,
         "official_answers": len(quality), "official_correct": sum(quality),
     }
     return result
@@ -419,7 +428,11 @@ async def measure_cases(adapter, cases, args, processor, assets, report, profile
     for case in cases:
         if report.get("external_gpu_processes"):
             raise RuntimeError("The benchmark GPU became shared during this profile.")
-        inputs = prepare_requests(case, assets, processor)
+        history = ()
+        if case.table == ANALYTICAL_TABLE:
+            reference = args.analytical_cases if args.analytical_reference is not None else report["cases"]
+            history = analytical_history(case, reference)
+        inputs = prepare_requests(case, assets, processor, dialogue_history=history)
         if isinstance(adapter, AuditedSGLang) and case.modality == "image":
             from PIL import Image
 
@@ -431,7 +444,7 @@ async def measure_cases(adapter, cases, args, processor, assets, report, profile
 
             inputs = ([(ident, {**request, "multi_modal_data": {"image": image(request["multi_modal_data"]["image"])}})
                        for ident, request in inputs[0]], inputs[1])
-        if not profile["warmed"] and case.table != 3:
+        if not profile["warmed"] and case.table not in RADIX_TABLES:
             warm_case = type(case)("untimed-warmup", case.table, case.modality, case.scenario, 1, 1, case.max_new_tokens,
                                    case.visual_tokens, case.clip_ids, case.turn, case.aperture)
             warmup = await adapter.measure(sampling, (inputs[0][:1], inputs[1][:1]), warm_case, args.timeout)
@@ -486,14 +499,14 @@ def run_sglang(args, cases, assets, processor, report, output, maximum):
     environment["VELA_PHASE2_STAGE_PATH"] = str(stage) if args.stage_timing else None
     native_timing = stage.with_name(stage.stem + "-native.jsonl") if args.stage_timing else None
     environment[TIMING_ENV] = str(native_timing) if native_timing is not None else None
-    environment[PREFILL_ENV] = "1" if native_timing is not None and case.table == 3 else None
+    environment[PREFILL_ENV] = "1" if native_timing is not None and case.modality == "video" else None
     report["configurations"].append({"frames": case.frames, "engine": settings, "environment": environment})
     mode = case.frames is not None
     with scope_environment(environment), video_alignment(mode):
         engine = sglang.Engine(**settings)
         try:
             adapter = AuditedSGLang(engine, expected_video_geometry(args.target, case.frames, HEIGHT, WIDTH)
-                                    if mode else None, case.table == 3)
+                                    if mode else None, case.table in RADIX_TABLES)
             profile = {"sampling": {
                 "temperature": 0.0, "top_k": 1, "max_new_tokens": case.max_new_tokens, "ignore_eos": False,
                 "stop_token_ids": target_stop_token_ids(args.target), "sampling_seed": 42,
@@ -556,7 +569,7 @@ async def run_vllm(args, cases, assets, processor, report, output, maximum):
                                                 stat_loggers=[SchedulerLogger])
     try:
         await asyncio.wait_for(engine.get_supported_tasks(), timeout=args.timeout)
-        adapter = AuditedVLLM(engine, materials, case, case.table == 3, processor.tokenizer, submissions)
+        adapter = AuditedVLLM(engine, materials, case, case.table in RADIX_TABLES, processor.tokenizer, submissions)
         profile = {"sampling": SamplingParams(
             temperature=0.0, max_tokens=case.max_new_tokens, seed=42,
             ignore_eos=False, stop_token_ids=target_stop_token_ids(args.target), output_kind=RequestOutputKind.DELTA,

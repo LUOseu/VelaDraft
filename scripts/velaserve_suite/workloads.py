@@ -13,11 +13,14 @@ CAMPAIGN_DEFAULT = Path("/home/lyh/vela-g0-scale-20261130")
 AR = ("triton-ar", "flashinfer-ar", "vllm-ar")
 VELA = ("vela-triton", "vela-flashinfer")
 ABLATIONS = ("vela-no-verify", "vela-no-route", "vela-no-schedule", "vela-no-text-prefill")
+ANALYTICAL_TABLE = 5
+RADIX_TABLES = (3, ANALYTICAL_TABLE)
 TABLE_ARMS = {
     1: (*AR, "projected", VELA[0]),
     2: (*AR, "projected", *VELA),
     3: (AR[0], AR[2], VELA[0], "vela-static"),
     4: (AR[0], "projected", VELA[0], *ABLATIONS),
+    ANALYTICAL_TABLE: (AR[0], AR[2], VELA[0], "vela-static"),
 }
 VIDEO_IDS = ("316", "555", "403", "516")
 RADIX_IDS = VIDEO_IDS[:2]
@@ -45,6 +48,12 @@ FINAL_FOLLOWUP = (
     "Answer briefly and cite one concrete detail from the final part of the video."
 )
 QA_PREFIX = "Choose the best option based on the video. Start with the option letter and explain briefly."
+ANALYTICAL_QUESTIONS = tuple(question + " Give a grounded explanation in about 80–105 words." for question in (
+    "How does the clip establish its setting and main activity, and what changes from the beginning to the end?",
+    "Which movement, action, or visual transition is most important for understanding what happens next? Explain the evidence.",
+    "How do the people or objects and their surroundings interact? Describe details that support your interpretation.",
+    "What is a plausible alternative interpretation of what happens, and which details in the footage help distinguish it?",
+))
 
 
 @dataclass(frozen=True)
@@ -85,13 +94,18 @@ def table_cases(table, arm, *, image_count=96):
             shapes.insert(2, (65536, 1))
         return [Case(f"video-{v}-c{c}", table, "video", "description", c, len(VIDEO_IDS), 192, v, VIDEO_IDS)
                 for v, c in shapes]
-    if table == 3:
+    if table in RADIX_TABLES:
+        analytical = table == ANALYTICAL_TABLE
+        prefix = "analytical" if analytical else "radix"
+        dialogue = "analytical_dialogue" if analytical else "dialogue"
+        burst = "analytical_burst" if analytical else "warm_burst"
+        max_new_tokens = 128 if analytical else 40
         return [
-            Case(f"radix-{v}-{clip}-{label}", table, "video", scenario, c, c, 40, v, (clip,), turn)
+            Case(f"{prefix}-{v}-{clip}-{label}", table, "video", scenario, c, c, max_new_tokens, v, (clip,), turn)
             for v in (16384, 32768)
             for clip in RADIX_IDS
             for label, scenario, c, turn in (
-                *((f"turn{turn}", "dialogue", 1, turn) for turn in range(1, 5)), ("burst", "warm_burst", 4, None)
+                *((f"turn{turn}", dialogue, 1, turn) for turn in range(1, 5)), ("burst", burst, 4, None)
             )
         ]
     ablation = arm.removeprefix("vela-no-") if arm in ABLATIONS else None
@@ -99,11 +113,11 @@ def table_cases(table, arm, *, image_count=96):
             for v in (8192, 16384) for c in (4, 8, 12)]
 
 
-def manifest(image_count=96):
+def manifest(image_count=96, *, analytical=False):
     return {
         "format": "velaserve-suite-manifest-v1",
         "runs": [{"table": t, "arm": a, "workloads": [case.to_dict() for case in table_cases(t, a, image_count=image_count)]}
-                 for t, arms in TABLE_ARMS.items() for a in arms],
+                 for t, arms in TABLE_ARMS.items() if analytical or t != ANALYTICAL_TABLE for a in arms],
         "exclusions": [{"table": 2, "arm": "vllm-ar", "visual_tokens": 65536,
                         "reason": "The requested vLLM video control covers 16K and 32K."}],
         "image_count": image_count,
@@ -183,7 +197,7 @@ def image_assets(heldout, *, count=96, seed=42):
 def video_assets(annotations, directory, table):
     from vlm_dflash.eval.video_mme import load_video_mme
 
-    clips = RADIX_IDS if table == 3 else VIDEO_IDS
+    clips = RADIX_IDS if table in RADIX_TABLES else VIDEO_IDS
     grouped = {clip: [] for clip in clips}
     for row in load_video_mme(annotations, directory, list(clips)):
         grouped[row["video_id"]].append(row)
@@ -202,6 +216,23 @@ def qa_turns(rows):
     if len(set(questions)) != 3:
         raise ValueError("The Video-MME dialogue questions must be distinct.")
     return [*official, {"question": FINAL_FOLLOWUP, "answer": None, "annotation_id": None}]
+
+
+def analytical_history(case, receipts):
+    """Use complete real Triton replies as the shared history for prior turns."""
+    if case.turn is None or case.turn == 1:
+        return ()
+    clip, = case.clip_ids
+    by_id = {row["workload"]["id"]: row for row in receipts}
+    history = []
+    for turn in range(1, case.turn):
+        name = f"analytical-{case.visual_tokens}-{clip}-turn{turn}"
+        prior = by_id.get(name)
+        requests = prior["requests"] if prior is not None and prior["status"] == "complete" else ()
+        if len(requests) != 1 or requests[0]["status"] != "completed" or not requests[0].get("answer_text", "").strip():
+            raise ValueError(f"Missing complete analytical history turn {name}.")
+        history.append(requests[0]["answer_text"])
+    return tuple(history)
 
 
 def messages(kind, turns, history=()):

@@ -205,6 +205,47 @@ def test_dialogue_and_burst_payloads_have_one_shared_video_and_distinct_question
     assert len({entry["prompt_sha256"] for entry in turns[4][1]}) == 4
 
 
+def test_analytical_dialogue_replays_natural_replies_and_preserves_burst_geometry():
+    cases = workloads.table_cases(workloads.ANALYTICAL_TABLE, "triton-ar")
+    assert len(cases) == 20
+    assert len(workloads.manifest(analytical=True)["runs"]) == len(workloads.manifest()["runs"]) + 4
+    assert all(case.max_new_tokens == 128 for case in cases)
+    anchors = [f"The footage supports the interpretation for turn {i}. " * 12 for i in range(1, 5)]
+    previous = [{"workload": case.to_dict(), "status": "complete", "requests": [
+        {"status": "completed", "answer_text": reply},
+    ]} for case, reply in zip(cases[:4], anchors, strict=True)]
+    follow_up = cases[2]
+    history = workloads.analytical_history(follow_up, previous)
+    assert history == tuple(anchors[:2])
+    payloads, evidence = runtime.prepare_requests(follow_up, official_assets(), Processor(), dialogue_history=history)
+    prompt = payloads[0][1]["prompt"]
+    assert prompt.count("<|video_pad|>") == 1
+    assert all(reply in prompt for reply in anchors[:2])
+    assert "<assistant>B<" not in prompt
+    assert evidence[0]["answer"] is None and evidence[0]["history_policy"] == "fixed_triton_analytical"
+    burst, burst_evidence = runtime.prepare_requests(cases[4], official_assets(), Processor())
+    assert len(burst) == cases[4].concurrency == 4
+    assert len({row["prompt_sha256"] for row in burst_evidence}) == 4
+    assert {row["media_identity"] for row in burst_evidence} == {evidence[0]["media_identity"]}
+    with pytest.raises(ValueError, match="Missing complete analytical history"):
+        workloads.analytical_history(follow_up, previous[:1])
+
+
+def test_analytical_reference_validates_receipt_and_records_input_digest(tmp_path):
+    cases = workloads.table_cases(workloads.ANALYTICAL_TABLE, "triton-ar")[:5]
+    expected = {"assets": official_assets(), "sampling": {"ignore_eos": False}, "target_config_sha256": "target",
+                "workloads": [case.to_dict() for case in cases]}
+    receipt = {**expected, "format": "velaserve-suite-v1", "table": 5, "arm": "triton-ar", "status": "complete",
+               "cases": [{"workload": case.to_dict(), "status": "complete"} for case in cases]}
+    path = tmp_path / "reference.json"
+    path.write_text(json.dumps(receipt))
+    assert run_suite.load_analytical_reference(path, expected) == tuple(receipt["cases"])
+    assert expected["analytical_baseline_sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+    path.write_text(json.dumps({**receipt, "arm": "vllm-ar"}))
+    with pytest.raises(ValueError, match="complete Triton AR"):
+        run_suite.load_analytical_reference(path, expected)
+
+
 @pytest.fixture()
 def native_paths(tmp_path):
     target, draft, projected = [tmp_path / name for name in ("target", "draft", "projected")]

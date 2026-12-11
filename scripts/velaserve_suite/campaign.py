@@ -17,7 +17,7 @@ SGLANG = "/home/lyh/vela-g0-scale-20261130/g1-sglang-0523/venv/bin/python"
 VLLM = "/home/lyh/miniforge3/envs/c1vllm/bin/python"
 DISK_FLOOR = 12_000_000_000
 SSD_ASSETS = Path("/tmp/vela-g0-ssd-20261130.q9cdF7")
-TABLE_ORDER = (2, 3, 1, 4)
+TABLE_ORDER = (2, 3, 1, 4, 5)
 ARM_ORDER = (
     "triton-ar", "flashinfer-ar", "vllm-ar", "projected", "vela-triton", "vela-flashinfer",
     "vela-static", "vela-no-verify", "vela-no-route", "vela-no-schedule", "vela-no-text-prefill",
