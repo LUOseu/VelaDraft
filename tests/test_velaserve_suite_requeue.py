@@ -24,3 +24,15 @@ def test_occupied_profile_is_requeued_with_its_clean_sibling_retained(tmp_path):
     assert (profiles / '256' / f'{stem}.json').is_file()
     assert not (jobs / f'{stem}.json').exists()
     assert requeue(tmp_path, stem) is None
+
+
+def test_completed_job_is_preserved_when_an_older_occupancy_file_remains(tmp_path):
+    stem = 'table1-vllm-ar'
+    jobs, controls = tmp_path / 'jobs', tmp_path / 'controls'
+    jobs.mkdir()
+    controls.mkdir()
+    (jobs / f'{stem}.json').write_text('{"status":"complete"}')
+    (controls / f'{stem}.json').write_text('{"status":"complete"}')
+    (controls / f'{stem}.occupancy.jsonl').write_text('{"gpu":1,"pid":29}\n')
+    assert requeue(tmp_path, stem) is None
+    assert (controls / f'{stem}.json').is_file()

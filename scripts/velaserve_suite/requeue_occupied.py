@@ -31,6 +31,8 @@ def requeue(root, stem):
     with try_lease(jobs / f"{stem}.lock") as leased:
         if not leased or not status.is_file() or not result.is_file():
             return None
+        if json.loads(status.read_text()).get("status") == "complete":
+            return None
         occupancy = result.with_suffix(".occupancy.jsonl")
         interrupted = {None} if occupancy.is_file() else interrupted_profiles(json.loads(result.read_text()))
         if not interrupted:

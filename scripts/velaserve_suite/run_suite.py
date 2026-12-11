@@ -51,6 +51,9 @@ def observe_profile_gpu(report, output):
     gpu, owner = int(device), os.getuid()
     stop = threading.Event()
     evidence = report.setdefault("external_gpu_processes", [])
+    occupancy = output.with_suffix(".occupancy.jsonl")
+    if occupancy.exists():
+        occupancy.rename(output.with_suffix(f".previous-occupancy-{time.time_ns()}.jsonl"))
 
     def poll():
         seen = set()
@@ -68,7 +71,7 @@ def observe_profile_gpu(report, output):
                     continue
                 if uid != owner:
                     row = {"gpu": gpu, "pid": int(pid), "uid": uid, "observed_epoch_s": time.time()}
-                    with output.with_suffix(".occupancy.jsonl").open("a") as stream:
+                    with occupancy.open("a") as stream:
                         stream.write(json.dumps(row) + "\n")
                     evidence.append(row)
                     seen.add(pid)
