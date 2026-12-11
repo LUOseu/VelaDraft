@@ -97,6 +97,7 @@ def test_publication_renders_five_figures_and_hashes_all_raw_receipts(tmp_path):
     assert "Client end-to-end p50 (s)" in radix and "Engine service p50 (s)" in radix
     video = (out / "figures" / "fig2_video_scaling.svg").read_text()
     assert "Native decode p50 (tokens/s)" in video and "Client end-to-end (tokens/s)" in video
+    assert "Visual context (Ki tokens), C=1" in video
     assert json.loads((out / "precision_ledger.json").read_text()) == ledger
 
 

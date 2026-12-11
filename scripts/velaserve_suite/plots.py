@@ -131,7 +131,7 @@ def _scaling(rows, out, table):
     selected = [row for row in rows if row["table"] == table and
                 (not single or row["workload"].get("concurrency") == 1)]
     field = "visual_tokens" if single else "concurrency"
-    xlabel = "Visual context (Ki tokens)" if single else "Client concurrency"
+    xlabel = "Visual context (Ki tokens), C=1" if single else "Client concurrency"
     xs = (16, 32, 64) if single else (1, 4, 8, 16, 32, 64)
 
     def x_value(workload):
@@ -145,6 +145,9 @@ def _scaling(rows, out, table):
     keys = throughput.keys() | latency.keys() | native.keys()
     if not keys:
         return []
+    if single:
+        xs = tuple(x for x in xs if any(x in values for metric in (throughput, latency, native)
+                                        for values in metric.values()))
     if native:
         fig, axes = plt.subplots(1, 3, figsize=(11.4, 3.4), layout=None)
         _line_panel(axes[0], native, xs, xlabel, "Native decode p50 (tokens/s)")
