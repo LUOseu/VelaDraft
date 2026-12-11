@@ -86,7 +86,7 @@ For FlashInfer, set `attention_backend="flashinfer"` and unset `VELA_SGLANG_COMP
 | `VELA_SGLANG_VISUAL_ROUTE=page-summary:32:33:64:8:0.8:cooldown` | Selects a budget of `ceil(visual_tokens / 32)` from target layer 33, with 64-row logical pages, an eight-round refresh interval, and a cosine threshold of 0.8 under the cooldown policy. |
 | `VELA_SGLANG_TEXT_ONLY_PREFILL=0` | Uses full-row auxiliary hidden-state capture for the prefill ablation. The default filters prefill capture to text rows in the eager-prefill borrowed worker. |
 | `VELA_SGLANG_VERIFY_SPLITKV=0` | Uses stock Triton attention for target verification. VelaVerify is enabled by default for eligible nondeterministic CUDA Triton verification. |
-| `VELA_SGLANG_VERIFY_ROOFLINE_2D=1` | Selects verification width using modeled context cost and online acceptance survival estimates. Periodic full-width rounds refresh the observations. |
+| `VELA_SGLANG_VERIFY_ROOFLINE_2D=1` | Selects verification width using modeled context cost and online acceptance survival estimates. A periodic probe uses the best feasible wider graph only when optimistic acceptance predicts higher throughput at the current batch size and context length. |
 | `VELA_SGLANG_VERIFY_ROOFLINE_2D_CONFIG` | Reads optional JSON cost overrides. The default `compact_min_saving_ms` is 0.05 ms at equal expected progress. |
 | `VELA_SGLANG_COMPACT_TARGET_GRAPH_BATCHES` | Admits the listed physical batch sizes to the compact Triton graph cache. The 2D controller reserves exact width-2 and width-4 slots and captures each admitted shape on first use. |
 | `VELA_SGLANG_PROPOSAL_GRAPH_BATCHES` | Captures the borrowed proposal backbone on its first eligible call at each listed physical batch size. |
@@ -98,6 +98,8 @@ For FlashInfer, set `attention_backend="flashinfer"` and unset `VELA_SGLANG_COMP
 VelaVerify shares each causal prefix tile across grouped query rows and merges split results using FP32 log-sum-exp state. Its backend reuses the same scratch pair across compatible layers. The pinned Triton integration stages the live prefix metadata before compact replay. [Kernel](../vlm_dflash/serving/_sglang_vela_verify_triton.py) · [Compact graph replay](../vlm_dflash/serving/_sglang_compact_verify_graph.py)
 
 PAVB keeps a shared attention normalization across local text and borrowed visual values, then applies the learned bridge to the visual contribution. The router builds page envelopes from the target cache, and its tensor views follow each request's current page mapping. The target still stores its own image and video K/V, alongside the draft's text storage and route metadata. [PAVB](../vlm_dflash/serving/_sglang_pavb_model.py) · [Router](../vlm_dflash/serving/_sglang_visual_route.py) · [Visual KV bindings](../vlm_dflash/serving/native_visual_kv.py)
+
+When the prefix cache is enabled, the tokenizer hashes the processed visual tensors, prompt offsets, and multimodal position metadata on a bounded worker pool before sending the request to the scheduler. The scheduler reads the certificate, binds it to the caller's Radix cache namespace, and uses the exact token prefix to locate a side-cache entry. Requests without a verified certificate bypass shared prefix reuse. Cached side entries hold text K/V and visual page summaries while the target retains the visual pages. [Tokenizer certificate](../vlm_dflash/serving/_sglang_mm_identity.py) · [Prefix cache](../vlm_dflash/serving/_sglang_prefix_cache.py)
 
 To reuse a dialogue prefix, set `disable_radix_cache=False` in the engine and `VELA_SGLANG_PREFIX_CACHE_ENTRIES=16` in the environment. Send turns as requests with the complete shared history and the same media identity. The side cache validates the native prefix against text and multimodal identity, then restores draft text and route metadata. When the snapshot is missing, the worker rematches the longest usable prefix before prefill. For a native reference client that records the media digest and cache salt, see the campaign harness. [Prefix cache](../vlm_dflash/serving/_sglang_prefix_cache.py) · [Dialogue harness](../scripts/velaserve_suite/runtime.py)
 
@@ -163,8 +165,26 @@ The primary comparison uses formal-g0 for every VelaServe arm. The diagnostic mi
 | --- | --- | --- |
 | 1 | Held-out long-response images at concurrency 1, 4, 8, 16, 32, and 64 | Throughput, TTFT, TPOT, output length, and completion coverage |
 | 2 | Four real clips at 16,384, 32,768, and 65,536 visual tokens, plus concurrency 2 and 4 at 16,384. The vLLM sweep covers 16,384 and 32,768. | Decode and E2E throughput, per-stage time, latency, and memory |
-| 3 | Cold and warm video dialogue turns and a four-user burst at 16,384 and 32,768 visual tokens | Cached tokens, client E2E, engine service and prefill, GPU prefill, decode, and matched engine service speedup |
+| 3A | Cold and warm official Video-MME dialogue turns and a four-user burst at 16,384 and 32,768 visual tokens | Cached tokens, client E2E, engine service, prefill and decode timing, and official answer accuracy |
+| 3B | Four analytical dialogue turns and a warm four-user burst on the same clips and visual lengths | The same serving measurements plus response lengths and dynamic versus static route digests |
 | 4 | 8,192- and 16,384-token video traffic at concurrency 4, 8, and 12 | KV capacity, retractions, tail latency, SLO goodput, and component ablations |
+
+The 16K and 32K Table 2 comparisons and the Table 3B comparisons run one video engine at a time on the same host. Table 3A replays the audited VelaServe arms on that isolated queue. Table 3B uses actual natural-EOS Triton AR replies as the common input history for every engine, with a cap of 128 new tokens. The harness records client E2E independently from native scheduler service, and records GPU prefill events when an individual SGLang request can be timed directly. [Isolated runner](../scripts/velaserve_suite/sprint8.py) · [Native timing](../scripts/velaserve_suite/native_timing.py)
+
+### Long-response image throughput
+
+Content tokens per second for 96 matched held-out images at each concurrency on one A6000. All measured requests completed with natural EOS or the 128-token cap.
+
+| Concurrency | Triton AR | FlashInfer AR | vLLM AR | Projected DFlash | Prior VelaServe | VelaServe with feasible probing |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 31.94 | 32.34 | 38.02 | 48.70 | 44.61 | 46.31 |
+| 4 | 95.58 | 93.06 | 123.04 | 120.61 | 114.63 | 115.17 |
+| 8 | 145.41 | 145.48 | 198.25 | 168.80 | 156.94 | 166.71 |
+| 16 | 202.88 | 200.49 | 283.66 | 218.50 | 205.07 | 212.34 |
+| 32 | 252.93 | 261.03 | 357.47 | 233.15 | 226.53 | 240.64 |
+| 64 | 280.77 | 283.35 | 391.56 | 242.69 | 246.30 | 258.06 |
+
+The refreshed C=32 and C=64 cases recorded zero periodic full-width probes at physical batch sizes of 32 or larger. Their throughput reached 95.14% and 91.91% of Triton AR, and 103.21% and 106.34% of Projected DFlash. The C=1 rerun made the same number of exact-AR and full-width decisions as the prior primary run. Its rate is a repeat measurement of the same width policy.
 
 Use `python scripts/velaserve_suite/run_suite.py --manifest` to list the exact arms and workloads. The same runner accepts `--table`, `--arm`, and `--plan-only` with the local asset paths. Aggregate the collected receipts with `python scripts/velaserve_suite/aggregate.py RAW_DIR OUT_DIR --manifest MANIFEST_JSON`. [Runner options](../scripts/velaserve_suite/run_suite.py) · [Aggregator](../scripts/velaserve_suite/aggregate.py)
 
