@@ -41,3 +41,18 @@ These medians use 50 CUDA-event graph replays per operator. Triton decode has on
 | 131,072 | 8 | 3023.872 | 2447.360 | 33386.496 | 2404.352 | 8623.104 |
 
 VelaVerify reached **1,420.44 effective GB/s** at 128K and batch 8, or **73.41%** of the rated **1,935 GB/s**. Effective bandwidth divides the unique visible K/V payload by replay time. The page-envelope kernel matched the gathered BF16 reference in all 16 cases and measured **2.61–4.87×** speedups against it on the A800.
+
+## Long-context video at concurrency one
+
+Values are median per-request native decode tokens/s across the four Video-MME clips at memory fraction 0.72. The 128K warmup OOMs below happened before measured requests.
+
+| Arm | 16K | 32K | 64K | 128K |
+| --- | ---: | ---: | ---: | ---: |
+| SGLang Triton AR | 51.78 | 37.75 | 24.87 | Warmup OOM |
+| SGLang FlashInfer AR | 68.41 | 61.02 | 50.69 | Warmup OOM |
+| vLLM AR | 76.80 | 67.79 | 55.73 | 41.49 |
+| Projected DFlash | 21.68 | 12.16 | 6.08 | Warmup OOM |
+| VelaServe Triton | 77.70 | 70.60 | 57.12 | Warmup OOM |
+| VelaServe FlashInfer | 80.20 | 76.06 | 62.51 | Warmup OOM |
+
+At 64K, the vLLM and VelaServe FlashInfer client workloads took 104.648 s and 300.268 s respectively. The SGLang warmup failures at 128K came from a 4.20 GiB vision activation allocation. The higher 0.80 static budget was excluded from the measured comparison.
