@@ -61,6 +61,18 @@ def _prefix_bytes(request, length):
     return prefix.tobytes() if isinstance(prefix, array) and prefix.typecode == "q" else array("q", prefix).tobytes()
 
 
+def _common_pages(left, right, page_size):
+    page_bytes = 8 * page_size
+    lower, upper = 0, min(len(left), len(right)) // page_bytes + 1
+    while upper - lower > 1:
+        middle = (lower + upper) // 2
+        if left.startswith(right[:middle * page_bytes]):
+            lower = middle
+        else:
+            upper = middle
+    return lower * page_size
+
+
 @dataclass(frozen=True)
 class _PrefixSnapshot:
     length: int
@@ -190,10 +202,18 @@ class _VelaPrefixCache:
             if existing[:2] != (namespace, salt):
                 continue
             previous = existing[2]
-            if not (previous.startswith(tokens) or tokens.startswith(previous)):
-                continue
-            candidate = min(length, len(previous) // 8)
-            candidate -= candidate % page_size
+            if previous.startswith(tokens) or tokens.startswith(previous):
+                candidate = min(length, len(previous) // 8)
+                candidate -= candidate % page_size
+            else:
+                # A sibling question can differ after the same complete video.
+                # Reuse the exact common pages while keeping the visual summary valid.
+                positions = self.snapshots[existing].visual_positions
+                if not positions:
+                    continue
+                candidate = _common_pages(previous, tokens, page_size)
+                if candidate <= positions[-1]:
+                    continue
             if candidate > best_length:
                 best_length, best_key = candidate, existing
                 if candidate == length:

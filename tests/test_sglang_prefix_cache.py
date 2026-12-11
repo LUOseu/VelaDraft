@@ -154,6 +154,32 @@ def test_cache_miss_is_rematched_before_admission_and_prefills_cold():
     assert cache.prefix_cache.stats()["prefix_cache_misses"] == 1
 
 
+def test_sibling_questions_can_restore_the_common_page_aligned_video_prefix():
+    cache = _AcceptedTextKV(_Draft(), prefix_cache=_VelaPrefixCache(1, 2**24))
+    first = _request(1, [7] * 16 + [8] * 31)
+    other = _request(2, [7] * 16 + [9] * 47)
+    original = _batch([first], [len(first.origin_input_ids)], prefixes=[0])
+    plan = cache.prefill_capture(original)
+    cache.prefill(original, _hidden([2, *first.origin_input_ids[32769:]]), plan.native_rows, capture=plan)
+    cache.remember_prefix(first, cache.requests[first])
+    saved_chunk, = cache.requests[first].chunks
+    cache.release_finished(first.rid)
+
+    tree = NS(page_size=16)
+    prepare_prefix_match(cache.prefix_cache, _native_prefix(32800), other, tree, (), {}, _rematch)
+    assert other.prefix_len == other.kv.cache_protected_len == 32784
+    assert retain_admitted_prefix(_admit, NS(can_run_list=[]), other, accepted=True)
+    warm = _batch([other], [len(other.origin_input_ids)], prefixes=[other.prefix_len])
+    suffix = other.origin_input_ids[other.prefix_len:]
+    cache.prefill(warm, _hidden(suffix), len(suffix))
+    assert torch.equal(cache.requests[other].chunks[0], saved_chunk[:, :, :16])
+    assert cache.prefix_cache.hits == 1
+
+    changed_video_token = _request(3, [7] * 16 + [9] * 47)
+    changed_video_token.origin_input_ids[32000] = -43
+    assert cache.prefix_cache.match(changed_video_token, 32800, page_size=16) == (0, None)
+
+
 def test_admitted_ticket_survives_eviction_and_rejected_ticket_releases_probe():
     cache = _AcceptedTextKV(_Draft(), prefix_cache=_VelaPrefixCache(1, 2**24))
     first = _request(1, [7, 8, 9])
