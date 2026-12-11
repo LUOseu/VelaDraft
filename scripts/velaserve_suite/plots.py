@@ -162,14 +162,16 @@ def _radix(rows, out):
             cohorts[(tuple(work.get("clip_ids") or ()), work.get("visual_tokens") or 0)].append(row)
     if not cohorts:
         return []
-    fig, axes = plt.subplots(len(cohorts), 2, figsize=(8.1, max(3.4, 2.45 * len(cohorts) + 0.25)), squeeze=False)
+    fig, axes = plt.subplots(len(cohorts), 2, figsize=(8.1, max(3.4, 2.45 * len(cohorts) + 0.25)),
+                            squeeze=False, sharey="col")
     keys = set()
     metrics = (("client_e2e_ms", "Client end-to-end p50 (s)"), ("engine_service_ms", "Engine service p50 (s)"))
     for axis_pair, ((clips, width), group) in zip(axes, sorted(cohorts.items())):
         clip = ", ".join(clips) if clips else "Dialogue"
         for axis, (metric, label) in zip(axis_pair, metrics):
             points = _points(group, lambda work: work.get("turn"), metric, scale=1000)
-            _line_panel(axis, points, (1, 2, 3, 4), "Dialogue turn", label)
+            axis.set_yscale("log")
+            _line_panel(axis, points, (1, 2, 3, 4), "Dialogue turn", f"{label}, log scale")
             axis.set_title(f"Clip {clip}, {width / 1024:g} Ki tokens")
             keys.update(points)
     _legend(fig, keys)
