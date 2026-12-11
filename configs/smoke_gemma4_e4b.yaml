@@ -1,0 +1,55 @@
+# Single-image DFlash training on one RTX A6000. Pass --steps 100 for the smoke run.
+algorithm: dflash
+run:
+  name: gemma4_e4b_train100
+  dir: runs/gemma4_e4b_train100
+target:
+  model: ${VLM_DFLASH_TARGET_GEMMA4:-assets/models/gemma-4-E4B-it}
+  dtype: bfloat16
+  attn_implementation: sdpa
+  device: cuda:0
+  local_files_only: true
+  # Gemma's processor owns the pooled-patch budget.
+  image_min_pixels: null
+  image_max_pixels: null
+dataset:
+  source: jsonl
+  path: ${VLM_DFLASH_SMOKE_JSONL:-data/target_smoke/source.jsonl}
+  jsonl_images_dir: ${VLM_DFLASH_SMOKE_IMAGES:-data/target_smoke/images}
+  split_field: split
+  slice: 64
+  val_size: 16
+  min_answer_chars: 0
+  seed: 42
+regen:
+  max_new_tokens: 40
+  min_response_tokens: 5
+  batch_size: 1
+  temperature: 0.0
+capture:
+  seq_length: 1024
+  shard_size: 4
+  dtype: bfloat16
+  visual_path_check: true
+  visual_check_samples: 2
+drafter:
+  num_hidden_layers: 1
+  block_size: 4
+  num_anchors: 8
+  mask_token_id: 4  # Gemma tokenizer's <mask>, validated against the target contract
+  spatial_rope_enabled: false
+  attention_backend: sdpa
+train:
+  micro_batch_size: 2
+  grad_accumulation_steps: 1
+  num_epochs: 4
+  lr: 0.0006
+  warmup_ratio: 0.04
+  min_lr_ratio: 0.1
+  log_every_steps: 1
+  save_every_steps: 1000
+  save_final_state: false
+  seed: 42
+  device: cuda:0
+  overfit_sanity:
+    enabled: false

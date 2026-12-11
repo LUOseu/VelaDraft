@@ -37,7 +37,7 @@ EVIDENCE_STATES = (
     "canonical_validated",  # canonical protocol recorded (BENCHMARKS.md scale)
     "blocked",              # known gap / gate not passed
 )
-EVIDENCE_FAMILIES = ("qwen25_vl", "qwen3_vl", "smolvlm")
+EVIDENCE_FAMILIES = ("qwen25_vl", "qwen3_vl", "smolvlm", "gemma4")
 EVIDENCE_LAYOUTS = ("single_image", "multi_image", "multi_turn")
 EVIDENCE_FEATURE_MODES = ("offline", "online")
 

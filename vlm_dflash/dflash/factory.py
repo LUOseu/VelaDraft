@@ -84,6 +84,17 @@ def build_draft_config(contract: dict, cfg: dict):
     if drafter.get("vela_forward_tile") is not None:
         draft["dflash_config"]["vela_forward_tile"] = drafter["vela_forward_tile"]
     rope = draft.get("rope_scaling") or draft.get("rope_parameters")
+    if contract["rope"].get("mode") == "1d" and isinstance(rope, dict) and "full_attention" in rope:
+        # The target can alternate full and sliding attention (Gemma 4).
+        # The shorter, uniform Qwen3 draft needs one 1-D rotary schedule
+        # and cannot inherit overrides indexed by the original layer numbers.
+        draft.pop("per_layer_config", None)
+        draft.pop("rope_scaling", None)
+        draft["rope_parameters"] = {
+            "rope_type": "default", "rope_theta": float(rope["full_attention"]["rope_theta"]),
+        }
+        draft["sliding_window"] = None
+        draft["use_sliding_window"] = False
     if isinstance(rope, dict) and "mrope_section" in rope:
         rope_theta = float(rope.get("rope_theta", 1000000.0))
         draft.pop("rope_scaling", None)
@@ -99,6 +110,17 @@ def build_draft_config(contract: dict, cfg: dict):
         str(drafter.get("attention_backend", "flex_attention"))
     )
     return config
+
+
+class _ScaledTargetEmbedding(nn.Embedding):
+    """Apply the target's input-only scale while retaining the raw output-head weights."""
+
+    def __init__(self, *args, scale: float, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.register_buffer("scale", torch.tensor(scale, dtype=self.weight.dtype), persistent=False)
+
+    def forward(self, input_ids):
+        return super().forward(input_ids) * self.scale
 
 
 def build_trainer_module(
@@ -132,7 +154,11 @@ def build_trainer_module(
     drafter = cfg["drafter"]
     draft = model_class(draft_config)
     vocab_size, hidden_size = int(embed_weight.shape[0]), int(embed_weight.shape[1])
-    embed = nn.Embedding(vocab_size, hidden_size, dtype=embed_weight.dtype)
+    embed_scale = contract.get("head", {}).get("input_embedding_scale", 1.0)
+    if embed_scale == 1.0:
+        embed = nn.Embedding(vocab_size, hidden_size, dtype=embed_weight.dtype)
+    else:
+        embed = _ScaledTargetEmbedding(vocab_size, hidden_size, dtype=embed_weight.dtype, scale=embed_scale)
     with torch.no_grad():
         embed.weight.copy_(embed_weight)
     embed.weight.requires_grad_(False)

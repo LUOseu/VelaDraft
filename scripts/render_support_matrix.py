@@ -88,6 +88,7 @@ TAIL = """
 | Qwen2.5-VL-3B-Instruct | qwen25_vl | validated | validated | validated | validated | validated |
 | Qwen3-VL-8B-Instruct | qwen3_vl | validated | validated | validated | validated | validated |
 | SmolVLM2-2.2B-Instruct | smolvlm | gpu_smoke | gpu_smoke | gpu_smoke | gpu_smoke | - |
+| Gemma 4 E4B-it | gemma4 | gpu_smoke | gpu_smoke | gpu_smoke | - | - |
 | Qwen3.6-35B-A3B | qwen3_5_moe | implemented | implemented | implemented | blocked | - |
 
 Qwen2.5-VL and Qwen3-VL are validated on single-image + text with greedy
@@ -138,11 +139,11 @@ smoke 6). Do not relabel offline benchmark numbers as online.
 """
 
 CAPABILITY_COLUMNS = ["Algorithm", "Image", "Multi-image", "Video", "Eval", "Export"]
-FAMILY_COLUMNS = ["Algorithm", "Qwen2.5-VL", "Qwen3-VL", "SmolVLM2"]
+FAMILY_COLUMNS = ["Algorithm", "Qwen2.5-VL", "Qwen3-VL", "SmolVLM2", "Gemma 4 E4B"]
 EVIDENCE_COLUMNS = ["Algorithm", "Family", "Layout", "Mode", "State", "Evidence"]
 
-FAMILY_ORDER = ["qwen25_vl", "qwen3_vl", "smolvlm"]
-FAMILY_LABELS = {"qwen25_vl": "Qwen2.5-VL", "qwen3_vl": "Qwen3-VL", "smolvlm": "SmolVLM2"}
+FAMILY_ORDER = ["qwen25_vl", "qwen3_vl", "smolvlm", "gemma4"]
+FAMILY_LABELS = {"qwen25_vl": "Qwen2.5-VL", "qwen3_vl": "Qwen3-VL", "smolvlm": "SmolVLM2", "gemma4": "Gemma 4 E4B"}
 
 # highest recorded state per family; ranked, with canonical at the top
 _STATE_RANK = {

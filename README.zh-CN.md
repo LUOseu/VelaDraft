@@ -86,6 +86,7 @@ vlm-dflash train --config configs/qwen3_vl_8b_2k.yaml --run-dir runs/qwen3vl_dfl
 | **Qwen2.5-VL-3B** | `qwen25_vl` | 图文与多轮（全内置算法） | 逐 token 一致 + HF / Bridge | CUDA · Ascend NPU |
 | **Qwen3.6-35B-A3B（MoE）** | `qwen3_5_moe` | Partial RoPE 捕获、dense 训练与 GDN OPD | 支持导出 *（混合状态回滚开发中）* | CUDA |
 | **SmolVLM2-2.2B** | `smolvlm` | 单图 DFlash smoke | 逐 token 一致 smoke | CUDA |
+| **Gemma 4 E4B-it** | `gemma4` | [单图 DFlash 离线训练](configs/smoke_gemma4_e4b.yaml) | — | CUDA |
 
 ---
 

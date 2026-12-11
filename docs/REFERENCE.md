@@ -23,6 +23,24 @@ Success reference configuration (interpreted for our contract; upstream path
 spatial-rope `replace` with sections `[16,24,24]`, mask token 151669,
 block size 8, 256 anchors, loss gamma 7, lr 6e-4, warmup 0.04.
 
+## Gemma 4 E4B-it training
+
+Use the local `google/gemma-4-E4B-it` instruction checkpoint with single-image
+ShareGPT rows. Give each row a `split` of `train` or `val` and an image path
+relative to the image directory. From the repository root, run:
+
+```bash
+python -m vlm_dflash train --config configs/smoke_gemma4_e4b.yaml \
+  --target "$GEMMA_MODEL" --dataset "$DATA_JSONL" --images-dir "$IMAGES_DIR" \
+  --run-dir runs/gemma4_e4b_train100 --steps 100
+```
+
+The target's processor defines the patch pooling and image token budget.
+Capture uses the target's one-dimensional text positions and checks the
+number of pooled image tokens. The drafter applies Gemma's input embedding
+scale at lookup and trains against the unscaled output-head weights.
+Per-update loss is written to `train/train_log.jsonl` inside the run directory.
+
 ## Training semantics (kept identical)
 
 - Block layout: each anchor has `block_size` slots; slot 0 is the clean anchor

@@ -44,7 +44,8 @@ from ..utils import ensure_dir, log, sha256_text, write_json, write_jsonl
 from .load import load_target
 from .prompts import (
     PROMPT_HEADROOM_TOKENS,
-    encode_prompt,
+    encode_conversation,
+    encode_rendered_images,
     messages_from_row,
     multimodal_token_ids,
     render_conversation,
@@ -117,11 +118,9 @@ def _regen_single_turn_rows(
             texts.append(render_prompt(processor, row_question(row)))
         from ..adapters import adapter_for_model
 
-        inputs = processor(
-            text=texts,
-            images=adapter_for_model(model).batch_processor_images(images),
+        inputs = encode_rendered_images(
+            processor, texts, adapter_for_model(model).batch_processor_images(images),
             padding=True,
-            return_tensors="pt",
         ).to(device)
         prompt_len = int(inputs["input_ids"].shape[1])
         with torch.inference_mode():
@@ -192,9 +191,8 @@ def _verify_full_render(processor, row: dict, images: list, full_ids: list[int],
     can never silently drop part of the conversation.
     """
     full_messages, full_image_indices = messages_from_row(row, assistant_overrides=overrides)
-    full_text = render_conversation(processor, full_messages, add_generation_prompt=False)
-    full_inputs = processor(
-        text=[full_text], images=[images[position] for position in full_image_indices], return_tensors="pt"
+    full_inputs = encode_conversation(
+        processor, full_messages, [images[position] for position in full_image_indices]
     )
     rendered = full_inputs["input_ids"][0].tolist()
     if rendered[: len(full_ids)] != full_ids:
@@ -246,8 +244,9 @@ def _regen_multi_turn_row(
         # Original history (dataset assistant texts, never regenerated) plus the
         # final user turn; the generation prompt closes it.
         messages, image_indices = messages_from_row(row, upto=target_index)
-        text = render_conversation(processor, messages, add_generation_prompt=True)
-        inputs = processor(text=[text], images=[images[position] for position in image_indices], return_tensors="pt").to(device)
+        inputs = encode_conversation(
+            processor, messages, [images[position] for position in image_indices], add_generation_prompt=True
+        ).to(device)
         prompt_ids = inputs["input_ids"][0].tolist()
         with torch.inference_mode():
             generated = model.generate(
@@ -301,8 +300,7 @@ def _regen_multi_turn_row(
         # use the already-generated text, never the dataset's own answers).
         messages, image_indices = messages_from_row(row, assistant_overrides=overrides, upto=msg_index)
         used_images = [images[position] for position in image_indices]
-        text = render_conversation(processor, messages, add_generation_prompt=True)
-        inputs = processor(text=[text], images=used_images, return_tensors="pt").to(device)
+        inputs = encode_conversation(processor, messages, used_images, add_generation_prompt=True).to(device)
         prompt_ids = inputs["input_ids"][0].tolist()
         if prompt_ids[: len(full_ids)] != full_ids:
             raise RuntimeError(

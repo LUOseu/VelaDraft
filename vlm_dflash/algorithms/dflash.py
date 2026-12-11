@@ -99,6 +99,15 @@ class DFlashAlgorithm(DrafterAlgorithm):
                     "R-20261014-17 (SmolVLM2-2.2B smoke: 16 train + 4 val synthetic rows, token-exact 4/4; single-image only; no quality claim)"
                 ),
             ),
+            EvidenceRecord(
+                family="gemma4",
+                layout="single_image",
+                feature_mode="offline",
+                state="gpu_smoke",
+                evidence=(
+                    "BENCHMARKS.md (Gemma 4 E4B-it single-image DFlash training on RTX A6000)"
+                ),
+            ),
         ),
     )
 

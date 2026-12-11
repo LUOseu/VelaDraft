@@ -449,7 +449,8 @@ def evaluate(
     # sequential run never feeds a rejected token to the target (exact even for
     # hybrid recurrent layers) and a parallel run reports its own token_exact
     # rate instead of claiming parity.
-    if verification == "strict_parallel":
+    # Gemma 4 currently implements the training path only.
+    if verification == "strict_parallel" or contract.get("target", {}).get("model_type") == "gemma4":
         require_cache_crop_rollback(adapter_for_contract(contract), "eval")
     sequential_verification = verification == "sequential"
     strict_parallel_margin = (

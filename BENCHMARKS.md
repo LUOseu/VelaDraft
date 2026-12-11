@@ -35,6 +35,13 @@ section below):
 Not covered: task accuracy on any workload; any other target family (SmolVLM2
 has a DFlash smoke in `SUPPORT_MATRIX.md`, not a benchmark row).
 
+### Gemma 4 E4B-it single-image training
+
+An initial RTX A6000 smoke used four COCO training images and a one-layer DFlash
+drafter. Regeneration kept all four answers, visual feature capture passed, and
+all 14 trainable tensors received gradients. The two optimizer updates recorded
+losses of 40.5000 and 7.65625. This pilot checked the training path.
+
 ## Acceptance (trained DFlash vs random-init drafter)
 
 | Target | Corpus | Train rows | Prompts | AL (trained) | AL (random init) | Token-exact | Per-slot acceptance (trained) | Recorded run |

@@ -1649,6 +1649,10 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
             draft, accepted, verification-step, per-round position, and timing
             statistics.
         """
+        if getattr(getattr(target, "config", None), "model_type", None) == "gemma4":
+            from ..adapters import adapter_for_model, require_cache_crop_rollback
+
+            require_cache_crop_rollback(adapter_for_model(target), "spec_generate")
         self.eval()
         pavb_settings = self.config.dflash_config.get("pavb")
         if pavb_settings is not None and borrowed_visual_layers is None:
