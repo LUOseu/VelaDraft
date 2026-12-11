@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import aclosing, contextmanager, nullcontext
+from dataclasses import replace
 from functools import partial
 import hashlib
 from importlib.metadata import version
@@ -23,8 +24,10 @@ from vlm_dflash.eval.native_video import audit_video_tokenization, expected_vide
 from vlm_dflash.target.prompts import render_conversation
 
 from scripts.velaserve_suite.native_timing import PREFILL_ENV, TIMING_ENV, read_receipt
+from scripts.velaserve_suite.sprint8 import complete_native_timings
 from scripts.velaserve_suite.workloads import (
-    ANALYTICAL_QUESTIONS, ANALYTICAL_TABLE, RADIX_TABLES, VIDEO_PROMPT, analytical_history, messages, qa_turns,
+    A800_LONG_VISUAL_TOKENS, ANALYTICAL_QUESTIONS, ANALYTICAL_TABLE, RADIX_TABLES, VIDEO_PROMPT,
+    analytical_history, messages, qa_turns, receipt_sha256,
 )
 
 
@@ -35,6 +38,9 @@ MAX_PIXELS = 1536 * 1024
 VISION_IDS = {"image": "<|image_pad|>", "video": "<|video_pad|>"}
 ROUTE = "page-summary:32:33:64:8:0.8:cooldown"
 GRAPH_SIZES = (1, 2, 4, 8, 12, 16, 24, 32, 48, 64)
+MEMORY_FRACTIONS = {"a6000": .72, "a800": .80}
+KV_PAGE_TOKENS = 16
+VIDEO_PREFILL_CHUNK = 4096
 
 
 def prepare_requests(case, assets, processor, *, dialogue_history=()):
@@ -92,19 +98,24 @@ def prepare_requests(case, assets, processor, *, dialogue_history=()):
 
 
 def dimensions(case):
-    context = {8192: 12288, 16384: 20480, 32768: 40960, 65536: 81920}
+    context = {8192: 12288, 16384: 20480, 32768: 40960, 65536: 81920, A800_LONG_VISUAL_TOKENS: 147456}
     return context[case.visual_tokens] if case.modality == "video" else 4096
 
 
-def backend_settings(case, arm, target, checkpoint, projected, maximum, *, roofline_config=None):
+def backend_settings(case, arm, target, checkpoint, projected, maximum, *, roofline_config=None,
+                     hardware="a6000", mem_fraction=None):
     """Resolve native options without instantiating a model or initializing CUDA."""
+    fraction = MEMORY_FRACTIONS[hardware] if mem_fraction is None else mem_fraction
+    if not 0 < fraction < 1:
+        raise ValueError("Native GPU memory fraction must be between zero and one.")
+    a800_video = hardware == "a800" and case.modality == "video"
     apc = case.table in RADIX_TABLES
     graph_sizes = [size for size in GRAPH_SIZES if size <= maximum]
     if arm == "vllm-ar":
         settings = {
             "model": str(target), "dtype": "bfloat16", "tensor_parallel_size": 1,
             "max_model_len": dimensions(case), "max_num_seqs": maximum, "max_num_batched_tokens": 4096,
-            "gpu_memory_utilization": 0.72, "enable_prefix_caching": apc,
+            "gpu_memory_utilization": fraction, "enable_prefix_caching": apc,
             "mm_processor_cache_gb": 0, "limit_mm_per_prompt": {"image": int(case.modality == "image"),
                                                                  "video": int(case.modality == "video")},
             "generation_config": "vllm", "enforce_eager": False, "disable_log_stats": False,
@@ -116,17 +127,24 @@ def backend_settings(case, arm, target, checkpoint, projected, maximum, *, roofl
             # vLLM 0.22.1 sizes its encoder cache from the batch-token
             # budget and rejects an indivisible item larger than that cache.
             settings.update(max_num_batched_tokens=max(4096, case.visual_tokens),
-                            long_prefill_token_threshold=4096)
+                            long_prefill_token_threshold=VIDEO_PREFILL_CHUNK)
+        if a800_video:
+            settings.update(block_size=KV_PAGE_TOKENS, enable_chunked_prefill=True)
+            settings["mm_processor_kwargs"]["max_frames"] = case.frames
         return settings, {}
     arm_name = "borrowed" if arm.startswith("vela-") else "projected" if arm == "projected" else "ar"
     borrowed = arm_name == "borrowed"
     attention = "flashinfer" if arm in ("flashinfer-ar", "vela-flashinfer") else "triton"
     compact = [b for b in graph_sizes if b in (1, 4, 8, 12, 16, 32, 64)]
     controller = borrowed and arm != "vela-no-schedule"
+    proposal_text = {65536: 8192, A800_LONG_VISUAL_TOKENS: 16384}.get(case.visual_tokens, 4096)
+    text_pool = proposal_text * 2
+    if a800_video and apc:
+        text_pool *= 2
     args = SimpleNamespace(
         target=target, draft=checkpoint if borrowed else projected if arm_name == "projected" else None,
         engine_options=None, arm=arm_name, seed=42, max_model_len=dimensions(case), max_num_seqs=maximum,
-        gpu_memory_utilization=0.72, min_pixels=MIN_PIXELS, max_pixels=MAX_PIXELS,
+        gpu_memory_utilization=fraction, min_pixels=MIN_PIXELS, max_pixels=MAX_PIXELS,
         video_mme=True if case.modality == "video" else None,
         video_frames=case.frames, video_height=HEIGHT, video_width=WIDTH,
         target_graph=True, visual_target_layers=None, speculative_tokens=7 if arm_name != "ar" else None,
@@ -134,17 +152,22 @@ def backend_settings(case, arm, target, checkpoint, projected, maximum, *, roofl
         compact_target_graph_batches=compact if controller and attention == "triton" else None,
         visual_route=ROUTE if borrowed and arm != "vela-no-route" else None,
         proposal_graph_batches=graph_sizes if borrowed else None,
-        proposal_graph_text=8192 if case.visual_tokens == 65536 else 4096,
+        proposal_graph_text=proposal_text,
         proposal_graph_visual=case.visual_tokens if arm == "vela-no-route" else 2304,
-        text_kv_pool_tokens=(16384 if case.visual_tokens == 65536 else 8192) if borrowed else None,
+        text_kv_pool_tokens=text_pool if borrowed else None,
     )
     settings, environment = sgl.engine_configuration(args)
     settings.update(
-        attention_backend=attention, page_size=16, disable_radix_cache=not apc,
+        attention_backend=attention, page_size=KV_PAGE_TOKENS, disable_radix_cache=not apc,
         disable_prefill_cuda_graph=True, sampling_backend="pytorch",
         cuda_graph_config={"decode": {"backend": "full", "max_bs": maximum, "bs": graph_sizes},
                            "prefill": {"backend": "disabled"}},
     )
+    if a800_video:
+        settings.update(chunked_prefill_size=VIDEO_PREFILL_CHUNK, max_prefill_tokens=16384)
+        settings["mm_process_config"]["video"].update(
+            max_frames=case.frames, max_pixels=HEIGHT * WIDTH, total_pixels=case.frames * HEIGHT * WIDTH // 2,
+        )
     environment.update({
         "VELA_SGLANG_VERIFY_SPLITKV": "0" if arm == "vela-no-verify" else None,
         "VELA_SGLANG_STATIC_ROUTE": "1" if arm == "vela-static" else None,
@@ -154,6 +177,63 @@ def backend_settings(case, arm, target, checkpoint, projected, maximum, *, roofl
         "VELA_SGLANG_ROUTE_TRACE": "1" if apc and borrowed else None,
     })
     return settings, environment
+
+
+def a800_video_admission(case, target, settings, environment, concurrency):
+    """Validate static geometry and report page demand without promising GPU residency."""
+    target_config = json.loads((target / "config.json").read_text())
+    text = target_config.get("text_config", target_config)
+    model_context = text.get("max_position_embeddings")
+    context = settings.get("context_length", settings.get("max_model_len"))
+    if type(model_context) is not int or model_context < context:
+        raise ValueError(f"{case.id} needs context {context}, but target max_position_embeddings is {model_context}.")
+    window = text.get("sliding_window")
+    if text.get("use_sliding_window") and (type(window) is not int or window < context):
+        raise ValueError(f"{case.id} needs full context {context}, but target sliding_window is {window}.")
+    geometry = expected_video_geometry(target, case.frames, HEIGHT, WIDTH)
+    if geometry["video_tokens"] != case.visual_tokens or context < case.visual_tokens + case.max_new_tokens:
+        raise ValueError(f"{case.id} exceeds the planned token window or differs from the target video geometry.")
+    if case.frames > 2048:
+        raise ValueError(f"{case.id} exceeds the 2048-frame video profile ceiling.")
+    layers = text["num_hidden_layers"]
+    heads = text["num_key_value_heads"]
+    head_dim = text.get("head_dim") or text["hidden_size"] // text["num_attention_heads"]
+    per_token_bytes = 2 * layers * heads * head_dim * 2  # K and V, BF16.
+    page = settings.get("page_size", settings.get("block_size"))
+    prefill = settings.get("chunked_prefill_size", settings.get("long_prefill_token_threshold"))
+    batch_budget = settings.get("max_prefill_tokens", settings.get("max_num_batched_tokens"))
+    if page != KV_PAGE_TOKENS or not 0 < prefill <= batch_budget or prefill % page:
+        raise ValueError(f"{case.id} has an incompatible prefill and KV page configuration.")
+    if "max_num_batched_tokens" in settings and batch_budget < case.visual_tokens:
+        raise ValueError(f"{case.id} exceeds vLLM's budget for one encoded video.")
+    processor = (settings["mm_process_config"]["video"] if "mm_process_config" in settings
+                 else settings["mm_processor_kwargs"])
+    if processor.get("max_frames") != case.frames or processor.get("do_resize") is not False:
+        raise ValueError(f"{case.id} requires exact native video processor settings.")
+    graph_text = int(environment.get(sgl.TEXT_ENV) or 0) or None
+    graph_visual = int(environment.get(sgl.VISUAL_ENV) or 0) or None
+    pool = int(environment.get(sgl.TEXT_KV_POOL_ENV) or 0) or None
+    if graph_text is not None and (pool is None or pool < graph_text):
+        raise ValueError(f"{case.id} has insufficient resident text KV for its draft proposal graph.")
+    pages = (context + page - 1) // page
+    kv_per_request = pages * page * per_token_bytes
+    fraction = settings.get("mem_fraction_static", settings.get("gpu_memory_utilization"))
+    device_memory = 80 * 2**30
+    if kv_per_request > device_memory * fraction:
+        raise ValueError(f"{case.id} needs more target KV for one request than the configured A800 memory budget.")
+    return {
+        "target_context_tokens": context, "target_max_position_embeddings": model_context,
+        "target_generation_headroom_tokens": context - case.visual_tokens - case.max_new_tokens,
+        "source_frames_per_request": case.frames, "expected_video_tokens": case.visual_tokens,
+        "expected_video_grid_thw": geometry["video_grid_thw"], "video_processor_max_frames": processor["max_frames"],
+        "prefill_chunk_tokens": prefill, "prefill_batch_budget_tokens": batch_budget, "kv_page_tokens": page,
+        "target_bf16_kv_bytes_per_token": per_token_bytes, "kv_pages_at_context_per_request": pages,
+        "kv_bytes_at_context_per_request": kv_per_request,
+        "kv_bytes_at_context_all_concurrent_requests": kv_per_request * concurrency,
+        "kv_only_exceeds_memory_budget_at_full_concurrency": kv_per_request * concurrency > device_memory * fraction,
+        "draft_text_kv_pool_tokens": pool, "proposal_graph_text_tokens": graph_text,
+        "proposal_graph_visual_tokens": graph_visual, "proposal_graph_eager_fallback": graph_text is not None,
+    }
 
 
 @contextmanager
@@ -253,6 +333,11 @@ class AuditedSGLang:
         except Exception as error:
             return {"status": "unavailable", "error": vload.describe_error(error)}
 
+    async def reset_dialogue_cache(self):
+        result = await self.tokenizer_manager.flush_cache(timeout_s=30)
+        if not result.success:
+            raise RuntimeError(f"SGLang did not clear the dialogue caches: {result.message}")
+
     async def measure(self, sampling, requests, case, timeout):
         self.media = {item["media"]: item["media_identity"] for item in requests[1]}
         audit = audit_video_tokenization(self.tokenizer_manager) if self.geometry is not None else nullcontext({})
@@ -311,6 +396,11 @@ class AuditedVLLM:
         blocks, block = cache.num_gpu_blocks, cache.block_size
         return {"status": "available", "gpu_kv_blocks": blocks, "kv_page_tokens": block,
                 "max_total_num_tokens": blocks * block if blocks is not None else None}
+
+    async def reset_dialogue_cache(self):
+        if not await self.engine.reset_prefix_cache():
+            raise RuntimeError("vLLM did not clear the dialogue prefix cache.")
+        await self.engine.reset_encoder_cache()
 
     async def measure(self, sampling, requests, case, timeout):
         self.case = case
@@ -425,9 +515,33 @@ def vram_probe():
 async def measure_cases(adapter, cases, args, processor, assets, report, profile, output, *, trace_context=nullcontext):
     stop = target_stop_token_ids(args.target)
     sampling = profile["sampling"]
-    for case in cases:
+    a800 = getattr(args, "hardware", None) == "a800"
+    completed = {row["workload"]["id"] for row in report["cases"]} if a800 else set()
+    last_pending = {case.clip_ids: index for index, case in enumerate(cases) if case.id not in completed} if a800 else {}
+    active_clip = None
+    for index, case in enumerate(cases):
         if report.get("external_gpu_processes"):
             raise RuntimeError("The benchmark GPU became shared during this profile.")
+        reused = case.id in completed
+        restore = reused and case.table in RADIX_TABLES and index < last_pending.get(case.clip_ids, -1)
+        warm = not profile["warmed"] and case.table not in RADIX_TABLES
+        if reused and not (restore or warm):
+            continue
+        if a800 and case.modality == "video" and "startup_server_info" not in report:
+            startup = await adapter.snapshot()
+            report["startup_server_info"] = startup
+            sgl.save(output, report)
+            minimum = case.visual_tokens + case.max_new_tokens
+            for field, required in (("max_req_input_len", case.visual_tokens), ("max_total_num_tokens", minimum)):
+                value = startup.get(field)
+                if type(value) is int and value < required:
+                    raise RuntimeError(f"Native {field}={value} cannot admit {case.id}, which needs at least {required} tokens.")
+        if a800 and case.table in RADIX_TABLES and case.clip_ids != active_clip:
+            await asyncio.wait_for(adapter.reset_dialogue_cache(), timeout=min(args.timeout, 30))
+            active_clip = case.clip_ids
+            report.setdefault("dialogue_cache_resets", []).append({
+                "clip_id": case.clip_ids[0], "attempt": report.get("resume_count", 0),
+            })
         history = ()
         if case.table == ANALYTICAL_TABLE:
             reference = args.analytical_cases if args.analytical_reference is not None else report["cases"]
@@ -444,14 +558,25 @@ async def measure_cases(adapter, cases, args, processor, assets, report, profile
 
             inputs = ([(ident, {**request, "multi_modal_data": {"image": image(request["multi_modal_data"]["image"])}})
                        for ident, request in inputs[0]], inputs[1])
-        if not profile["warmed"] and case.table not in RADIX_TABLES:
-            warm_case = type(case)("untimed-warmup", case.table, case.modality, case.scenario, 1, 1, case.max_new_tokens,
-                                   case.visual_tokens, case.clip_ids, case.turn, case.aperture)
+        if warm:
+            warm_case = replace(case, id="untimed-warmup", concurrency=1, requests=1)
             warmup = await adapter.measure(sampling, (inputs[0][:1], inputs[1][:1]), warm_case, args.timeout)
             if warmup["summary"]["completed"] != 1:
                 report["warmup_failure"] = warmup
                 raise RuntimeError("Native warmup did not complete. See warmup_failure.")
             profile["warmed"] = True
+        if restore:
+            # Rebuild native APC state in the same media namespace. The original
+            # reply remains the authoritative history for the next dialogue turn.
+            replay = await adapter.measure(sampling, inputs, replace(case, id=f"untimed-cache-restore-{case.id}"),
+                                           args.timeout)
+            if (replay["summary"]["completed"] != case.requests
+                    or any(row.get("video_geometry_matches") is not True for row in replay["requests"])):
+                report["cache_restore_failure"] = {"id": case.id, "result": replay}
+                raise RuntimeError(f"Could not restore native dialogue cache for {case.id}.")
+            report.setdefault("cache_restores", []).append({"id": case.id, "attempt": report["resume_count"]})
+        if reused:
+            continue
         before = await adapter.snapshot()
         with vram_probe() as peaks, trace_context() as trace:
             result = await adapter.measure(sampling, inputs, case, args.timeout)
@@ -481,7 +606,15 @@ async def measure_cases(adapter, cases, args, processor, assets, report, profile
             result["summary"]["completed"] == case.requests and not check["video_geometry_mismatches"]
             and not check["post_stop_tokens"]
         ) else "failed"
+        if (a800 and case.modality == "video" and result["status"] == "complete"
+                and not complete_native_timings({"cases": [result]})):
+            result.update(status="failed", failure_reason="missing_or_invalid_native_engine_timing")
         report["cases"].append(result)
+        if a800:
+            report.setdefault("case_ledger", []).append({
+                "id": case.id, "status": result["status"], "attempt": report.get("resume_count", 0),
+                "sha256": receipt_sha256(result),
+            })
         sgl.save(output, report)
         if any("abort_error" in row for row in result["requests"]):
             raise RuntimeError("Native abort did not drain. See raw request diagnostics.")
@@ -493,11 +626,19 @@ def run_sglang(args, cases, assets, processor, report, output, maximum):
     import sglang
 
     case = cases[0]
+    hardware = getattr(args, "hardware", "a6000")
     settings, environment = backend_settings(case, args.arm, args.target, args.checkpoint, args.projected, maximum,
-                                             roofline_config=args.roofline_config)
-    stage = output.with_name(output.stem + f"-stages-{case.frames or 'image'}.jsonl")
-    environment["VELA_PHASE2_STAGE_PATH"] = str(stage) if args.stage_timing else None
-    native_timing = stage.with_name(stage.stem + "-native.jsonl") if args.stage_timing else None
+                                             roofline_config=args.roofline_config, hardware=hardware,
+                                             mem_fraction=getattr(args, "mem_fraction", None))
+    attempt = f"-attempt{report['resume_count']}" if report.get("resume_count") else ""
+    stage = output.with_name(output.stem + f"-stages-{case.frames or 'image'}{attempt}.jsonl")
+    if hardware == "a800":
+        environment["VELA_PHASE2_STAGE_PATH"] = None
+        environment["VELA_SUITE_STAGE_PATH"] = str(stage) if args.stage_timing else None
+    else:
+        environment["VELA_PHASE2_STAGE_PATH"] = str(stage) if args.stage_timing else None
+    collect_native = args.stage_timing or (hardware == "a800" and case.modality == "video")
+    native_timing = stage.with_name(stage.stem + "-native.jsonl") if collect_native else None
     environment[TIMING_ENV] = str(native_timing) if native_timing is not None else None
     environment[PREFILL_ENV] = "1" if native_timing is not None and case.modality == "video" else None
     report["configurations"].append({"frames": case.frames, "engine": settings, "environment": environment})
@@ -530,7 +671,9 @@ async def run_vllm(args, cases, assets, processor, report, output, maximum):
     if vllm.__version__ != "0.22.1":
         raise RuntimeError("The suite requires vLLM 0.22.1.")
     case = cases[0]
-    settings, environment = backend_settings(case, args.arm, args.target, None, None, maximum)
+    settings, environment = backend_settings(case, args.arm, args.target, None, None, maximum,
+                                             hardware=getattr(args, "hardware", "a6000"),
+                                             mem_fraction=getattr(args, "mem_fraction", None))
     report["configurations"].append({"frames": case.frames, "engine": settings, "environment": environment})
     submissions, trace = {}, None
 

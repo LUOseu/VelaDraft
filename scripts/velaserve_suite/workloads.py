@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass, replace
+from functools import partial
 import hashlib
 import json
 from pathlib import Path
@@ -24,6 +26,7 @@ TABLE_ARMS = {
 }
 VIDEO_IDS = ("316", "555", "403", "516")
 RADIX_IDS = VIDEO_IDS[:2]
+A800_LONG_VISUAL_TOKENS = 131072
 IMAGE_PROMPTS = {
     "allava": "Use the image to answer the question in about 90–110 words. Start with your conclusion, "
               "then explain the observations that support it. Mention specific details you can see.\nQuestion: ",
@@ -113,19 +116,62 @@ def table_cases(table, arm, *, image_count=96):
             for v in (8192, 16384) for c in (4, 8, 12)]
 
 
-def manifest(image_count=96, *, analytical=False):
+def inventory_frame_counts(inventory):
+    if not isinstance(inventory, Mapping):
+        raise ValueError("Video inventory must be an object keyed by Video-MME video ID.")
+    frames = {}
+    for clip, entry in inventory.items():
+        if not isinstance(clip, str) or re.fullmatch(r"[0-9]+", clip) is None:
+            raise ValueError(f"Invalid Video-MME video inventory ID {clip!r}.")
+        count = entry.get("frames") if isinstance(entry, Mapping) else None
+        if type(count) is not int or count < 1:
+            raise ValueError(f"Video inventory clip {clip} needs a positive integer frames count.")
+        frames[clip] = count
+    return frames
+
+
+def a800_cases(table, arm, inventory, image_count=96):
+    """Select the A800 matrix using independently verified source-frame counts."""
+    cases = table_cases(table, arm, image_count=image_count)
+    if table == 1:
+        return cases
+    frames = inventory_frame_counts(inventory)
+    if table == 2:
+        # All six arms use the same four clips and shapes through 64K.
+        cases = table_cases(table, AR[0])
+        candidates = (*VIDEO_IDS, *sorted(frames.keys() - set(VIDEO_IDS)))
+        long_clips = tuple(clip for clip in candidates if frames.get(clip, 0) >= 2048)[:len(VIDEO_IDS)]
+        if long_clips:
+            cases.append(Case(f"video-{A800_LONG_VISUAL_TOKENS}-c1", table, "video", "description", 1,
+                              len(long_clips), 192, A800_LONG_VISUAL_TOKENS, long_clips))
+    elif table == ANALYTICAL_TABLE:
+        cases += [replace(case, id=case.id.replace("-32768-", "-65536-", 1), visual_tokens=65536)
+                  for case in cases if case.visual_tokens == 32768]
+    elif table == 4:
+        cases += [replace(case, id=case.id.replace("-16384-", "-32768-", 1), visual_tokens=32768)
+                  for case in cases if case.visual_tokens == 16384]
+    return [case for case in cases if all(frames.get(clip, 0) >= case.frames for clip in case.clip_ids)]
+
+
+def manifest(image_count=96, *, analytical=False, inventory=None):
+    select = table_cases if inventory is None else partial(a800_cases, inventory=inventory)
     return {
         "format": "velaserve-suite-manifest-v1",
-        "runs": [{"table": t, "arm": a, "workloads": [case.to_dict() for case in table_cases(t, a, image_count=image_count)]}
+        "runs": [{"table": t, "arm": a, "workloads": [case.to_dict() for case in select(t, a, image_count=image_count)]}
                  for t, arms in TABLE_ARMS.items() if analytical or t != ANALYTICAL_TABLE for a in arms],
         "exclusions": [{"table": 2, "arm": "vllm-ar", "visual_tokens": 65536,
-                        "reason": "The requested vLLM video control covers 16K and 32K."}],
+                        "reason": "The requested vLLM video control covers 16K and 32K."}] if inventory is None else [],
         "image_count": image_count,
     }
 
 
 def stable_order(rows, seed):
     return sorted(rows, key=lambda row: (hashlib.sha256(f"{seed}\x1f{row['id']}".encode()).digest(), row["id"]))
+
+
+def receipt_sha256(row):
+    encoded = json.dumps(row, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def rows_jsonl(path):
@@ -194,10 +240,10 @@ def image_assets(heldout, *, count=96, seed=42):
     return stable_order(picked, seed)
 
 
-def video_assets(annotations, directory, table):
+def video_assets(annotations, directory, table, *, clip_ids=None):
     from vlm_dflash.eval.video_mme import load_video_mme
 
-    clips = RADIX_IDS if table in RADIX_TABLES else VIDEO_IDS
+    clips = clip_ids if clip_ids is not None else RADIX_IDS if table in RADIX_TABLES else VIDEO_IDS
     grouped = {clip: [] for clip in clips}
     for row in load_video_mme(annotations, directory, list(clips)):
         grouped[row["video_id"]].append(row)

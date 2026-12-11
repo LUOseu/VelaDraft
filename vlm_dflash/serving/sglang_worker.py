@@ -1431,6 +1431,10 @@ def register_sglang_worker():
         from scripts.velaserve_suite.native_timing import install
 
         install()
+    if os.environ.get("VELA_SUITE_STAGE_PATH"):
+        from scripts.velaserve_suite.stage_timing import install as install_stage_timing
+
+        install_stage_timing(_VelaWorker, _AcceptedTextKV)
     borrowed = _LAYER_ENV in os.environ
     capture_only = os.environ.get(_CAPTURE_ENV) == "1"
     if decode_replay_requested() and not borrowed:

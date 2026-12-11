@@ -1,0 +1,29 @@
+# VelaServe on a single A800 80 GB
+
+The A800 suite uses the formal-g0 native PAVB checkpoint and the Qwen3-VL-8B-Instruct assets from the matched A6000 campaign. Workload order and media selection are signed before launch. Natural EOS, greedy sampling and the original prompt families are preserved.
+
+| Stage | Coverage |
+| --- | --- |
+| 0 | Nine long-context verification shapes in the SGLang environment, nine matching paged FA2 shapes in vLLM, and 16 page-envelope cases |
+| 1 | Six isolated video arms at 16K C=1/2/4 and 32K, 64K and 128K C=1. Four analytical dialogue arms at 16K, 32K and 64K |
+| 2 | Five image-concurrency arms, four official multi-turn Video-MME arms, and seven capacity and ablation arms at 8K, 16K and 32K |
+
+The first analytical arm runs Triton AR and freezes its completed responses for subsequent engines. Each engine runs alone. A resumed dialogue replays earlier turns for cache state and keeps their previously recorded measurements. Fresh requests, aborted profiles, native OOM evidence, and device occupancy are recorded in the arm directory.
+
+## Launch in GPU mode
+
+The launcher checks the signed CPU preflight, the target and draft hashes, the idle device and the volume free space. The CUDA kernel comparisons are the first GPU work.
+
+```bash
+screen -dmS velaserve-a800 bash /root/autodl-tmp/velaserve-a800/repo/scripts/velaserve_suite/run_a800.sh --root /root/autodl-tmp/velaserve-a800 --suite full --mem-fraction 0.72
+```
+
+Use `--suite core` for stages 0 and 1. The same `--suite full` command can then resume through stage 2. The default 0.72 leaves extra workspace for high-resolution vision prefill. Use `--mem-fraction 0.80` to run an independent comparison with a larger static budget. Both settings use the same fraction across their arms, and each setting has its own result directory. `--no-image-stage-timing` disables optional decode-stage profiling in the image sweep and selects a separate result directory.
+
+With the default fraction, benchmark records are under `results/mem-0.72-pcie/` or `results/mem-0.72-sxm/`, according to the reported A800 board. Each arm retains its native receipt and a per-case SHA-256 ledger. The run preserves completed receipts across restarts with identical inputs. An isolation violation marks the affected receipt so that it cannot be resumed as uncontaminated evidence.
+
+## Cost inputs
+
+The A800 80 GB PCIe and SXM boards are rated at **1,935** and **2,039 GB/s** respectively. The publication bandwidth floor uses the rated value. The image Roofline controller uses an effective prior of 85% of rated bandwidth and 78 effective TFLOP/s, which is 25% of the rated dense BF16 rate. These are initial planning values. CUDA-event and native timing receipts provide the measurements. [A800 specifications](https://lenovopress.lenovo.com/lp1813-thinksystem-nvidia-a800-pcie-gpu)
+
+The CPU preflight validates the planned context, per-video geometry, chunk limits, package and native linkage contracts, and both memory-fraction configurations. Actual GPU memory admission, CUDA graph capture, and attained throughput are established by the GPU campaign.
