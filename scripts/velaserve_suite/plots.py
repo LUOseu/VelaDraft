@@ -141,14 +141,20 @@ def _scaling(rows, out, table):
 
     throughput = _points(selected, x_value, "valid_output_tok_s")
     latency = _points(selected, x_value, "ttft_p99_ms", scale=1000)
-    keys = throughput.keys() | latency.keys()
+    native = _points(selected, x_value, "decode_tok_s") if single else {}
+    keys = throughput.keys() | latency.keys() | native.keys()
     if not keys:
         return []
-    fig, axes = plt.subplots(1, 2, figsize=(8.1, 3.4), layout=None)
-    if not single:
+    if native:
+        fig, axes = plt.subplots(1, 3, figsize=(11.4, 3.4), layout=None)
+        _line_panel(axes[0], native, xs, xlabel, "Native decode p50 (tokens/s)")
+        axes = axes[1:]
+    else:
+        fig, axes = plt.subplots(1, 2, figsize=(8.1, 3.4), layout=None)
+    if table == 1:
         for axis in axes:
             axis.set_xscale("log", base=2)
-    _line_panel(axes[0], throughput, xs, xlabel, "Output tokens/s")
+    _line_panel(axes[0], throughput, xs, xlabel, "Client end-to-end (tokens/s)" if single else "Output tokens/s")
     _line_panel(axes[1], latency, xs, xlabel, "TTFT p99 (s)")
     _legend(fig, keys)
     return _save(fig, out, FIGURE_NAMES[table - 1])
@@ -163,16 +169,22 @@ def _radix(rows, out, table=3):
             cohorts[(tuple(work.get("clip_ids") or ()), work.get("visual_tokens") or 0)].append(row)
     if not cohorts:
         return []
-    fig, axes = plt.subplots(len(cohorts), 2, figsize=(8.1, max(3.4, 2.45 * len(cohorts) + 0.25)),
+    metrics = (("client_e2e_ms", "Client end-to-end p50 (s)", 1000),
+               ("engine_service_ms", "Engine service p50 (s)", 1000))
+    if table == 5:
+        metrics += (("decode_tok_s", "Native decode p50 (tokens/s)", 1),)
+    fig, axes = plt.subplots(len(cohorts), len(metrics),
+                            figsize=(8.1 if table == 3 else 11.8, max(3.4, 2.45 * len(cohorts) + 0.25)),
                             squeeze=False, sharey="col")
     keys = set()
-    metrics = (("client_e2e_ms", "Client end-to-end p50 (s)"), ("engine_service_ms", "Engine service p50 (s)"))
     for axis_pair, ((clips, width), group) in zip(axes, sorted(cohorts.items())):
         clip = ", ".join(clips) if clips else "Dialogue"
-        for axis, (metric, label) in zip(axis_pair, metrics):
-            points = _points(group, lambda work: work.get("turn"), metric, scale=1000)
-            axis.set_yscale("log")
-            _line_panel(axis, points, (1, 2, 3, 4), "Dialogue turn", f"{label}, log scale")
+        for axis, (metric, label, divisor) in zip(axis_pair, metrics):
+            points = _points(group, lambda work: work.get("turn"), metric, scale=divisor)
+            if metric != "decode_tok_s":
+                axis.set_yscale("log")
+                label = f"{label}, log scale"
+            _line_panel(axis, points, (1, 2, 3, 4), "Dialogue turn", label)
             axis.set_title(f"Clip {clip}, {width / 1024:g} Ki tokens")
             keys.update(points)
     _legend(fig, keys)
