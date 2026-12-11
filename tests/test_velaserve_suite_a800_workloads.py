@@ -1,3 +1,6 @@
+from hashlib import sha256
+import json
+
 import pytest
 
 from scripts.velaserve_suite import workloads
@@ -7,6 +10,20 @@ def inventory(**overrides):
     return {clip: {"frames": count} for clip, count in {
         **dict.fromkeys(workloads.VIDEO_IDS, 1024), "801": 2300, "802": 2048, "803": 2047, **overrides,
     }.items()}
+
+
+def test_a800_case_checksums_survive_integer_counter_keys():
+    counts = {2: 1, 16: 3}
+    original = {"server_info_after": {"scheduler_states": [{"velaserve": {
+        "proposal_graph": {"replays_by_batch": counts},
+        "verify_budget": {"roofline": {"exact_ar_rows_by_batch": counts}},
+    }}]}}
+    stored = json.loads(json.dumps(original))
+    assert workloads.receipt_sha256(original) == workloads.receipt_sha256(stored)
+    legacy = sha256(json.dumps(original, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    assert workloads.legacy_a800_case_sha256(stored) == legacy
+    stored["server_info_after"]["scheduler_states"][0]["velaserve"]["proposal_graph"]["replays_by_batch"]["16"] = 4
+    assert workloads.legacy_a800_case_sha256(stored) != legacy
 
 
 @pytest.mark.parametrize("arm", workloads.TABLE_ARMS[2])

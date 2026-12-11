@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 from functools import partial
 import hashlib
@@ -170,6 +171,32 @@ def stable_order(rows, seed):
 
 
 def receipt_sha256(row):
+    # JSON object keys become strings on disk. Sort their wire representation.
+    return _sorted_json_sha256(json.loads(json.dumps(row, allow_nan=False)))
+
+
+def legacy_a800_case_sha256(row):
+    """Reproduce the pre-wire digest for two known A800 telemetry counters."""
+    legacy = deepcopy(row)
+    for key in ("server_info_before", "server_info_after"):
+        info = legacy.get(key) or {}
+        for state in info.get("scheduler_states") or ():
+            vela = state.get("velaserve") or {}
+            roofline = (vela.get("verify_budget") or {}).get("roofline") or {}
+            graph = vela.get("proposal_graph") or {}
+            for section, counter in (
+                (roofline, "exact_ar_rows_by_batch"),
+                (graph, "replays_by_batch"),
+            ):
+                counts = section.get(counter)
+                if isinstance(counts, dict) and all(
+                    re.fullmatch(r"0|[1-9][0-9]*", str(batch)) for batch in counts
+                ):
+                    section[counter] = {int(batch): count for batch, count in counts.items()}
+    return _sorted_json_sha256(legacy)
+
+
+def _sorted_json_sha256(row):
     encoded = json.dumps(row, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
     return hashlib.sha256(encoded).hexdigest()
 

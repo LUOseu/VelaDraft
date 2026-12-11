@@ -19,7 +19,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from scripts.velaserve_suite.campaign import _device_query, gpu_is_idle
 from scripts.velaserve_suite.workloads import (
     ANALYTICAL_TABLE, CAMPAIGN_DEFAULT, RADIX_TABLES, SSD_DEFAULT, TABLE_ARMS, a800_cases,
-    image_assets, inventory_frame_counts, manifest, receipt_sha256, table_cases, video_assets,
+    image_assets, inventory_frame_counts, legacy_a800_case_sha256, manifest, receipt_sha256,
+    table_cases, video_assets,
 )
 
 
@@ -182,9 +183,12 @@ def validate_case_ledger(receipt):
     for result in receipt["cases"]:
         case = result["workload"]
         case_id = case["id"]
-        if (case_id in seen or workloads.get(case_id) != case
-                or (case_id, result["status"], receipt_sha256(result)) not in signed):
-            raise ValueError(f"Case {case_id} differs from its workload or A800 receipt checksum.")
+        if case_id in seen or workloads.get(case_id) != case:
+            raise ValueError(f"Case {case_id} differs from its workload.")
+        key = (case_id, result["status"])
+        if ((*key, receipt_sha256(result)) not in signed
+                and (*key, legacy_a800_case_sha256(result)) not in signed):
+            raise ValueError(f"Case {case_id} differs from its A800 receipt checksum.")
         seen.add(case_id)
     if receipt["status"] == "complete" and (
         seen != workloads.keys() or any(case["status"] != "complete" for case in receipt["cases"])
