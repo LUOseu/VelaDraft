@@ -254,6 +254,14 @@ def test_sprint8_case_overlay_retains_exact_64k_and_tombstones_missing_fresh_cas
     assert rows[low["id"]]["replaces"] == rows[high["id"]]["source"]
     assert rows[low["id"]]["valid_output_tok_s"] > rows[high["id"]]["valid_output_tok_s"]
     assert not confirmed["coverage"]["missing"]
+    (jobs / "table2-triton-ar.json").write_text(json.dumps({
+        "table": 2, "arm": "triton-ar", "status": "failed", "reason": "shared_gpu_activity",
+        "receipt_sha256": hashlib.sha256(new_path.read_bytes()).hexdigest(),
+    }))
+    failed = aggregate(old, manifest=manifest, fresh=fresh, fresh_manifest=fresh_manifest, fresh_jobs=jobs)
+    row = next(r for r in failed["rows"] if r["workload"]["id"] == low["id"])
+    assert row["status"] == "invalid"
+    assert failed["issues"][0]["kind"] == "fresh_job_failed"
 
 
 def test_sprint8_changed_inputs_cannot_replace_a_measured_case_as_valid(tmp_path):

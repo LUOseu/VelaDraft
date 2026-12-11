@@ -375,6 +375,8 @@ def _merge_fresh(frozen, frozen_manifest, fresh_dir, fresh_manifest, fresh_jobs,
             terminal is None or terminal.get("receipt_sha256") != row["source"]["sha256"]
         ):
             _invalidate(row, issues, "fresh_receipt_mismatch", "Fresh case does not match a terminal job receipt.")
+        if row["status"] == "complete" and terminal is not None and terminal["status"] == "failed":
+            _invalidate(row, issues, "fresh_job_failed", "A failed job cannot contribute a complete serving measurement.")
         if row["resolution"] == "observed" and _shape(work) != _shape(row["workload"]):
             _invalidate(row, issues, "fresh_shape_mismatch", "Fresh case shape differs from its manifest.")
         if prior is not None:
