@@ -69,8 +69,13 @@ def _planned_native_jobs(path, interpreter):
     print(json.dumps({"verified": checked}))
 
 
-def _worker(kind, plan, interpreter):
+def _worker(kind, plan, interpreter, root):
     guard_cpu()
+    if kind == "assets":
+        from scripts.velaserve_suite.a800_assets import verify_assets
+
+        verify_assets(root)
+        return 0
     if kind in ("pytest", "runtime-tests"):
         import pytest
 
@@ -114,11 +119,17 @@ def _test_receipt(result, log):
             "packages": json.loads(versions), "log": str(log)}
 
 
-def cpu_preflight(root, *, test_dependencies=None):
-    from scripts.velaserve_suite.a800_assets import verify_assets
+def _memory_limit():
+    for name in ("memory.max", "memory/memory.limit_in_bytes"):
+        path = Path("/sys/fs/cgroup") / name
+        if path.is_file():
+            value = path.read_text().strip()
+            return int(value) if value.isdecimal() and int(value) < 2**60 else None
+    return None
 
+
+def cpu_preflight(root, *, test_dependencies=None):
     verify_disk(root)
-    guard_cpu()
     evidence = root / "preflight" / f"run-{time.time_ns()}"
     evidence.mkdir(parents=True)
     record = {"format": "velaserve-a800-cpu-preflight-v1", "status": "running",
@@ -126,7 +137,9 @@ def cpu_preflight(root, *, test_dependencies=None):
     receipt = root / "preflight_receipt.json"
     write_status(receipt, record)
     try:
-        record.update(verify_assets(root))
+        record["cpu_cgroup_memory_limit_bytes"] = _memory_limit()
+        _execute_worker(root, SGLANG, ["--worker", "assets", "--root", str(root)], evidence / "assets.log")
+        record.update(read(root / "asset-preflight.json"))
         record["inventory_sha256"] = inventory_signature(root)
         environment = read(root / "env-preflight.json")
         if environment.get("ok") is not True or environment.get("failures"):
@@ -171,12 +184,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=DEFAULT_ROOT)
     parser.add_argument("--test-dependencies", type=Path, help="Use the repository-tested dependencies for the broad CPU suite.")
-    parser.add_argument("--worker", choices=("pytest", "runtime-tests", "plans"), help=argparse.SUPPRESS)
+    parser.add_argument("--worker", choices=("assets", "pytest", "runtime-tests", "plans"), help=argparse.SUPPRESS)
     parser.add_argument("--plan", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--interpreter", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.worker:
-        return _worker(args.worker, args.plan, args.interpreter)
+        return _worker(args.worker, args.plan, args.interpreter, args.root.resolve())
     test_dependencies = args.test_dependencies.resolve(strict=True) if args.test_dependencies is not None else None
     cpu_preflight(args.root.resolve(), test_dependencies=test_dependencies)
     return 0
