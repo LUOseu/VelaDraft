@@ -157,7 +157,7 @@ def _scaling(rows, out, table):
     if table == 1:
         for axis in axes:
             axis.set_xscale("log", base=2)
-    _line_panel(axes[0], throughput, xs, xlabel, "Client end-to-end (tokens/s)" if single else "Output tokens/s")
+    _line_panel(axes[0], throughput, xs, xlabel, "Client output throughput (tokens/s)" if single else "Output tokens/s")
     _line_panel(axes[1], latency, xs, xlabel, "TTFT p99 (s)")
     _legend(fig, keys)
     return _save(fig, out, FIGURE_NAMES[table - 1])
