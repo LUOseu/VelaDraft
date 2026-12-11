@@ -228,6 +228,14 @@ def test_vllm_video_encoder_budget_covers_the_complete_encoded_item(native_paths
     assert opts["max_num_batched_tokens"] == 4096
 
 
+@pytest.mark.parametrize("arm", ["triton-ar", "flashinfer-ar", "projected", "vela-triton"])
+def test_sglang_image_arms_keep_the_image_admission_profile(arm, native_paths):
+    case = workloads.table_cases(1, arm)[0]
+    plan, _ = runtime.backend_settings(case, arm, *native_paths, 64)
+    assert plan["limit_mm_data_per_request"] == {"image": 1, "video": 0, "audio": 0}
+    assert set(plan["mm_process_config"]) == {"image"}
+
+
 def test_output_audit_catches_post_eos_and_reports_grounded_qa_results():
     class Tokenizer:
         all_special_ids = [1, 2]
