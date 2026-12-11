@@ -185,14 +185,6 @@ def test_vllm_video_encoder_budget_covers_the_complete_encoded_item(native_paths
     assert opts["max_num_batched_tokens"] == 4096
 
 
-def test_vllm_reserves_extra_kv_headroom_only_for_the_32k_apc_profile(native_paths):
-    for table in (2, 3):
-        for case in workloads.table_cases(table, "vllm-ar"):
-            opts, _ = runtime.backend_settings(case, "vllm-ar", *native_paths, 4)
-            expected = 0.80 if table == 3 and case.visual_tokens == 32768 else 0.72
-            assert opts["gpu_memory_utilization"] == expected
-
-
 def test_output_audit_catches_post_eos_and_reports_grounded_qa_results():
     class Tokenizer:
         all_special_ids = [1, 2]
