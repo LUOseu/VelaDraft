@@ -211,22 +211,26 @@ def _stages(rows, out):
 
 def _capacity(rows, out):
     picked = _comparison(rows, (4,), lambda row: any(_value(row, key) is not None
-                                                    for key in ("kv_pool_slots", "goodput_req_s")))
+                                                    for key in ("kv_pool_slots", "e2e_p99_ms", "goodput_req_s")))
     if not picked:
         return []
-    fig, axes = plt.subplots(1, 2, figsize=(8.1, max(2.8, 0.4 * len(picked) + 0.9)), sharey=True)
+    fig, axes = plt.subplots(1, 3, figsize=(10.1, max(2.8, 0.4 * len(picked) + 0.9)), sharey=True)
     label = picked[0]["workload"]
     visual = label.get("visual_tokens")
     title = f"{visual / 1024:g} Ki visual tokens, C={label.get('concurrency')}" if visual else label["id"]
     fig.suptitle(title)
-    for axis, metric, xlabel in zip(axes, ("kv_pool_slots", "goodput_req_s"), ("KV pool slots", "Goodput (req/s)")):
+    panels = (("kv_pool_slots", "KV pool slots", 1), ("e2e_p99_ms", "Client E2E p99 (s)", 1000),
+              ("goodput_req_s", "SLO goodput (req/s)", 1))
+    for axis, (metric, xlabel, scale) in zip(axes, panels):
         observed = [_value(row, metric) for row in picked]
         indices = [index for index, value in enumerate(observed) if value is not None]
-        axis.barh(indices, [observed[index] for index in indices],
+        axis.barh(indices, [observed[index] / scale for index in indices],
                   color=[_style(_key(picked[index]))["color"] for index in indices])
         for index, value in enumerate(observed):
-            if value is None:
-                axis.text(0.01, index, "—", transform=axis.get_yaxis_transform(), va="center")
+            if value in (None, 0):
+                axis.text(0.02, index, "—" if value is None else "0", transform=axis.get_yaxis_transform(), va="center")
+        if indices and not any(observed[i] for i in indices):
+            axis.set_xlim(0, 1)
         axis.xaxis.set_major_formatter(StrMethodFormatter("{x:,.0f}" if metric == "kv_pool_slots" else "{x:g}"))
         axis.set_xlabel(xlabel)
     axes[0].set_yticks(range(len(picked)), [_label(*_key(row)) for row in picked])
