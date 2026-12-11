@@ -3,6 +3,7 @@ set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 root=$(dirname "$repo")
+export PATH="/root/autodl-tmp/envs/vela/bin:$PATH"
 mkdir -p "$root"/{tmp,cache,results}
 export PYTHONPATH="$repo${PYTHONPATH:+:$PYTHONPATH}" PYTHONUNBUFFERED=1
 export TMPDIR="$root/tmp" XDG_CACHE_HOME="$root/cache"
