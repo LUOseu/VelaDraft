@@ -6,6 +6,7 @@ import pytest
 
 from scripts.velaserve_suite.a800 import board_spec, build_plan, idle_a800, record_case_hashes
 from scripts.velaserve_suite.a800_assets import verify_media
+from scripts.velaserve_suite.a800_preflight import _test_receipt
 from vlm_dflash.utils import sha256_file
 
 
@@ -89,3 +90,11 @@ def test_video_inventory_reads_official_ids_and_cpu_geometry(tmp_path, monkeypat
     assert set(observed) == set(ids)
     assert observed["625"]["name"] == "long-clip.mp4"
     assert 131072 in observed["316"]["eligible_visual_tokens"]
+
+
+def test_preflight_test_receipt_distinguishes_compatibility_dependencies(tmp_path):
+    log = tmp_path / "pytest.log"
+    result = _test_receipt('CPU test packages {"transformers":"5.12.1"}\n'
+                           "12 passed, 2 skipped, 1 warning in 3s\ntrailing warning\n", log)
+    assert result["packages"]["transformers"] == "5.12.1"
+    assert (result["passed"], result["skipped"], result["failures"]) == (12, 2, 0)
