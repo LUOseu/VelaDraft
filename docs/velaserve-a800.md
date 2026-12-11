@@ -96,3 +96,19 @@ Native service is measured from scheduling to the last output token. Each contex
 | VelaServe static route | 14 / 24 | 200.91 | 283.53 | 6.02 |
 
 Warm prefix fractions across the four arms ranged from 99.424% to 99.997%. Both VelaServe arms reported zero draft visual KV bytes. Dynamic routing used three or four distinct final page selections across the four turns of each clip and context. Static routing used one. Each VelaServe arm had one burst above 5 ms queue p99. The official panel uses short answers, so the analytical panel provides the longer decode comparison.
+
+## KV capacity and component ablations
+
+Each arm completed 24 requests per cell at 8K, 16K, and 32K with C=4, 8, and 12. All 63 cells completed without retractions. The table shows the 32K/C=12 cell for each arm.
+
+| Arm | KV slots | Client tok/s | Queue p99 (s) | Client E2E p99 (s) | Mean target CUDA-event span (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SGLang Triton AR | 291,792 | 6.15 | 159.44 | 338.17 | 36.93 |
+| Projected DFlash | 260,096 | 5.23 | 161.56 | 463.34 | 315.23 |
+| VelaServe Triton | 280,192 | 6.05 | 140.01 | 397.73 | 36.89 |
+| VelaVerify disabled | 280,192 | 5.13 | 167.06 | 454.83 | 324.68 |
+| VelaRoute disabled | 280,192 | 6.04 | 147.28 | 397.54 | 36.04 |
+| VelaSchedule disabled | 280,192 | 6.05 | 141.56 | 398.48 | 36.81 |
+| Text-only prefill disabled | 280,192 | 6.00 | 130.33 | 402.20 | 36.83 |
+
+VelaServe retained 20,096 more KV slots than Projected DFlash. At 32K/C=12, all seven arms recorded zero goodput under the 30 s TTFT and 100 ms TPOT thresholds. In that cell, text-only prefill reduced auxiliary capture from 847,692 planned native rows to 61,260 text rows.
