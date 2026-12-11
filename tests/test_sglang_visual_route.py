@@ -26,6 +26,28 @@ def test_prefill_tail_and_verify_tail_use_native_rows():
     assert committed_query_rows(torch.tensor([1, 2, 8]), 8).tolist() == [0, 9, 23]
 
 
+def test_compact_verify_graph_query_survives_native_routing_wrapper(monkeypatch):
+    from vlm_dflash.serving._sglang_verify_budget import PackedRows
+
+    router = NativeVisualRouter(VisualRoute.parse("page-summary:32"), 0)
+    attention = torch.nn.Identity()
+    attention.scaling, attention.head_dim, attention.tp_q_head_num = 1., 1, 1
+    layout = PackedRows.make((4,) * 16, 8, "cpu")
+    compact = torch.arange(64, dtype=torch.float32).view(-1, 1, 1)
+
+    def compact_forward(_batch):
+        router.pending = (True, compact)
+        return NS(can_run_graph=True)
+
+    runner = NS(forward=compact_forward, capture_head_hooks=[], capture_tail_hooks=[], decode_cuda_graph_runner=NS())
+    router.install(NS(attn=attention), target_runner=runner, block_size=8, dual_graph=True)
+    monkeypatch.setattr(router, "_publish_graph_query", lambda *_: setattr(router, "pending", (True, torch.zeros(128, 1, 1))))
+    mode = NS(is_decode=lambda: False, is_target_verify=lambda: True)
+    runner.forward(NS(forward_mode=mode, batch_size=16))
+    got = router.take(torch.full((16,), 2), 8, 16, packed=layout)
+    torch.testing.assert_close(got, compact[1::4])
+
+
 def test_page_route_config_uses_stride_budget_and_validates_refresh_parameters():
     route = VisualRoute.parse("page-summary:32")
     assert route.budget(37_632) == 1_176

@@ -237,7 +237,9 @@ class NativeVisualRouter:
         def forward(forward_batch, *args, **kwargs):
             self.pending = None
             output = original(forward_batch, *args, **kwargs)
-            if self._uses_native_graph(forward_batch) and output.can_run_graph:
+            # The compact verifier publishes its packed queries itself. A
+            # native replay only needs this readback when no queries arrived.
+            if self.pending is None and self._uses_native_graph(forward_batch) and output.can_run_graph:
                 runner = target_runner.decode_cuda_graph_runner
                 if self.dual_graph and forward_batch.forward_mode.is_decode():
                     runner = runner.vela_exact_ar_runner
