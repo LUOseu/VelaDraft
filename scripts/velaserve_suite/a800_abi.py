@@ -71,6 +71,20 @@ def linker_errors(output):
     ]
 
 
+def package_check(engine, installed, returncode, output):
+    """Accept the reference vLLM tree's sole editable-install metadata mismatch."""
+    expected = (
+        f"vlm-dflash {installed['vlm-dflash']} has requirement transformers>=5.12, "
+        "but you have transformers 5.11.0."
+    )
+    known = (
+        engine == "vllm" and installed["transformers"] == "5.11.0"
+        and returncode == 1 and output.strip() == expected
+    )
+    return {"ok": returncode == 0 or known, "returncode": returncode, "output": output.strip(),
+            "known_baseline_mismatch": known}
+
+
 def sglang_sm80_variant(path):
     """Read the Ampere variant branch of the pinned sgl-kernel loader."""
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -207,8 +221,8 @@ def run(engine, cuda_link_stub_dir, cuobjdump):
     plugin_group = "sglang.srt.plugins" if engine == "sglang" else "vllm.general_plugins"
     plugins = {entry.name: entry.value for entry in installed.entry_points if entry.group == plugin_group}
     expected_plugin = "velaserve" if engine == "sglang" else "vela_visual_kv"
-    pip_check = subprocess.run([sys.executable, "-m", "pip", "check"], capture_output=True, text=True,
-                               timeout=30)
+    pip = subprocess.run([sys.executable, "-m", "pip", "check"], capture_output=True, text=True, timeout=30)
+    pip_check = package_check(engine, packages, pip.returncode, pip.stdout + pip.stderr)
     result = {
         "engine": engine, "python": sys.executable, "environment": sys.prefix,
         "packages": packages, "imports": imports, "cpu_tensor_sum": cpu_sum,
@@ -217,7 +231,7 @@ def run(engine, cuda_link_stub_dir, cuobjdump):
                       "files": toolchain, "compiler_targets_sm80": "sm_80" in nvcc_targets},
         "source_bindings": source, "native_linkage": elf, "registered_entry_points": plugins,
         "sglang_discovered_plugins_cpu_mode": discovered_plugins,
-        "pip_check": {"returncode": pip_check.returncode, "output": (pip_check.stdout + pip_check.stderr).strip()},
+        "pip_check": pip_check,
     }
     if engine == "vllm":
         result["optional_visual_plugin_source"] = _optional_vllm_visual_plugin(site)
@@ -231,7 +245,7 @@ def run(engine, cuda_link_stub_dir, cuobjdump):
         and (engine != "sglang" or "velaserve" in discovered_plugins)
         and all(check["ok"] for check in (*source, *elf["checks"]))
         and "sm_80" in elf["embedded_cubin_architectures"]
-        and pip_check.returncode == 0
+        and pip_check["ok"]
     )
     return result
 

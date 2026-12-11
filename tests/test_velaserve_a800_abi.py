@@ -42,3 +42,13 @@ def test_ampere_library_is_selected_from_loader_source(tmp_path):
         encoding="utf-8",
     )
     assert sglang_sm80_variant(loader) == "precise"
+
+
+def test_vllm_pip_check_accepts_only_the_exact_reference_diagnostic():
+    from scripts.velaserve_suite.a800_abi import package_check
+
+    installed = {"vlm-dflash": "0.3.1", "transformers": "5.11.0"}
+    known = "vlm-dflash 0.3.1 has requirement transformers>=5.12, but you have transformers 5.11.0."
+    assert package_check("vllm", installed, 1, known)["known_baseline_mismatch"]
+    assert not package_check("vllm", installed, 1, known + "\nAnother missing package.")["ok"]
+    assert not package_check("sglang", installed, 1, known)["ok"]
