@@ -5,11 +5,14 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import threading
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from scripts.velaserve_suite.campaign import _device_query, gpu_is_idle
@@ -37,6 +40,46 @@ def request_timeout(table, override=None):
         return override
     # Several queued MP4 decodes can precede the last request in a burst.
     return 3600 if table in (3, 4) else 900
+
+
+@contextmanager
+def observe_profile_gpu(report):
+    device = os.environ.get("VELA_SUITE_PHYSICAL_GPU")
+    if device is None:
+        yield
+        return
+    gpu, owner = int(device), os.getuid()
+    stop = threading.Event()
+    evidence = []
+
+    def poll():
+        seen = set()
+        while not stop.is_set():
+            try:
+                pids = _device_query(gpu, "pid", gpu=False).split()
+            except (OSError, subprocess.SubprocessError):
+                pids = []
+            for pid in pids:
+                if not pid.isdecimal() or pid in seen:
+                    continue
+                try:
+                    uid = Path(f"/proc/{pid}").stat().st_uid
+                except OSError:
+                    continue
+                if uid != owner:
+                    evidence.append({"gpu": gpu, "pid": int(pid), "uid": uid, "observed_epoch_s": time.time()})
+                    seen.add(pid)
+            stop.wait(5)
+
+    monitor = threading.Thread(target=poll, daemon=True)
+    monitor.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        monitor.join()
+        if evidence:
+            report["external_gpu_processes"] = evidence
 
 
 def build_parser():
@@ -119,9 +162,11 @@ def run_isolated_profiles(argv, profiles, report, output, save, *, expected_conf
         if device is not None and report.setdefault("device", device).get("name") != device.get("name"):
             raise ValueError("Isolated profiles must run on the same GPU model.")
         report["profiles"].append({"frames": frames, "receipt": str(receipt), "returncode": returncode,
-                                   "status": result.get("status"), "reused": reused, "device": device})
-        for key in ("cases", "configurations"):
-            report[key].extend(result.get(key, ()))
+                                   "status": result.get("status"), "reused": reused, "device": device,
+                                   "external_gpu_processes": result.get("external_gpu_processes", [])})
+        if result.get("status") != "contaminated":
+            for key in ("cases", "configurations"):
+                report[key].extend(result.get(key, ()))
         if returncode or result.get("status") != "complete":
             report.setdefault("profile_failures", []).append({"frames": frames,
                 "workload_ids": [case.id for case in profile], "returncode": returncode,
@@ -200,10 +245,11 @@ def main(argv=None):
             profile, = profiles
             maximum = max(case.concurrency for case in profile)
             try:
-                if args.arm == "vllm-ar":
-                    asyncio.run(runtime.run_vllm(args, profile, assets, processor, report, output, maximum))
-                else:
-                    runtime.run_sglang(args, profile, assets, processor, report, output, maximum)
+                with observe_profile_gpu(report):
+                    if args.arm == "vllm-ar":
+                        asyncio.run(runtime.run_vllm(args, profile, assets, processor, report, output, maximum))
+                    else:
+                        runtime.run_sglang(args, profile, assets, processor, report, output, maximum)
             except Exception as error:
                 report.setdefault("profile_failures", []).append({
                     "frames": profile[0].frames, "workload_ids": [case.id for case in profile],
@@ -211,7 +257,9 @@ def main(argv=None):
                 })
                 save(output, report)
         failed_cases = [case["workload"]["id"] for case in report["cases"] if case["status"] != "complete"]
-        if len(report["cases"]) != len(cases) or failed_cases or report.get("profile_failures"):
+        if report.get("external_gpu_processes"):
+            report["status"] = "contaminated"
+        elif len(report["cases"]) != len(cases) or failed_cases or report.get("profile_failures"):
             report.update(status="partial" if report["cases"] else "failed", failed_cases=failed_cases)
         else:
             report["status"] = "complete"

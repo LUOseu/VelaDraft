@@ -64,6 +64,22 @@ def test_native_profile_rechecks_the_physical_gpu_before_engine_start(monkeypatc
     assert seen == [(3, "memory.used", True), (3, "pid", False)]
 
 
+def test_contaminated_profile_remains_a_raw_receipt_but_adds_no_comparison_case(tmp_path, monkeypatch):
+    case = workloads.table_cases(2, "triton-ar")[0]
+    output = tmp_path / "table2-triton-ar.json"
+
+    def run(command, *, check):
+        directory = Path(command[-3])
+        directory.mkdir(parents=True)
+        (directory / output.name).write_text(json.dumps({"table": 2, "arm": "triton-ar",
+            "workloads": [case.to_dict()], "status": "contaminated", "cases": [{"status": "complete"}]}))
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(run_suite.subprocess, "run", run)
+    report = {"table": 2, "arm": "triton-ar", "cases": [], "configurations": []}
+    run_suite.run_isolated_profiles([], [[case]], report, output, lambda path, data: None)
+    assert not report["cases"]
+    assert report["profiles"][0]["status"] == "contaminated"
 def test_video_bursts_have_time_to_finish_cpu_media_processing():
     assert run_suite.request_timeout(3) == 3600
     assert run_suite.request_timeout(4) == 3600

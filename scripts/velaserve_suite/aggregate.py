@@ -222,6 +222,9 @@ def _sources(root, variant, slo, issues):
             continue
         receipts.append({"variant": variant, "path": path.name, "sha256": hashlib.sha256(blob).hexdigest(),
                          "status": payload.get("status"), "table": payload.get("table"), "arm": payload.get("arm")})
+        if payload.get("status") == "contaminated":
+            issues.append({"kind": "external_gpu_occupancy", "file": path.name, "variant": variant})
+            continue
         for case in payload.get("cases", []):
             try:
                 row = _status_payload(payload, case, variant, slo)
