@@ -8,47 +8,12 @@ from weakref import ref
 
 import torch
 
+from ._sglang_mm_identity import verified_mm_identity
+
 
 PREFIX_ENTRIES_ENV = "VELA_SGLANG_PREFIX_CACHE_ENTRIES"
 PREFIX_BYTES_ENV = "VELA_SGLANG_PREFIX_CACHE_BYTES"
 _DEFAULT_BYTES = 256 * 1024 * 1024
-
-
-def _hash_value(value):
-    if isinstance(value, torch.Tensor) and value.layout == torch.strided:
-        contiguous = value.detach().contiguous().reshape(-1).view(torch.uint8).cpu()
-        return (str(value.dtype), tuple(value.shape), sha256(memoryview(contiguous.numpy())).digest())
-    if isinstance(value, (str, bytes, int, float, bool)) or value is None:
-        return value
-    if isinstance(value, (tuple, list)):
-        return tuple(_hash_value(item) for item in value)
-    raise TypeError("Unsupported multimodal identity field.")
-
-
-def _media_key(media):
-    if media is None:
-        return ()
-    identity = []
-    for item in media.mm_items:
-        digest = getattr(item, "identity", None)
-        if not isinstance(digest, bytes) or len(digest) != 32:
-            payload = getattr(item, "feature", None)
-            if payload is None:
-                payload = getattr(item, "precomputed_embeddings", None)
-            if not isinstance(payload, (torch.Tensor, bytes)):
-                return None
-            digest = _hash_value(payload)
-        elif not item.offsets:
-            return None
-        metadata = getattr(item, "model_specific_data", {})
-        geometry = tuple(
-            (name, _hash_value(metadata[name]))
-            for name in ("image_grid_thw", "video_grid_thw", "second_per_grid_ts", "video_timestamps")
-            if name in metadata
-        )
-        identity.append((str(getattr(item, "modality", "")), digest,
-                         tuple(tuple(span) for span in (item.offsets or ())), geometry))
-    return tuple(identity), _hash_value(getattr(media, "mrope_position_delta", None))
 
 
 def _prefix_bytes(request, length):
@@ -103,6 +68,7 @@ class _VelaPrefixCache:
         self.static_route = static_route
         self.snapshots = OrderedDict()
         self.bytes = self.text_tokens = self.hits = self.misses = self.evictions = 0
+        self.unverified_media = 0
 
     @classmethod
     def from_environment(cls, environment, pool, *, static_route=False):
@@ -120,20 +86,18 @@ class _VelaPrefixCache:
         # embedding overrides may share token IDs while producing different K/V.
         if getattr(request, "skip_radix_cache_insert", False):
             return False
-        if hasattr(request, "_vela_prefix_identity_valid"):
-            return request._vela_prefix_identity_valid
-        try:
-            media = _media_key(request.multimodal_inputs)
-        except (TypeError, ValueError, RuntimeError):
-            media = None
-        if media is None:
+        media = verified_mm_identity(request.multimodal_inputs)
+        cached = getattr(request, "_vela_prefix_identity", None)
+        if media is None or (cached is not None and cached != media):
             request.skip_radix_cache_insert = True
-            request._vela_prefix_identity_valid = False
+            self.unverified_media += 1
             return False
+        if cached is not None:
+            return True
         if media:
             salt = (getattr(request, "cache_salt", None), media)
             request.cache_salt = "velaserve:" + sha256(repr(salt).encode()).hexdigest()
-        request._vela_prefix_identity_valid = True
+        request._vela_prefix_identity = media
         return True
 
     def _key(self, request, length):
@@ -235,16 +199,24 @@ class _VelaPrefixCache:
             "prefix_cache_hits": self.hits,
             "prefix_cache_misses": self.misses,
             "prefix_cache_evictions": self.evictions,
+            "prefix_cache_unverified_media": self.unverified_media,
         }
 
 
 def prepare_prefix_match(cache, original, request, tree, args, kwargs, rematch):
     prepared = cache.prepare_request(request)
-    result = original(request, tree, *args, **kwargs)
+    # Prepare input IDs without probing a shared namespace for inputs we
+    # cannot identify. The zero-length native match supplies the root node and
+    # clears any prefix state left over from a previous scheduling pass.
+    result = original(request, tree if prepared else None, *args, **kwargs)
     request._vela_prefix_restore = None
     request._vela_adopted_prefix = None
+    if not prepared:
+        rematch(request, tree, request.full_untruncated_fill_ids, max_prefix_len=0)
+        request.kv.cache_protected_len = request.prefix_len
+        return result
     if request.prefix_len:
-        matched, snapshot = cache.match(request, request.prefix_len, page_size=tree.page_size) if prepared else (0, None)
+        matched, snapshot = cache.match(request, request.prefix_len, page_size=tree.page_size)
         if matched != request.prefix_len:
             rematch(request, tree, request.full_untruncated_fill_ids, max_prefix_len=matched)
             request.kv.cache_protected_len = request.prefix_len

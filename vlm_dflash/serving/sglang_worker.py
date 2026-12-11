@@ -17,6 +17,9 @@ import torch
 from ._sglang_compact_verify_graph import COMPACT_GRAPH_ENV, CompactGraphConfig
 from ._sglang_decode_replay import DECODE_REPLAY_ENV, NativeDecodeReplay, decode_replay_requested
 from ._sglang_dual_verify_graph import install_dual_verify_graph
+from ._sglang_mm_identity import (
+    capture_before_mm_transport, certify_tokenizer_media, preserve_mm_executor_context,
+)
 from ._sglang_pavb import PAVB_ARCH, validate_pavb_config
 from ._sglang_prefix_cache import (
     PREFIX_BYTES_ENV, PREFIX_ENTRIES_ENV, _VelaPrefixCache, prepare_prefix_match, retain_admitted_prefix,
@@ -1464,6 +1467,13 @@ def register_sglang_worker():
         HookType.AROUND,
     )
     if PREFIX_ENTRIES_ENV in os.environ:
+        for target, hook in (
+            ("sglang.srt.managers.tokenizer_manager.TokenizerManager._tokenize_one_request", certify_tokenizer_media),
+            ("sglang.srt.multimodal.processors.base_processor.BaseMultimodalProcessor._prepare_mm_items_for_transport",
+             capture_before_mm_transport),
+            ("sglang.srt.multimodal.processors.executor.MultimodalProcessorExecutor.run", preserve_mm_executor_context),
+        ):
+            HookRegistry.register(target, hook, HookType.AROUND)
         HookRegistry.register(
             "sglang.srt.managers.scheduler.Scheduler.__init__", _bind_prefix_cache, HookType.AROUND,
         )

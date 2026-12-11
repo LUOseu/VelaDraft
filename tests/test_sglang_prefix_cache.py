@@ -1,27 +1,45 @@
 """Exercise multimodal prefix reuse without requiring a serving engine."""
 
+import asyncio
 from types import SimpleNamespace as NS
 
 import torch
 import pytest
 
 from tests.test_sglang_worker import _Draft, _Request, _batch, _hidden, _target_runner
+from vlm_dflash.serving._sglang_mm_identity import (
+    MM_IDENTITY_KEY, capture_before_mm_transport, certify_tokenizer_media,
+)
 from vlm_dflash.serving._sglang_prefix_cache import _VelaPrefixCache, prepare_prefix_match, retain_admitted_prefix
 from vlm_dflash.serving._sglang_visual_route import NativeVisualRouter, VisualRoute
 from vlm_dflash.serving.sglang_worker import _AcceptedTextKV
 
 
-def _request(row, suffix, *, label=b"x" * 32, salt="reader"):
+def _certify(request):
+    async def tokenize(_tokenizer, obj):
+        media = obj.multimodal_inputs
+        capture_before_mm_transport(lambda _proc, items: items, None, media.mm_items)
+        return NS(mm_inputs=media)
+
+    return asyncio.run(certify_tokenizer_media(tokenize, NS(), request))
+
+
+def _request(row, suffix, *, label=b"x" * 32, salt="reader", verified=True):
     request = _Request(row, 32769 + len(suffix))
     request.origin_input_ids = [2] + [-42] * 32768 + suffix
     request.output_ids = []
     request.cache_salt = salt
     request.extra_key = None
-    span = NS(is_image=lambda: False, is_video=lambda: True, offsets=[(1, 32768)], identity=label)
+    span = NS(is_image=lambda: False, is_video=lambda: True, offsets=[(1, 32768)],
+              identity=b"x" * 32, hash=17, pad_value=-42, modality="VIDEO", format="NORMAL",
+              feature=torch.tensor(list(label), dtype=torch.uint8), precomputed_embeddings=None,
+              model_specific_data={"video_grid_thw": torch.tensor([[256, 16, 32]])})
     text_pos = torch.arange(len(request.origin_input_ids))
     request.multimodal_inputs = NS(
         mm_items=[span], mrope_positions=text_pos.repeat(3, 1), mrope_position_delta=torch.tensor([[-4]]),
     )
+    if verified:
+        _certify(request)
     return request
 
 
@@ -99,6 +117,7 @@ def test_mismatched_media_and_namespace_fail_closed_without_allocating_draft_row
     cache.remember_prefix(first, cache.requests[first])
     shifted = _request(4, [7, 18])
     shifted.multimodal_inputs.mrope_position_delta = torch.tensor([[-5]])
+    _certify(shifted)
     for other in (_request(2, [7, 18], label=b"y" * 32), _request(3, [7, 18], salt="other"), shifted):
         assert cache.prefix_cache.prepare_request(other)
         assert cache.prefix_cache.match(other, 32770, page_size=1) == (0, None)
@@ -204,3 +223,42 @@ def test_admitted_ticket_survives_eviction_and_rejected_ticket_releases_probe():
     cache.prefill(warm, _hidden([7, 19]), 2)
     assert cache.requests[current].text_tokens == 3
     assert current._vela_adopted_prefix is None
+
+
+def test_caller_native_identity_is_never_a_scheduler_verification_certificate():
+    cache = _VelaPrefixCache(2, 2**24)
+    request = _request(1, [7, 8], verified=False)
+    item = request.multimodal_inputs.mm_items[0]
+    assert len(item.identity) == 32
+    # Non-bytes, wrong item count and malformed certificates fail closed.
+    for stamp in (None, "fake", b"q" * 32, b"\0\0\0\2" + b"x" * 32):
+        probe = _request(1, [7, 8], verified=False)
+        probe.multimodal_inputs.mm_items[0].model_specific_data[MM_IDENTITY_KEY] = stamp
+        def initialize(request, tree):
+            assert tree is None  # Never probe shared native Radix with an unverified namespace.
+            _native_prefix(32768)(request, tree)
+
+        prepare_prefix_match(cache, initialize, probe, NS(page_size=16), (), {}, _rematch)
+        assert probe.skip_radix_cache_insert
+        assert probe.prefix_len == probe.kv.cache_protected_len == 0
+        assert probe._vela_prefix_restore is None
+    assert cache.stats()["prefix_cache_unverified_media"] == 4
+
+
+def test_scheduler_uses_verified_bytes_without_visiting_feature_or_mrope():
+    cache = _VelaPrefixCache(2, 2**24)
+    plain = _request(1, [7, 8])
+    relocated = _request(2, [7, 9])
+
+    class IPCProxy:
+        def __getattr__(self, name):
+            raise AssertionError(f"Scheduler accessed a payload field: {name}")
+
+    item = relocated.multimodal_inputs.mm_items[0]
+    item.feature = IPCProxy()
+    item.identity = b"not the verified digest".ljust(32, b"x")
+    relocated.multimodal_inputs.mrope_positions = IPCProxy()
+    relocated.multimodal_inputs.mrope_position_delta = IPCProxy()
+    assert cache.prepare_request(plain) and cache.prepare_request(relocated)
+    assert plain.cache_salt == relocated.cache_salt
+    assert item.hash == 17 and item.pad_value == -42

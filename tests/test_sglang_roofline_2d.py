@@ -72,6 +72,123 @@ def test_full_probe_recovers_when_acceptance_improves():
     assert policy.planned_widths == (8,) * 8
 
 
+@pytest.mark.parametrize("batch", [32, 64])
+def test_due_probe_keeps_exact_ar_when_no_admitted_width_beats_it(batch):
+    policy = budget(CompactGraphConfig((1, 4, 8)))
+    worker, requests = workload(batch, 801, state=lambda: verify.OnlineAcceptance(
+        survival=(.05, 0, 0, 0, 0, 0, 0), rounds_since_full=8,
+    ))
+    pool = NS(page_size=16)
+    for _ in range(3):
+        policy.plan_mixed_batch(worker, requests, pool=pool)
+        assert policy.use_exact_ar(batch, 8)
+        policy.record_exact_ar(batch, 8, can_run_graph=True)
+        policy.record_mixed_acceptance(worker, requests, (1,) * batch)
+        policy.clear()
+    stats = policy.stats()["roofline"]
+    decisions = stats["decisions"]
+    assert decisions["exact_ar"] == decisions["probe_infeasible"] == 3
+    assert "probe_full" not in decisions
+    assert stats["probe_widths_by_batch"] == {}
+
+
+@pytest.mark.parametrize("stage_cost,expected_width", [
+    ({"draft_ms": 5.708250741, "draft_ms_per_request": .485169069}, 4),
+    ({"effective_tflops": 39.}, 2),
+])
+def test_due_probe_uses_best_feasible_compact_width_at_same_batch(stage_cost, expected_width):
+    model = verify.verification_policy(None, None, roofline_2d=True)
+    model = replace(model, cost=replace(model.cost, **stage_cost))
+    policy = verify.NativeVerifyBudget(model, CompactGraphConfig((32,)))
+    worker, requests = workload(32, 801, state=lambda: verify.OnlineAcceptance(
+        survival=(.05, 0, 0, 0, 0, 0, 0), rounds_since_full=8,
+    ))
+
+    policy.plan_mixed_batch(worker, requests, pool=NS(page_size=16))
+
+    assert policy.planned_widths == (expected_width,) * 32
+    stats = policy.stats()["roofline"]
+    assert stats["decisions"][f"probe_width_{expected_width}"] == 1
+    assert stats["probe_widths_by_batch"] == {f"32:{expected_width}": 1}
+
+
+def test_due_probe_is_reconsidered_when_the_same_requests_gain_longer_context():
+    policy = budget(CompactGraphConfig((1, 4, 8)))
+    worker, requests = workload(32, 512, state=lambda: verify.OnlineAcceptance(
+        survival=(.05, 0, 0, 0, 0, 0, 0), rounds_since_full=8,
+    ))
+    pool = NS(page_size=16)
+    policy.plan_mixed_batch(worker, requests, pool=pool)
+    assert policy.use_exact_ar(32, 8)
+    policy.record_mixed_acceptance(worker, requests, (1,) * 32)
+    for entry in worker._vela_text.requests.values():
+        entry.prefix_len = 4096
+
+    policy.clear()
+    policy.plan_mixed_batch(worker, requests, pool=pool)
+    assert policy.planned_widths == (8,) * 32
+    policy.record_mixed_acceptance(worker, requests, (8,) * 32)
+
+    policy.clear()
+    policy.plan_mixed_batch(worker, requests, pool=pool)
+    assert policy.planned_widths == (8,) * 32
+    assert policy.stats()["roofline"]["decisions"]["probe_full"] == 1
+
+
+def test_measured_large_batch_keeps_ar_with_compact_graphs_and_reprobes_after_shrinking():
+    model = verify.verification_policy(None, None, roofline_2d=True)
+    model = replace(model, cost=replace(model.cost, draft_ms=5.708250741, draft_ms_per_request=.485169069))
+    policy = verify.NativeVerifyBudget(model, CompactGraphConfig((8, 64)))
+    worker, requests = workload(64, 801, state=lambda: verify.OnlineAcceptance(
+        survival=(.05, 0, 0, 0, 0, 0, 0), rounds_since_full=8,
+    ))
+    pool = NS(page_size=16)
+    policy.graphs.pool = pool
+    for width in (2, 4):
+        policy.graphs.entries[(64, 64 * width)] = object()
+        assert policy.graphs.availability(pool, (64, 64 * width)) == "warm"
+    policy.plan_mixed_batch(worker, requests, pool=pool)
+    assert policy.use_exact_ar(64, 8)
+    policy.record_exact_ar(64, 8, can_run_graph=True)
+    policy.record_mixed_acceptance(worker, requests, (1,) * 64)
+    policy.clear()
+
+    active = requests[:8]
+    policy.plan_mixed_batch(worker, active, pool=pool)
+    assert policy.planned_widths == (8,) * len(active)
+    policy.record_mixed_acceptance(worker, active, (8,) * len(active))
+    assert all(worker._vela_text.requests[request].acceptance.rounds_since_full == 0 for request in active)
+    stats = policy.stats()["roofline"]
+    decisions = stats["decisions"]
+    assert decisions["probe_infeasible"] == decisions["probe_full"] == 1
+    assert stats["probe_widths_by_batch"] == {"8:8": 1}
+
+
+def test_narrow_probe_refreshes_observed_slots_without_refreshing_the_tail():
+    model = verify.verification_policy(None, None, roofline_2d=True)
+    model = replace(model, cost=replace(model.cost, effective_tflops=39.))
+    policy = verify.NativeVerifyBudget(model, CompactGraphConfig((32,)))
+    worker, requests = workload(32, 801, state=lambda: verify.OnlineAcceptance(
+        survival=(.05, 0, 0, 0, 0, 0, 0), rounds_since_full=8,
+    ))
+    pool = NS(page_size=16)
+    policy.plan_mixed_batch(worker, requests, pool=pool)
+    assert policy.planned_widths == (2,) * 32
+    policy.record_mixed_acceptance(worker, requests, (1,) * 32)
+    state = worker._vela_text.requests[requests[0]].acceptance
+    assert state.rounds_since_full == 9
+    assert state.rounds_since_observation == (0, 9, 9, 9, 9, 9, 9)
+    for _ in range(model.cost.probe_interval):
+        policy.clear()
+        policy.plan_mixed_batch(worker, requests, pool=pool)
+        assert policy.use_exact_ar(32, 8)
+        policy.record_mixed_acceptance(worker, requests, (1,) * 32)
+    policy.clear()
+    policy.plan_mixed_batch(worker, requests, pool=pool)
+    assert policy.planned_widths == (2,) * 32
+    assert policy.stats()["roofline"]["decisions"]["probe_width_2"] == 2
+
+
 # Full-width decode chunks from the completed 16K and 32K FlashInfer receipts.
 # The initial prefill token and last (length-capped) output chunk are excluded.
 @pytest.mark.parametrize("prompt_tokens,committed,first_narrow", [

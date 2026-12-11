@@ -154,6 +154,7 @@ class OnlineAcceptance:
     idle_rounds: int = 0
     survival: tuple[float, ...] | None = None
     rounds_since_full: int = 0
+    rounds_since_observation: tuple[int, ...] | None = None
 
     def observe(self, *, offered, accepted):
         if offered == 0:
@@ -166,8 +167,12 @@ class OnlineAcceptance:
         self.ema = sample if self.ema is None else 0.75 * self.ema + 0.25 * sample
         self.idle_rounds = 0
 
-    def survival_estimate(self, prior):
+    def survival_estimate(self, prior, *, stale_after=None):
         values = prior if self.survival is None else self.survival
+        if stale_after is not None and self.rounds_since_full >= stale_after:
+            ages = self.rounds_since_observation or (self.rounds_since_full,) * len(prior)
+            values = (max(value, initial) if age >= stale_after else value
+                      for value, initial, age in zip(values, prior, ages, strict=True))
         # Narrow probes censor later slots, so their independently updated
         # estimates can cross. The survival curve used for decisions cannot.
         return tuple(accumulate(values, min))
@@ -180,7 +185,18 @@ class OnlineAcceptance:
             value + alpha * (int(accepted >= slot) - value) if slot <= offered else value
             for slot, value in enumerate(values, 1)
         )
-        self.rounds_since_full = 0 if offered == len(prior) else self.rounds_since_full + 1
+        if offered == len(prior):
+            self.rounds_since_full = 0
+            self.rounds_since_observation = None
+        else:
+            # A narrow probe refreshes precisely its offered slots. Leave
+            # deeper slots stale and keep fresh slots out of immediate probes.
+            if offered or self.rounds_since_observation is not None:
+                ages = self.rounds_since_observation or (self.rounds_since_full,) * len(prior)
+                self.rounds_since_observation = tuple(
+                    0 if slot <= offered else age + 1 for slot, age in enumerate(ages, 1)
+                )
+            self.rounds_since_full += 1
 
 
 @dataclass(frozen=True)
@@ -518,6 +534,7 @@ class NativeVerifyBudget:
         self.profile_histogram = Counter()
         self.graph_budget_modes = Counter()
         self.roofline_decisions = Counter()
+        self.probe_widths_by_batch = Counter()
         self.exact_ar_execution = Counter()
         self.exact_ar_rows_by_batch = Counter()
         self.mixed_ema_stats = Counter(skipped_requests=0, forwarded_requests=0, probes=0, mixed_batches=0)
@@ -678,32 +695,38 @@ class NativeVerifyBudget:
         prior = cost.prior(block - 1)
         total_kv_tokens = sum(entry.prefix_len for entry in entries)
         states = [entry.acceptance for entry in entries]
-        if block > 1 and max(state.rounds_since_full for state in states) >= cost.probe_interval:
-            width = block
-            self.roofline_decisions["probe_full"] += 1
-        else:
-            widths = [1, block]
-            if self.graphs is not None:
-                widths.extend(
-                    w for w in (2, 4) if w < block and self._roofline_graph_available(pool, batch, batch * w, block)
-                )
-            expected_additional = tuple(accumulate(map(sum, zip(*(state.survival_estimate(prior) for state in states)))))
+        widths = [1, block]
+        if self.graphs is not None:
+            widths.extend(
+                w for w in (2, 4) if w < block and self._roofline_graph_available(pool, batch, batch * w, block)
+            )
+        step_cost = {width: cost.step_ms(batch, width, total_kv_tokens) for width in widths}
 
-            def progress(width):
-                return batch + (expected_additional[width - 2] if width > 1 else 0.)
+        def expected_progress(stale_after=None):
+            curves = [state.survival_estimate(prior, stale_after=stale_after) for state in states]
+            return tuple(accumulate(map(sum, zip(*curves)), initial=batch))
 
-            def throughput(width):
-                return progress(width) / cost.step_ms(batch, width, total_kv_tokens)
+        progress = expected_progress()
+        width = max(widths, key=lambda w: progress[w - 1] / step_cost[w])
+        if 1 < width < block and cost.compact_min_saving_ms > 0:
+            compact_equal_progress_ms = step_cost[width] * progress[block - 1] / progress[width - 1]
+            if step_cost[block] - compact_equal_progress_ms < cost.compact_min_saving_ms:
+                # The decoder already has a native full-width graph.
+                # Keep it unless compaction saves a resolvable amount.
+                width = block
+                self.roofline_decisions["compact_gain_below_resolution"] += 1
 
-            width = max(widths, key=throughput)
-            if 1 < width < block and cost.compact_min_saving_ms > 0:
-                full_step_ms = cost.step_ms(batch, block, total_kv_tokens)
-                compact_equal_progress_ms = progress(block) / throughput(width)
-                if full_step_ms - compact_equal_progress_ms < cost.compact_min_saving_ms:
-                    # The decoder already has a native full-width graph.
-                    # Keep it unless compaction saves a resolvable amount.
-                    width = block
-                    self.roofline_decisions["compact_gain_below_resolution"] += 1
+        if width < block and any(state.rounds_since_full >= cost.probe_interval for state in states):
+            optimistic = expected_progress(stale_after=cost.probe_interval)
+            probe = max((w for w in widths if w > width), key=lambda w: (optimistic[w - 1] / step_cost[w], -w))
+            equal_progress_ms = step_cost[probe] * progress[width - 1] / optimistic[probe - 1]
+            saving_ms = step_cost[width] - equal_progress_ms
+            if saving_ms > 0 and saving_ms >= cost.compact_min_saving_ms:
+                width = probe
+                self.roofline_decisions["probe_full" if width == block else f"probe_width_{width}"] += 1
+                self.probe_widths_by_batch[f"{batch}:{width}"] += 1
+            else:
+                self.roofline_decisions["probe_infeasible"] += 1
         self.roofline_decisions[f"width_{width}"] += 1
         self.planned_widths = (width,) * batch
 
@@ -804,7 +827,9 @@ class NativeVerifyBudget:
             **({"roofline": {"hardware": self.hardware, "ridge_rows": self.policy.ridge_rows,
                             "visual_entropy": self.visual_entropy,
                             "decisions": dict(self.roofline_decisions),
-                            **({"context_cost": asdict(self.policy.cost)} if self.roofline_2d else {}),
+                            **({"context_cost": asdict(self.policy.cost),
+                                "probe_widths_by_batch": dict(self.probe_widths_by_batch)}
+                               if self.roofline_2d else {}),
                             **({"ar_fallback": self.policy.ar_fallback,
                                 "exact_ar_execution": dict(self.exact_ar_execution),
                                 "exact_ar_rows_by_batch": dict(self.exact_ar_rows_by_batch)}
