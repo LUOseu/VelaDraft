@@ -249,7 +249,12 @@ class _AcceptedTextKV:
                 remaining -= chunk.size(2)
         if remaining:
             raise RuntimeError("VelaServe cached draft prefix did not cover its text rows.")
-        if snapshot.selection is not None and entry.visual_positions[-1] < start:
+        if snapshot.selection is not None and (
+            entry.visual_positions[-1] < start or snapshot.shares_visual_prefix(request)
+        ):
+            # An aligned hit can end inside the final visual page. The target
+            # replays the suffix before routing and the matching visual tokens
+            # have the same causal history as the saved envelope.
             selected = snapshot.frozen_pages
             entry.page_route = PageRouteState(
                 snapshot.selection, snapshot.selection.fixed if selected is None else selected,

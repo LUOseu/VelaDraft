@@ -26,13 +26,13 @@ def _request(row, suffix, *, label=b"x" * 32, salt="reader"):
 
 
 @pytest.mark.parametrize("static", [False, True])
-def test_shared_video_prefix_restores_leased_text_and_reroutes_new_question(static):
+@pytest.mark.parametrize("shared", [32768, 32770])
+def test_shared_video_prefix_restores_leased_text_and_reroutes_new_question(static, shared):
     cache = _AcceptedTextKV(
         _Draft(), prefix_cache=_VelaPrefixCache(4, 2**24, static_route=static), pool_capacity=32,
     )
     first = _request(1, [7, 8, 9])
     second = _request(2, [7, 18, 19, 20])
-    shared = 32770
     for request in (first, second):
         assert cache.prefix_cache.prepare_request(request)
     route = VisualRoute.parse("page-summary:16:0:32:8:0.8")
@@ -63,17 +63,20 @@ def test_shared_video_prefix_restores_leased_text_and_reroutes_new_question(stat
     assert cache.prefix_cache.match(second, shared, page_size=1)[0] == shared
 
     warm = _batch([second], [len(second.origin_input_ids)], prefixes=[shared])
-    cache.prefill(warm, _hidden([18, 19, 20]), 3)
+    suffix_text = [7, 18, 19, 20] if shared == 32768 else [18, 19, 20]
+    retained_rows = 1 if shared == 32768 else 2
+    plan = cache.prefill_capture(warm)
+    cache.prefill(warm, _hidden(suffix_text), plan.native_rows, capture=plan)
     restored = cache.requests[second]
     assert restored.visual_positions is first_entry.visual_positions and restored.rope_delta == -4
-    assert torch.equal(restored.chunks[0], old_chunk[:, :, :2])
+    assert torch.equal(restored.chunks[0], old_chunk[:, :, :retained_rows])
     assert restored.lease_owners[0] is old_chunk
-    assert cache.pool.slot_ids(restored.chunks, lease_owners=restored.lease_owners)[:2] == [0, 1]
+    assert cache.pool.slot_ids(restored.chunks, lease_owners=restored.lease_owners)[:retained_rows] == list(range(retained_rows))
     with pytest.raises(ValueError, match="live parent"):
         cache.pool.slot_ids(restored.chunks)
     assert restored.page_route.selection is first_route.selection
     assert restored.page_route is not first_route
-    assert cache.draft.projected_inputs == [[1, 7, 8, 9], [18, 19, 20]]
+    assert cache.draft.projected_inputs == [[1, 7, 8, 9], suffix_text]
     router.prefill_page_summaries(runner, warm, [restored], [torch.tensor([[-1.0, 0.0]])])
     assert router.summary_builds == 1
     selected = router.select_batch(runner, warm, [restored])[0]

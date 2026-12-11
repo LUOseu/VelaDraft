@@ -76,6 +76,7 @@ def _common_pages(left, right, page_size):
 @dataclass(frozen=True)
 class _PrefixSnapshot:
     length: int
+    token_prefix: bytes
     chunks: tuple
     lease_owners: tuple
     visual_positions: tuple[int, ...]
@@ -84,6 +85,12 @@ class _PrefixSnapshot:
     frozen_pages: torch.Tensor | None
     text_tokens: int
     bytes: int
+
+    def shares_visual_prefix(self, request):
+        if not self.visual_positions:
+            return False
+        requested = _prefix_bytes(request, self.visual_positions[-1] + 1)
+        return requested is not None and self.token_prefix.startswith(requested)
 
 
 class _VelaPrefixCache:
@@ -176,7 +183,7 @@ class _VelaPrefixCache:
         if key in self.snapshots:
             self._remove(key)
         self.snapshots[key] = _PrefixSnapshot(
-            entry.prefix_len, chunks, lease_owners, visual_positions, entry.rope_delta,
+            entry.prefix_len, key[-1], chunks, lease_owners, visual_positions, entry.rope_delta,
             selection, frozen_pages, chunk_tokens, footprint,
         )
         self.bytes += footprint
@@ -208,12 +215,9 @@ class _VelaPrefixCache:
             else:
                 # A sibling question can differ after the same complete video.
                 # Reuse the exact common pages while keeping the visual summary valid.
-                positions = self.snapshots[existing].visual_positions
-                if not positions:
+                if not self.snapshots[existing].shares_visual_prefix(request):
                     continue
                 candidate = _common_pages(previous, tokens, page_size)
-                if candidate <= positions[-1]:
-                    continue
             if candidate > best_length:
                 best_length, best_key = candidate, existing
                 if candidate == length:
