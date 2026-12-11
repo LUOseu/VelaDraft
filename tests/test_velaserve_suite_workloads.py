@@ -44,6 +44,20 @@ def test_native_video_profiles_use_fresh_processes_and_keep_receipts(tmp_path, m
     assert json.loads(output.read_text())["device"] == {"uuid": "test-gpu"}
 
 
+def test_native_profile_rechecks_the_physical_gpu_before_engine_start(monkeypatch):
+    seen = []
+
+    def query(gpu, field, *, gpu_query):
+        seen.append((gpu, field, gpu_query))
+        return "15" if gpu_query else "31990"
+
+    monkeypatch.setenv("VELA_SUITE_PHYSICAL_GPU", "3")
+    monkeypatch.setattr(run_suite, "_device_query", lambda device, field, *, gpu: query(device, field, gpu_query=gpu))
+    with pytest.raises(run_suite.PhysicalGPUOccupied, match="physical GPU 3"):
+        run_suite.require_idle_profile_gpu()
+    assert seen == [(3, "memory.used", True), (3, "pid", False)]
+
+
 def test_manifest_runs_every_requested_arm_and_case():
     plan = workloads.manifest()
     assert plan["format"] == "velaserve-suite-manifest-v1"

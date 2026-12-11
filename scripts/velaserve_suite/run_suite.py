@@ -12,7 +12,24 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from scripts.velaserve_suite.campaign import _device_query, gpu_is_idle
 from scripts.velaserve_suite.workloads import CAMPAIGN_DEFAULT, SSD_DEFAULT, image_assets, manifest, table_cases, video_assets
+
+
+class PhysicalGPUOccupied(RuntimeError):
+    """A physical GPU gained a resident process between native profiles."""
+
+
+def require_idle_profile_gpu():
+    device = os.environ.get("VELA_SUITE_PHYSICAL_GPU")
+    if device is None:
+        return
+    gpu = int(device)
+    used = _device_query(gpu, "memory.used", gpu=True)
+    pids = _device_query(gpu, "pid", gpu=False)
+    if not gpu_is_idle(used, pids):
+        raise PhysicalGPUOccupied(f"Benchmark profile cannot start on physical GPU {gpu} with "
+                                  f"{used.strip()} MiB used and resident PIDs {pids.split()}.")
 
 
 def build_parser():
@@ -146,6 +163,7 @@ def main(argv=None):
             from torch import cuda
             from transformers import AutoProcessor
 
+            require_idle_profile_gpu()
             if not cuda.is_available() or cuda.device_count() != 1:
                 raise RuntimeError("Expose exactly one guarded CUDA device before launching a campaign arm.")
             report["device"] = {"name": cuda.get_device_name(0), "uuid": str(cuda.get_device_properties(0).uuid),
