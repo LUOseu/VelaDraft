@@ -31,9 +31,10 @@ section below):
 | Qwen2.5-VL-3B | DocVQA / ChartQA 128-prompt subsets | DFlash |
 | Qwen3-VL-8B | 512 / 2K slices | DFlash |
 | Qwen3-VL-8B | 256-row reduced slice (192 steps, 16 prompts) | DSpark, Domino, JetSpec, DFlash2, DFlare, DFly |
+| Gemma 4 E4B-it | 64 single-image COCO training examples, 100 optimizer steps | DFlash (training loss) |
 
-Not covered: task accuracy on any workload; any other target family (SmolVLM2
-has a DFlash smoke in `SUPPORT_MATRIX.md`, not a benchmark row).
+The following tables report training and decoding metrics. For the SmolVLM2
+DFlash smoke, see [the support matrix](SUPPORT_MATRIX.md).
 
 ### Gemma 4 E4B-it single-image training
 
@@ -41,6 +42,16 @@ An initial RTX A6000 smoke used four COCO training images and a one-layer DFlash
 drafter. Regeneration kept all four answers, visual feature capture passed, and
 all 14 trainable tensors received gradients. The two optimizer updates recorded
 losses of 40.5000 and 7.65625. This pilot checked the training path.
+
+<!-- gemma4-e4b-train100:start -->
+### Gemma 4 E4B-it training loss
+
+One RTX A6000 ran 100 DFlash optimizer updates with the frozen Gemma 4 E4B-it target. The run used 64 training images. Mean training loss was 11.6375 over steps 1–10 and 5.7156 over steps 91–100.
+
+![Per-step training loss and its 10-step trailing mean](docs/assets/gemma4_e4b_train100.png)
+
+[Training settings and all 100 step losses](benchmarks/results/gemma4_e4b_train100.json)
+<!-- gemma4-e4b-train100:end -->
 
 ## Acceptance (trained DFlash vs random-init drafter)
 
