@@ -203,3 +203,101 @@ def test_unified_primary_manifest_coverage_tracks_controls_and_new_vela_weights(
     full = aggregate(controls, upgraded=unified, manifest=manifest, unified_primary=True)
     assert full["coverage"]["observed_workloads"] == 3
     assert not full["coverage"]["missing"]
+
+
+def _overlay_manifest(*entries):
+    runs = {}
+    for arm, work in entries:
+        runs.setdefault((work["table"], arm), []).append(work)
+    return {"runs": [{"table": number, "arm": arm, "workloads": workloads}
+                     for (number, arm), workloads in runs.items()]}
+
+
+def _matched(*, prompt="p", media="m", end=.3):
+    row = _request([1, 2, 3], end=end)
+    row["workload_evidence"] = {"prompt_sha256": prompt, "media_identity": media}
+    return row
+
+
+def test_sprint8_case_overlay_retains_exact_64k_and_tombstones_missing_fresh_cases(tmp_path):
+    old, fresh, jobs = (tmp_path / name for name in ("old", "fresh", "jobs"))
+    for path in (old, fresh, jobs):
+        path.mkdir()
+    low = {"id": "video-16384-c1", "table": 2, "visual_tokens": 16384, "concurrency": 1}
+    high = {"id": "video-65536-c1", "table": 2, "visual_tokens": 65536, "concurrency": 1}
+    old_path = _write(old, "triton-ar", low, [_matched(end=.5)])
+    old_payload = json.loads(old_path.read_text())
+    old_payload["cases"].append({**old_payload["cases"][0], "workload": high})
+    old_path.write_text(json.dumps(old_payload))
+    manifest = _overlay_manifest(("triton-ar", low), ("triton-ar", high))
+    fresh_manifest = _overlay_manifest(("triton-ar", low))
+    pending = aggregate(old, manifest=manifest, fresh=fresh, fresh_manifest=fresh_manifest, fresh_jobs=jobs)
+    rows = {r["workload"]["id"]: r for r in pending["rows"]}
+    assert rows[low["id"]]["status"] == "unavailable"
+    assert rows[low["id"]]["resolution"] == "pending"
+    assert rows[low["id"]]["valid_output_tok_s"] is None
+    assert rows[high["id"]]["source"] == {
+        "phase": "phase6", "file": old_path.name, "sha256": hashlib.sha256(old_path.read_bytes()).hexdigest(),
+    }
+    (jobs / "table2-triton-ar.json").write_text(json.dumps({"table": 2, "arm": "triton-ar", "status": "failed"}))
+    terminal = aggregate(old, manifest=manifest, fresh=fresh, fresh_manifest=fresh_manifest, fresh_jobs=jobs)
+    assert terminal["coverage"]["terminal_without_case"] == [[2, "triton-ar", low["id"]]]
+    assert terminal["coverage"]["pending"] == []
+    new_path = _write(fresh, "triton-ar", low, [_matched(end=.3)])
+    (jobs / "table2-triton-ar.json").write_text(json.dumps({
+        "table": 2, "arm": "triton-ar", "status": "complete",
+        "receipt_sha256": hashlib.sha256(new_path.read_bytes()).hexdigest(),
+    }))
+    confirmed = aggregate(old, manifest=manifest, fresh=fresh, fresh_manifest=fresh_manifest, fresh_jobs=jobs)
+    rows = {r["workload"]["id"]: r for r in confirmed["rows"]}
+    assert rows[low["id"]]["source"]["phase"] == "phase8"
+    assert rows[low["id"]]["replaces"] == rows[high["id"]]["source"]
+    assert rows[low["id"]]["valid_output_tok_s"] > rows[high["id"]]["valid_output_tok_s"]
+    assert not confirmed["coverage"]["missing"]
+
+
+def test_sprint8_changed_inputs_cannot_replace_a_measured_case_as_valid(tmp_path):
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir()
+    new.mkdir()
+    work = {"id": "image-c1", "table": 1, "concurrency": 1}
+    _write(old, "vela-triton", work, [_matched()])
+    _write(new, "vela-triton", work, [_matched(prompt="changed")])
+    plan = _overlay_manifest(("vela-triton", work))
+    audit = aggregate(old, manifest=plan, fresh=new, fresh_manifest=plan)
+    row, = audit["rows"]
+    assert row["source"]["phase"] == "phase8" and row["status"] == "invalid"
+    assert row["comparison_verified"] is False
+    assert audit["issues"][0]["kind"] == "fresh_input_mismatch"
+
+
+def test_analytical_history_is_bound_to_fresh_control_receipt_and_route_is_retained(tmp_path):
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir()
+    new.mkdir()
+    work = {"id": "analytical-16384-316-turn2", "table": 5, "visual_tokens": 16384, "turn": 2}
+    row = _matched()
+    row["native_engine_timing"] = {"clock": "sglang_scheduler_monotonic", "scheduled_s": 1,
+                                   "first_token_s": 1.0625, "last_token_s": 1.125}
+    control = _write(new, "triton-ar", work, [row])
+    velo = _write(new, "vela-static", work, [row], server_info_after={"scheduler_states": [
+        {"velaserve": {"prefix_cache_hits": 1, "visual_route": {
+            "static_route": True, "refreshes": {"interval": 1}, "selected_position_digests": ["a", "b"]
+        }}}
+    ]})
+    payload = json.loads(velo.read_text())
+    payload["analytical_baseline_sha256"] = hashlib.sha256(control.read_bytes()).hexdigest()
+    velo.write_text(json.dumps(payload))
+    manifest = _overlay_manifest(("triton-ar", work), ("vela-static", work))
+    result = aggregate(old, fresh=new, fresh_manifest=manifest)
+    static = next(row for row in result["rows"] if row["arm"] == "vela-static")
+    assert static["engine_prefill_ms"] == 62.5
+    assert static["native_decode_samples"] == 1
+    assert static["route_evidence"]["after"]["selected_position_digests"] == ["a", "b"]
+    assert static["engine_service_speedup_vs_triton_ar"] == 1
+    payload["analytical_baseline_sha256"] = "stale"
+    velo.write_text(json.dumps(payload))
+    assert any(i["kind"] == "analytical_history_mismatch"
+               for i in aggregate(old, fresh=new, fresh_manifest=manifest)["issues"])
+    write_outputs(result, tmp_path / "report", plots=False)
+    assert "## Table 3B" in (tmp_path / "report" / "tables.md").read_text()

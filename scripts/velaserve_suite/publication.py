@@ -64,7 +64,7 @@ def _validate_sources(audit, records):
 
 
 def publish(audit_path, out, *, controls=None, unified=None, raw=(), kernel_csv=None):
-    from .plots import FIGURE_NAMES, render
+    from .plots import ANALYTICAL_FIGURE, FIGURE_NAMES, render
 
     audit_blob, audit_receipt = _bytes(audit_path.resolve(strict=True))
     audit = json.loads(audit_blob)
@@ -82,7 +82,8 @@ def publish(audit_path, out, *, controls=None, unified=None, raw=(), kernel_csv=
     paths = render(rows, figures, kernel_csv=kernel, stage_waterfall=False)
     current = set(paths)
     artifacts = {}
-    for stem in FIGURE_NAMES:
+    names = (*FIGURE_NAMES, ANALYTICAL_FIGURE) if any(row["table"] == 5 for row in rows) else FIGURE_NAMES
+    for stem in names:
         pair = [f"figures/{stem}.{suffix}" for suffix in ("svg", "png")]
         rendered = [path for path in pair if path in current]
         if rendered:
@@ -96,7 +97,9 @@ def publish(audit_path, out, *, controls=None, unified=None, raw=(), kernel_csv=
         "audit": audit_receipt,
         "raw_json": records,
         "kernel_csv": _bytes(kernel)[1] if kernel is not None else None,
-        "figure_inputs": "Primary weights and controls in the baseline audit variant",
+        "figure_inputs": ("Frozen controls and case-level Sprint 8 replacements"
+                          if audit.get("coverage", {}).get("scope") == "phase6_with_phase8_replacements"
+                          else "Primary weights and controls in the baseline audit variant"),
         "figures": artifacts,
     }
     ledger.write_text(json.dumps(data, indent=2, sort_keys=True, allow_nan=False) + "\n")

@@ -47,6 +47,7 @@ FIGURE_NAMES = (
     "fig4_kv_capacity_ablation",
     "fig5_kernel_bandwidth",
 )
+ANALYTICAL_FIGURE = "fig3b_analytical_multiturn"
 KERNELS = {
     "VelaVerify": "median_us",
     "SGLang Triton extend": "triton_extend_us",
@@ -153,11 +154,11 @@ def _scaling(rows, out, table):
     return _save(fig, out, FIGURE_NAMES[table - 1])
 
 
-def _radix(rows, out):
+def _radix(rows, out, table=3):
     cohorts = defaultdict(list)
     for row in rows:
         work = row["workload"]
-        if (row["table"] == 3 and work.get("turn") in (1, 2, 3, 4)
+        if (row["table"] == table and work.get("turn") in (1, 2, 3, 4)
                 and (_value(row, "client_e2e_ms") is not None or _value(row, "engine_service_ms") is not None)):
             cohorts[(tuple(work.get("clip_ids") or ()), work.get("visual_tokens") or 0)].append(row)
     if not cohorts:
@@ -175,7 +176,7 @@ def _radix(rows, out):
             axis.set_title(f"Clip {clip}, {width / 1024:g} Ki tokens")
             keys.update(points)
     _legend(fig, keys)
-    return _save(fig, out, FIGURE_NAMES[2])
+    return _save(fig, out, ANALYTICAL_FIGURE if table == 5 else FIGURE_NAMES[2])
 
 
 def _comparison(rows, tables, condition):
@@ -321,6 +322,7 @@ def render(rows, out, *, kernel_csv=None, stage_waterfall=True):
             *_scaling(complete, out, 1),
             *_scaling(complete, out, 2),
             *_radix(complete, out),
+            *_radix(complete, out, table=5),
             *_capacity(complete, out),
             *(_kernel(kernel_csv, out) if kernel_csv is not None else []),
             *(_stages(complete, out) if stage_waterfall else []),

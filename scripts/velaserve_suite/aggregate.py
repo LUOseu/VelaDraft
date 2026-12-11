@@ -16,8 +16,11 @@ TITLE = {
     1: "Natural-EOS image concurrency",
     2: "Long-context video",
     3: "Shared-prefix dialogue and burst",
+    5: "Analytical shared-prefix dialogue and burst",
     4: "KV capacity and ablations",
 }
+DIALOGUE_TABLES = (3, 5)
+
 STOP_KEYS = ("stop_token_ids", "eos_token_ids")
 
 
@@ -108,7 +111,29 @@ def _input_fingerprint(requests):
     return hashlib.sha256(json.dumps(sorted(pairs), separators=(",", ":")).encode()).hexdigest()
 
 
-def _status_payload(payload, case, variant, slo):
+def _vela_snapshot(case, boundary):
+    state = case.get(f"server_info_{boundary}") or {}
+    return next((item["velaserve"] for item in state.get("scheduler_states", []) if "velaserve" in item), {})
+
+
+def _route_evidence(case):
+    result = {}
+    for boundary in ("before", "after"):
+        vela = _vela_snapshot(case, boundary)
+        if not vela:
+            continue
+        route = vela.get("visual_route") or {}
+        values = {key: vela[key] for key in ("draft_visual_kv_bytes", "prefix_cache_hits", "prefix_cache_misses",
+                                                   "prefix_cache_unverified_media", "prefix_cache_entries",
+                                                   "prefix_cache_bytes") if key in vela}
+        values.update({key: route[key] for key in
+                       ("static_route", "summary_builds", "refreshes", "scored_requests", "selected_position_digests")
+                       if key in route})
+        result[boundary] = values
+    return result or None
+
+
+def _status_payload(payload, case, variant, slo, *, primary_overlay=False):
     table, arm = payload["table"], payload["arm"]
     workload, requests = case["workload"], case.get("requests", [])
     completed = [request for request in requests if request["status"] == "completed"]
@@ -161,14 +186,21 @@ def _status_payload(payload, case, variant, slo):
     qms = [_queue_ms(request) for request in completed]
     timing = [_table3_times(request) for request in completed]
     native_decode = [row["decode_tok_s"] for row in timing if row["decode_tok_s"] is not None]
-    table3_timing = timing if table == 3 else []
+    extended_timing = table in DIALOGUE_TABLES or (primary_overlay and table == 2)
+    table3_timing = timing if extended_timing else []
     table3 = {key: _percentile([row[key] for row in table3_timing], .5) for _, key in TABLE3_TIMING_COLUMNS}
     return {
         **table3,
         "decode_tok_s": _percentile(native_decode, .5), "native_decode_samples": len(native_decode),
         "table3_timing_samples": {key: sum(row[key] is not None for row in table3_timing)
                                   for key in (*table3, "decode_tok_s")}
-        if table == 3 else None,
+        if extended_timing else None,
+        **({
+            "queue_p50_ms": _percentile(qms, .5) if any(value is not None for value in qms)
+            else _number((scheduler.get("queue_time_ms") or {}).get("p50")),
+            "route_evidence": _route_evidence(case) if table in DIALOGUE_TABLES else None,
+            "analytical_baseline_sha256": payload.get("analytical_baseline_sha256") if table == 5 else None,
+        } if primary_overlay else {}),
         "variant": variant, "table": table, "arm": arm, "workload": workload,
         "input_fingerprint": _input_fingerprint(requests),
         "status": status, "offered": len(requests), "completed": len(completed),
@@ -208,7 +240,7 @@ def _status_payload(payload, case, variant, slo):
     }
 
 
-def _sources(root, variant, slo, issues):
+def _sources(root, variant, slo, issues, *, phase=None):
     rows, receipts = [], []
     seen = set()
     for path in sorted(root.glob("*.json")):
@@ -220,14 +252,19 @@ def _sources(root, variant, slo, issues):
             continue
         if not isinstance(payload, dict) or payload.get("format") != FORMAT:
             continue
-        receipts.append({"variant": variant, "path": path.name, "sha256": hashlib.sha256(blob).hexdigest(),
-                         "status": payload.get("status"), "table": payload.get("table"), "arm": payload.get("arm")})
+        receipt = {"variant": variant, "path": path.name, "sha256": hashlib.sha256(blob).hexdigest(),
+                   "status": payload.get("status"), "table": payload.get("table"), "arm": payload.get("arm")}
+        if phase is not None:
+            receipt["phase"] = phase
+        receipts.append(receipt)
         if payload.get("status") == "contaminated":
             issues.append({"kind": "external_gpu_occupancy", "file": path.name, "variant": variant})
             continue
         for case in payload.get("cases", []):
             try:
-                row = _status_payload(payload, case, variant, slo)
+                row = _status_payload(payload, case, variant, slo, primary_overlay=phase is not None)
+                if phase is not None:
+                    row["source"] = {"phase": phase, "file": path.name, "sha256": receipt["sha256"]}
                 key = (row["table"], row["arm"], row["workload"]["id"])
                 if row["table"] not in TITLE or not isinstance(key[2], str) or not key[2]:
                     raise ValueError("Unrecognized table or missing workload ID.")
@@ -242,18 +279,144 @@ def _sources(root, variant, slo, issues):
     return rows, receipts
 
 
-def aggregate(raw, *, upgraded=None, manifest=None, ttft_slo_ms=30000, tpot_slo_ms=100, unified_primary=False):
+def _workload_key(row):
+    return row["table"], row["arm"], row["workload"]["id"]
+
+
+def _manifest_workloads(manifest):
+    workloads = {}
+    for run in (manifest or {}).get("runs", []):
+        for work in run["workloads"]:
+            key = run["table"], run["arm"], work["id"]
+            if key in workloads:
+                raise ValueError(f"Duplicate manifest workload {key}.")
+            workloads[key] = work
+    return workloads
+
+
+def _sprint8_replacement(key, work):
+    table, arm, _ = key
+    return ((table == 1 and arm == "vela-triton")
+            or (table == 2 and work.get("visual_tokens") in (16384, 32768))
+            or (table == 3 and arm in ("vela-triton", "vela-static"))
+            or table == 5)
+
+
+def _shape(work):
+    return tuple(work.get(key) for key in (
+        "modality", "scenario", "concurrency", "requests", "max_new_tokens", "visual_tokens", "clip_ids", "turn",
+        "aperture",
+    ))
+
+
+def _invalidate(row, issues, kind, detail):
+    row["status"] = "invalid"
+    row["comparison_verified"] = False
+    row["validation_error"] = detail
+    table, arm, workload = _workload_key(row)
+    issues.append({"kind": kind, "table": table, "arm": arm, "workload": workload,
+                   "variant": row["variant"], "detail": detail})
+
+
+def _jobs(directory):
+    if directory is None:
+        return {}
+    jobs = {}
+    for path in sorted(Path(directory).glob("table*-*.json")):
+        data = json.loads(path.read_text())
+        arm, table = data.get("arm"), data.get("table")
+        if type(table) is not int or not isinstance(arm, str) or data.get("status") not in {"complete", "failed"}:
+            continue
+        if (table, arm) in jobs:
+            raise ValueError(f"Duplicate terminal job for Table {table} and arm {arm}.")
+        jobs[table, arm] = data
+    return jobs
+
+
+def _merge_fresh(frozen, frozen_manifest, fresh_dir, fresh_manifest, fresh_jobs, slo, issues):
+    if fresh_manifest is None:
+        raise ValueError("A Sprint 8 overlay requires a fresh campaign manifest.")
+    old_plan, plan = _manifest_workloads(frozen_manifest), _manifest_workloads(fresh_manifest)
+    archived = {_workload_key(row): row for row in frozen if row["variant"] == "baseline"}
+    planned_old = {**{key: row["workload"] for key, row in archived.items()}, **old_plan}
+    required = {key for key, work in planned_old.items() if _sprint8_replacement(key, work)}
+    if required.difference(plan):
+        raise ValueError(f"Fresh manifest omitted scheduled replacement {min(required.difference(plan))}.")
+    if any(not _sprint8_replacement(key, work) for key, work in plan.items()):
+        raise ValueError("Fresh manifest requested a replacement outside the Sprint 8 work or a retained 64K case.")
+    jobs = _jobs(fresh_jobs)
+    rows, receipts = _sources(Path(fresh_dir), "baseline", slo, issues, phase="phase8")
+    receipt_index = {(item["table"], item["arm"]): item for item in receipts}
+    seen = {}
+    for row in rows:
+        key = _workload_key(row)
+        if key not in plan:
+            issues.append({"kind": "unexpected_fresh_case", "case": list(key)})
+            continue
+        seen[key] = row
+    for key, work in plan.items():
+        row = seen.get(key)
+        terminal = jobs.get(key[:2])
+        prior = archived.get(key)
+        if row is None:
+            table, arm, _ = key
+            at = receipt_index.get((table, arm))
+            status = "unavailable"
+            row = _status_payload({"table": table, "arm": arm}, {"workload": work, "status": status},
+                                  "baseline", slo, primary_overlay=True)
+            row["source"] = {"phase": "phase8", "file": at and at["path"], "sha256": at and at["sha256"]}
+            row["resolution"] = "terminal_without_case" if terminal and terminal["status"] == "failed" else "pending"
+            seen[key] = row
+        else:
+            row["resolution"] = "observed"
+        if terminal is not None:
+            row["terminal_job"] = {name: terminal.get(name) for name in ("status", "returncode", "reason", "log")}
+        if row["resolution"] == "observed" and fresh_jobs is not None and (
+            terminal is None or terminal.get("receipt_sha256") != row["source"]["sha256"]
+        ):
+            _invalidate(row, issues, "fresh_receipt_mismatch", "Fresh case does not match a terminal job receipt.")
+        if row["resolution"] == "observed" and _shape(work) != _shape(row["workload"]):
+            _invalidate(row, issues, "fresh_shape_mismatch", "Fresh case shape differs from its manifest.")
+        if prior is not None:
+            row["replaces"] = prior["source"]
+            row["retained_input_fingerprint"] = prior["input_fingerprint"]
+            row["archived_metrics"] = {key: prior[key] for key in (
+                "status", "offered", "completed", "valid_output_tok_s", "ttft_p50_ms", "ttft_p99_ms",
+                "tpot_p50_ms", "tpot_p99_ms", "e2e_p99_ms", "queue_p99_ms", "al", "kv_pool_slots",
+                "peak_vram_bytes", "client_e2e_ms", "engine_service_ms", "engine_prefill_ms",
+                "gpu_prefill_ms", "decode_tok_s",
+            )}
+            old_hash, new_hash = prior["input_fingerprint"], row["input_fingerprint"]
+            if row["status"] == "complete" and (old_hash is None or old_hash != new_hash):
+                _invalidate(row, issues, "fresh_input_mismatch", "Fresh and retained prompt/media fingerprints differ.")
+        if row["status"] == "complete" and not row["input_fingerprint"]:
+            _invalidate(row, issues, "fresh_input_unverified", "Fresh case lacks exact prompt/media fingerprints.")
+        if key[0] == 5 and key[1] != "triton-ar" and row["status"] == "complete":
+            control = receipt_index.get((5, "triton-ar"))
+            if control is None or row["analytical_baseline_sha256"] != control["sha256"]:
+                _invalidate(row, issues, "analytical_history_mismatch", "Analytical case does not cite its frozen Triton history.")
+    retained = [row for row in frozen if _workload_key(row) not in plan or row["variant"] != "baseline"]
+    return [*retained, *seen.values()], receipts, {**old_plan, **plan}
+
+
+def aggregate(raw, *, upgraded=None, manifest=None, ttft_slo_ms=30000, tpot_slo_ms=100, unified_primary=False,
+              fresh=None, fresh_manifest=None, fresh_jobs=None):
+    if fresh is None and (fresh_manifest is not None or fresh_jobs is not None):
+        raise ValueError("A fresh manifest or terminal job directory requires the fresh overlay.")
     if unified_primary and upgraded is None:
         raise ValueError("Unified-primary coverage requires an upgraded receipt directory.")
     slo = {"ttft_ms": ttft_slo_ms, "tpot_ms": tpot_slo_ms}
     if any(_number(value) is None or value <= 0 for value in slo.values()):
         raise ValueError("Goodput SLOs must be finite positive milliseconds.")
     issues = []
-    rows, sources = _sources(Path(raw), "baseline", slo, issues)
+    rows, sources = _sources(Path(raw), "baseline", slo, issues, phase="phase6" if fresh is not None else None)
     if upgraded is not None:
         trained, training_sources = _sources(Path(upgraded), "unified", slo, issues)
         rows.extend(trained)
         sources.extend(training_sources)
+    if fresh is not None:
+        rows, stage8_sources, overlay_plan = _merge_fresh(rows, manifest, fresh, fresh_manifest, fresh_jobs, slo, issues)
+        sources.extend(stage8_sources)
     rows.sort(key=lambda row: (row["table"], row["workload"]["id"], row["variant"], row["arm"]))
     baseline = {
         (row["table"], row["workload"]["id"]): row
@@ -270,15 +433,12 @@ def aggregate(raw, *, upgraded=None, manifest=None, ttft_slo_ms=30000, tpot_slo_
             if (row["comparison_verified"] is not False and not row["video_geometry_mismatches"]
                     and not control["video_geometry_mismatches"]):
                 row["speedup_vs_triton_ar"] = _ratio(row["valid_output_tok_s"], control["valid_output_tok_s"])
-                if row["table"] == 3 and row["comparison_verified"] and row["speedup_vs_triton_ar"] is not None:
+                if row["table"] in DIALOGUE_TABLES and row["comparison_verified"] and row["speedup_vs_triton_ar"] is not None:
                     row["engine_service_speedup_vs_triton_ar"] = _ratio(control["engine_service_ms"], row["engine_service_ms"])
         if row["eos_audit_status"] == "invalid":
             issues.append({"kind": "invalid_eos", "table": row["table"], "arm": row["arm"],
                            "workload": row["workload"]["id"], "variant": row["variant"]})
-    expected = {
-        (run["table"], run["arm"], workload["id"])
-        for run in (manifest or {}).get("runs", []) for workload in run["workloads"]
-    }
+    expected = set(overlay_plan if fresh is not None else _manifest_workloads(manifest))
     if unified_primary:
         eligible = [
             row for row in rows
@@ -286,14 +446,19 @@ def aggregate(raw, *, upgraded=None, manifest=None, ttft_slo_ms=30000, tpot_slo_
         ]
     else:
         eligible = [row for row in rows if row["variant"] == "baseline"]
-    actual = {(row["table"], row["arm"], row["workload"]["id"]) for row in eligible}
+    actual = {_workload_key(row) for row in eligible if row.get("resolution", "observed") == "observed"}
     coverage = {
-        "scope": "controls_and_unified_vela" if unified_primary else "baseline",
-        "expected_workloads": len(expected) if manifest is not None else None,
+        "scope": "phase6_with_phase8_replacements" if fresh is not None else (
+            "controls_and_unified_vela" if unified_primary else "baseline"
+        ),
+        "expected_workloads": len(expected) if manifest is not None or fresh is not None else None,
         "observed_workloads": len(actual),
         "missing": [list(key) for key in sorted(expected - actual)],
-        "unexpected": [list(key) for key in sorted(actual - expected)] if manifest is not None else [],
+        "unexpected": [list(key) for key in sorted(actual - expected)] if manifest is not None or fresh is not None else [],
     }
+    if fresh is not None:
+        for status in ("pending", "terminal_without_case"):
+            coverage[status] = [list(_workload_key(row)) for row in eligible if row.get("resolution") == status]
     return {"format": "velaserve-suite-audit-v1", "goodput_slo": slo, "coverage": coverage,
             "rows": rows, "issues": issues, "sources": sources}
 
@@ -323,12 +488,25 @@ COLUMNS = (
 )
 
 
+def table_label(table, *, analytical=False):
+    return {3: "3A", 5: "3B"}.get(table, str(table)) if analytical else str(table)
+
+
 def write_outputs(result, out, *, plots=True):
     out.mkdir(parents=True, exist_ok=True)
-    rows = [dict(row, workload_id=row["workload"]["id"],
-                 peak_vram_mib=_ratio(row["peak_vram_bytes"], 2**20)) for row in result["rows"]]
+    overlay = result.get("coverage", {}).get("scope") == "phase6_with_phase8_replacements"
+    analytical = overlay or any(row["table"] == 5 for row in result["rows"])
+    rows = [
+        dict(row, workload_id=row["workload"]["id"], peak_vram_mib=_ratio(row["peak_vram_bytes"], 2**20),
+             table_label=table_label(row["table"], analytical=analytical), source_phase=(row.get("source") or {}).get("phase"))
+        for row in result["rows"]
+    ]
+    evidence = (("Queue p50 ms", "queue_p50_ms"), ("Source phase", "source_phase")) if overlay else ()
+    csv_fields = ["table", *(key for _, key in (*COLUMNS, *TABLE3_COLUMNS, *evidence))]
+    if analytical:
+        csv_fields.insert(1, "table_label")
     with (out / "tables.csv").open("w", newline="") as file:
-        writer = csv.DictWriter(file, fieldnames=["table", *(key for _, key in (*COLUMNS, *TABLE3_COLUMNS))], extrasaction="ignore")
+        writer = csv.DictWriter(file, fieldnames=csv_fields, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(rows)
     slo = result["goodput_slo"]
@@ -340,13 +518,17 @@ def write_outputs(result, out, *, plots=True):
         "TPOT uses client delivery. Native decode uses scheduler timestamps.", "",
     ]
     for table, title in TITLE.items():
-        lines.extend([f"## Table {table} — {title}", ""])
+        if table == 5 and not analytical:
+            continue
+        name = table_label(table, analytical=analytical)
+        lines.extend([f"## Table {name} — {title}", ""])
         subset = [row for row in rows if row["table"] == table]
         if not subset:
             lines.extend(["No completed receipt is available for this table.", ""])
             continue
-        columns = (*COLUMNS, *TABLE3_COLUMNS) if table == 3 else COLUMNS
-        if table == 3:
+        with_native_timing = table in DIALOGUE_TABLES or (overlay and table == 2)
+        columns = (*COLUMNS, *TABLE3_COLUMNS, *evidence) if with_native_timing else (*COLUMNS, *evidence)
+        if with_native_timing:
             lines.extend([
                 "Client E2E uses the request frontend’s monotonic submit-to-terminal clock. Engine service "
                 "uses forward entry in SGLang or scheduling in vLLM through the final token in one native clock. "
@@ -380,6 +562,9 @@ def main():
     parser.add_argument("raw", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--upgraded", type=Path)
+    parser.add_argument("--fresh", type=Path, help="Sprint 8 primary receipt directory for case-level replacement.")
+    parser.add_argument("--fresh-manifest", type=Path)
+    parser.add_argument("--fresh-jobs", type=Path, help="Verify fresh serving receipts against hashed terminal jobs.")
     parser.add_argument("--unified-primary", action="store_true",
                         help="Count baseline controls and upgraded Vela arms together in manifest coverage.")
     parser.add_argument("--manifest", type=Path)
@@ -390,9 +575,15 @@ def main():
     if not args.raw.is_dir():
         parser.error("Raw result directory does not exist.")
     manifest = json.loads(args.manifest.read_text()) if args.manifest else None
+    fresh_manifest = json.loads(args.fresh_manifest.read_text()) if args.fresh_manifest else None
+    if args.fresh and not args.fresh.is_dir():
+        parser.error("Fresh result directory does not exist.")
+    if args.fresh_jobs and not args.fresh_jobs.is_dir():
+        parser.error("Fresh terminal job directory does not exist.")
     if args.unified_primary and args.upgraded is None:
         parser.error("--unified-primary requires --upgraded.")
     result = aggregate(args.raw, upgraded=args.upgraded, manifest=manifest, unified_primary=args.unified_primary,
+                       fresh=args.fresh, fresh_manifest=fresh_manifest, fresh_jobs=args.fresh_jobs,
                        ttft_slo_ms=args.ttft_slo_ms, tpot_slo_ms=args.tpot_slo_ms)
     write_outputs(result, args.out, plots=not args.no_plots)
 
