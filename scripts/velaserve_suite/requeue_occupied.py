@@ -31,13 +31,16 @@ def requeue(root, stem):
     with try_lease(jobs / f"{stem}.lock") as leased:
         if not leased or not status.is_file() or not result.is_file():
             return None
-        interrupted = interrupted_profiles(json.loads(result.read_text()))
+        occupancy = result.with_suffix(".occupancy.jsonl")
+        interrupted = {None} if occupancy.is_file() else interrupted_profiles(json.loads(result.read_text()))
         if not interrupted:
             return None
         archive = root / "attempts" / "external-auto" / stem / str(time.time_ns())
         archive.mkdir(parents=True)
         for frame in sorted(interrupted, key=lambda key: key or 0):
             if frame is None:
+                if occupancy.is_file():
+                    occupancy.rename(archive / occupancy.name)
                 for side_receipt in controls.glob(f"{stem}-stages-*.jsonl"):
                     side_receipt.rename(archive / side_receipt.name)
             else:

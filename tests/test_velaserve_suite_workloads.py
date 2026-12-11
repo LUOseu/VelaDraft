@@ -80,6 +80,25 @@ def test_contaminated_profile_remains_a_raw_receipt_but_adds_no_comparison_case(
     run_suite.run_isolated_profiles([], [[case]], report, output, lambda path, data: None)
     assert not report["cases"]
     assert report["profiles"][0]["status"] == "contaminated"
+
+
+def test_external_residency_survives_native_process_crash(tmp_path, monkeypatch):
+    case = workloads.table_cases(2, "triton-ar")[0]
+    output = tmp_path / "table2-triton-ar.json"
+
+    def run(command, *, check):
+        directory = Path(command[-3])
+        directory.mkdir(parents=True)
+        (directory / output.with_suffix(".occupancy.jsonl").name).write_text('{"pid": 29, "uid": 1022}\n')
+        return subprocess.CompletedProcess(command, -9)
+
+    monkeypatch.setattr(run_suite.subprocess, "run", run)
+    report = {"table": 2, "arm": "triton-ar", "cases": [], "configurations": []}
+    run_suite.run_isolated_profiles([], [[case]], report, output, lambda path, data: None)
+    assert report["profiles"][0]["status"] == "contaminated"
+    assert report["profiles"][0]["external_gpu_processes"] == [{"pid": 29, "uid": 1022}]
+
+
 def test_video_bursts_have_time_to_finish_cpu_media_processing():
     assert run_suite.request_timeout(3) == 3600
     assert run_suite.request_timeout(4) == 3600

@@ -43,7 +43,7 @@ def request_timeout(table, override=None):
 
 
 @contextmanager
-def observe_profile_gpu(report):
+def observe_profile_gpu(report, output):
     device = os.environ.get("VELA_SUITE_PHYSICAL_GPU")
     if device is None:
         yield
@@ -67,7 +67,10 @@ def observe_profile_gpu(report):
                 except OSError:
                     continue
                 if uid != owner:
-                    evidence.append({"gpu": gpu, "pid": int(pid), "uid": uid, "observed_epoch_s": time.time()})
+                    row = {"gpu": gpu, "pid": int(pid), "uid": uid, "observed_epoch_s": time.time()}
+                    with output.with_suffix(".occupancy.jsonl").open("a") as stream:
+                        stream.write(json.dumps(row) + "\n")
+                    evidence.append(row)
                     seen.add(pid)
             stop.wait(5)
 
@@ -144,9 +147,14 @@ def run_isolated_profiles(argv, profiles, report, output, save, *, expected_conf
                        "--output-dir", str(directory), "--profile-frames", str(frames)]
             returncode = subprocess.run(command, check=False).returncode
         result = json.loads(receipt.read_text()) if receipt.is_file() else {}
+        occupancy = receipt.with_suffix(".occupancy.jsonl")
+        if occupancy.is_file():
+            result.update(status="contaminated", external_gpu_processes=[
+                json.loads(row) for row in occupancy.read_text().splitlines()
+            ])
         expected = [case.to_dict() for case in profile]
-        if result and (result.get("table") != report["table"] or result.get("arm") != report["arm"]
-                       or result.get("workloads") != expected):
+        if receipt.is_file() and (result.get("table") != report["table"] or result.get("arm") != report["arm"]
+                                  or result.get("workloads") != expected):
             raise ValueError(f"Profile receipt does not match its workload: {receipt}")
         if reused:
             if (result.get("status") != "complete" or
@@ -245,7 +253,7 @@ def main(argv=None):
             profile, = profiles
             maximum = max(case.concurrency for case in profile)
             try:
-                with observe_profile_gpu(report):
+                with observe_profile_gpu(report, output):
                     if args.arm == "vllm-ar":
                         asyncio.run(runtime.run_vllm(args, profile, assets, processor, report, output, maximum))
                     else:
