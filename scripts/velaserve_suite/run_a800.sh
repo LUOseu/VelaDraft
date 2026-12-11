@@ -12,6 +12,7 @@ export TRITON_CACHE_DIR="$root/cache/triton" TORCHINDUCTOR_CACHE_DIR="$root/cach
 export FLASHINFER_WORKSPACE_BASE="$root/cache/flashinfer" VLLM_CACHE_ROOT="$root/cache/vllm"
 export VLLM_PLUGINS=""
 export TORCH_EXTENSIONS_DIR="$root/cache/torch-extensions" CUDA_CACHE_PATH="$root/cache/cuda"
+export SGLANG_CACHE_DIR="$root/cache/sglang" SGLANG_JIT_CACHE_DIR="$root/cache/sglang-jit"
 export TORCH_CUDA_ARCH_LIST=8.0 FLASHINFER_CUDA_ARCH_LIST=8.0
 export OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 TOKENIZERS_PARALLELISM=false MAX_JOBS=4
 cd "$repo"
