@@ -1,10 +1,11 @@
 import json
+import signal
 import sys
 from types import SimpleNamespace
 
 import pytest
 
-from scripts.velaserve_suite.a800 import board_spec, build_plan, idle_a800, record_case_hashes
+from scripts.velaserve_suite.a800 import _exit_on_signal, board_spec, build_plan, idle_a800, record_case_hashes
 from scripts.velaserve_suite.a800_assets import verify_media
 from scripts.velaserve_suite.a800_preflight import _test_receipt
 from vlm_dflash.utils import sha256_file
@@ -98,3 +99,9 @@ def test_preflight_test_receipt_distinguishes_compatibility_dependencies(tmp_pat
                            "12 passed, 2 skipped, 1 warning in 3s\ntrailing warning\n", log)
     assert result["packages"]["transformers"] == "5.12.1"
     assert (result["passed"], result["skipped"], result["failures"]) == (12, 2, 0)
+
+
+def test_supervisor_term_can_unwind_and_preserve_shell_exit_status():
+    with pytest.raises(SystemExit) as halted:
+        _exit_on_signal(signal.SIGTERM, None)
+    assert halted.value.code == 143

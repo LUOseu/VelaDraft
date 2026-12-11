@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import signal
 import subprocess
 import time
 
@@ -245,6 +246,11 @@ def _oom_evidence(job, directory, result):
     return lines[-8:] or None
 
 
+def _exit_on_signal(signum, _frame):
+    # Unwind the owned child guard before releasing the serial campaign lease.
+    raise SystemExit(128 + signum)
+
+
 def _execute(plan, *, root, preflight, env):
     out = results_root(root, plan["memory_fraction"], plan["board"], plan["image_stage_timing"])
     out.mkdir(parents=True, exist_ok=True)
@@ -308,6 +314,8 @@ def main(argv=None):
         print(json.dumps(build_plan(root, inventory, name=f"A800 {args.board}", **options), indent=2))
         return
     preflight = _check_preflight(root)
+    for signum in (signal.SIGHUP, signal.SIGTERM):
+        signal.signal(signum, _exit_on_signal)
     with try_lease(root / "campaign.lock") as leased:
         if not leased:
             raise SystemExit("A serial benchmark campaign already holds this workspace.")
