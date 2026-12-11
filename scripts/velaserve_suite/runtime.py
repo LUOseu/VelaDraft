@@ -108,6 +108,10 @@ def backend_settings(case, arm, target, checkpoint, projected, maximum):
             # budget and rejects an indivisible item larger than that cache.
             settings.update(max_num_batched_tokens=max(4096, case.visual_tokens),
                             long_prefill_token_threshold=4096)
+        if apc and case.visual_tokens == 32768:
+            # The four-sequence APC profile reserves enough KV for a 40K
+            # admission even after profiling the complete video encoder item.
+            settings["gpu_memory_utilization"] = 0.80
         return settings, {}
     arm_name = "borrowed" if arm.startswith("vela-") else "projected" if arm == "projected" else "ar"
     borrowed = arm_name == "borrowed"
