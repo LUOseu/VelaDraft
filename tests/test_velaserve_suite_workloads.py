@@ -64,6 +64,13 @@ def test_native_profile_rechecks_the_physical_gpu_before_engine_start(monkeypatc
     assert seen == [(3, "memory.used", True), (3, "pid", False)]
 
 
+def test_video_bursts_have_time_to_finish_cpu_media_processing():
+    assert run_suite.request_timeout(3) == 3600
+    assert run_suite.request_timeout(4) == 3600
+    assert run_suite.request_timeout(2) == 900
+    assert run_suite.request_timeout(3, 275) == 275
+
+
 def test_manifest_runs_every_requested_arm_and_case():
     plan = workloads.manifest()
     assert plan["format"] == "velaserve-suite-manifest-v1"

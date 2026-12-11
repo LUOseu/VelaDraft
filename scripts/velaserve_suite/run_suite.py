@@ -32,6 +32,13 @@ def require_idle_profile_gpu():
                                   f"{used.strip()} MiB used and resident PIDs {pids.split()}.")
 
 
+def request_timeout(table, override=None):
+    if override is not None:
+        return override
+    # Several queued MP4 decodes can precede the last request in a burst.
+    return 3600 if table in (3, 4) else 900
+
+
 def build_parser():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--manifest", action="store_true", help="Print the complete comparison matrix and exit without CUDA.")
@@ -47,7 +54,7 @@ def build_parser():
     p.add_argument("--projected", type=Path, help="Prepared SGLang native Projected DFlash export directory.")
     p.add_argument("--videos", type=Path)
     p.add_argument("--video-annotations", type=Path)
-    p.add_argument("--timeout", type=float, default=900)
+    p.add_argument("--timeout", type=float, help="Per-request deadline in seconds, including native media processing.")
     p.add_argument("--stage-timing", action="store_true",
                    help="Enable the optional SGLang scheduler stage overlay shipped by the campaign launcher.")
     p.add_argument("--profile-frames", type=int, help=argparse.SUPPRESS)
@@ -68,7 +75,7 @@ def make_report(args, cases, assets):
     }
     return {
         "format": "velaserve-suite-v1", "table": args.table, "arm": args.arm, "status": "planned",
-        "workloads": [case.to_dict() for case in cases], "assets": assets,
+        "workloads": [case.to_dict() for case in cases], "assets": assets, "request_timeout_s": args.timeout,
         "sampling": {"ignore_eos": False, "temperature": 0.0, "stop_token_ids": target_stop_token_ids(args.target)},
         "timing_definitions": timings,
         "harness_sha256": {name: digest(Path(__file__).with_name(name)) for name in (
@@ -132,6 +139,7 @@ def main(argv=None):
         return
     if args.table is None or args.arm is None:
         parser.error("--table and --arm are required unless --manifest is used.")
+    args.timeout = request_timeout(args.table, args.timeout)
     if args.timeout <= 0:
         parser.error("--timeout must be positive.")
     cases = table_cases(args.table, args.arm, image_count=args.image_count)
