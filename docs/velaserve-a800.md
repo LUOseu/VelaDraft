@@ -83,3 +83,16 @@ Content tokens/s across 96 requests per cell, with a 128-token output limit.
 | VelaServe Triton | 86.83 | 200.09 | 271.40 | 335.62 | 393.01 | 441.95 |
 
 The VelaServe trace recorded zero full-width probes at physical batch size 32 or higher. It recorded 19 width-two probes at physical batch 32 in the C=32 workload and three in the C=64 workload.
+
+## Official shared-prefix Video-MME dialogue
+
+Native service is measured from scheduling to the last output token. Each context contributes 14 warm requests per arm, including two four-request bursts.
+
+| Arm | Correct / scored | Median service at 16K (ms) | Median service at 32K (ms) | Largest case queue p99 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| SGLang Triton AR | 14 / 24 | 291.75 | 449.77 | 2.58 |
+| vLLM AR | 12 / 24 | 127.26 | 159.26 | 0.030 |
+| VelaServe dynamic route | 14 / 24 | 161.19 | 309.20 | 10.51 |
+| VelaServe static route | 14 / 24 | 200.91 | 283.53 | 6.02 |
+
+Warm prefix fractions across the four arms ranged from 99.424% to 99.997%. Both VelaServe arms reported zero draft visual KV bytes. Each VelaServe arm had one burst above 5 ms queue p99. The official panel uses short answers, so the analytical panel provides the longer decode comparison.
