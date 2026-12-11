@@ -56,3 +56,16 @@ Values are median per-request native decode tokens/s across the four Video-MME c
 | VelaServe FlashInfer | 80.20 | 76.06 | 62.51 | Warmup OOM |
 
 At 64K, the vLLM and VelaServe FlashInfer client workloads took 104.648 s and 300.268 s respectively. The SGLang warmup failures at 128K came from a 4.20 GiB vision activation allocation. The higher 0.80 static budget was excluded from the measured comparison.
+
+## Analytical shared-prefix dialogue
+
+These native decode medians use six warm singleton turns per arm and visual length. The three comparison arms replay the fixed response history from the Triton AR run.
+
+| Arm | 16K (tok/s) | 32K (tok/s) | 64K (tok/s) | Median 64K native service (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| SGLang Triton AR | 51.06 | 37.45 | 24.39 | 5165.33 |
+| vLLM AR | 76.73 | 67.82 | 55.73 | 2248.49 |
+| VelaServe dynamic route | 82.66 | 74.40 | 57.65 | 2336.70 |
+| VelaServe static route | 83.67 | 74.03 | 58.04 | 2390.45 |
+
+All warm singleton queues stayed below 5 ms in the analytical dialogue. Four of six dynamic-route bursts and two of six static-route bursts met the same threshold. The largest burst queue p99 was 20.25 ms for dynamic routing and 19.92 ms for static routing.
