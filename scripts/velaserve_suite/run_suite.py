@@ -50,7 +50,7 @@ def observe_profile_gpu(report):
         return
     gpu, owner = int(device), os.getuid()
     stop = threading.Event()
-    evidence = []
+    evidence = report.setdefault("external_gpu_processes", [])
 
     def poll():
         seen = set()
@@ -78,8 +78,8 @@ def observe_profile_gpu(report):
     finally:
         stop.set()
         monitor.join()
-        if evidence:
-            report["external_gpu_processes"] = evidence
+        if not evidence:
+            report.pop("external_gpu_processes", None)
 
 
 def build_parser():

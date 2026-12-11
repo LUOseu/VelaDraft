@@ -87,6 +87,17 @@ def test_video_bursts_have_time_to_finish_cpu_media_processing():
     assert run_suite.request_timeout(3, 275) == 275
 
 
+def test_external_gpu_occupancy_aborts_before_preparing_the_next_case(monkeypatch, native_paths):
+    import asyncio
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(runtime, "target_stop_token_ids", lambda _target: [])
+    report = {"external_gpu_processes": [{"gpu": 1, "pid": 555}]}
+    with pytest.raises(RuntimeError, match="GPU became shared"):
+        asyncio.run(runtime.measure_cases(None, [None], SimpleNamespace(target=native_paths[0]),
+                                          None, None, report, {"sampling": {}}, None))
+
+
 def test_manifest_runs_every_requested_arm_and_case():
     plan = workloads.manifest()
     assert plan["format"] == "velaserve-suite-manifest-v1"

@@ -417,6 +417,8 @@ async def measure_cases(adapter, cases, args, processor, assets, report, profile
     stop = target_stop_token_ids(args.target)
     sampling = profile["sampling"]
     for case in cases:
+        if report.get("external_gpu_processes"):
+            raise RuntimeError("The benchmark GPU became shared during this profile.")
         inputs = prepare_requests(case, assets, processor)
         if isinstance(adapter, AuditedSGLang) and case.modality == "image":
             from PIL import Image
