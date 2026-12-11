@@ -186,6 +186,19 @@ Content tokens per second for 96 matched held-out images at each concurrency on 
 
 The refreshed C=32 and C=64 cases recorded zero periodic full-width probes at physical batch sizes of 32 or larger. Their throughput reached 95.14% and 91.91% of Triton AR, and 103.21% and 106.34% of Projected DFlash. The C=1 rerun made the same number of exact-AR and full-width decisions as the prior primary run. Its rate is a repeat measurement of the same width policy.
 
+### Isolated real-video decode throughput
+
+These are median per-request native decode rates in tokens per second across four Video-MME clips. Each arm ran separately on one A6000. All 96 measured requests carry ordered native scheduler timing.
+
+| Visual tokens | Concurrency | Triton AR | FlashInfer AR | vLLM AR | Projected DFlash | VelaServe Triton | VelaServe FlashInfer |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 16,384 | 1 | 32.99 | 34.06 | 36.03 | 21.21 | 45.33 | 47.30 |
+| 16,384 | 2 | 20.32 | 21.62 | 25.03 | 14.93 | 21.60 | 25.29 |
+| 16,384 | 4 | 8.02 | 9.26 | 13.55 | 6.02 | 8.05 | 9.95 |
+| 32,768 | 1 | 27.90 | 29.72 | 31.77 | 13.16 | 39.90 | 40.97 |
+
+At 32K C=1, median client TTFT was 15.22 s for vLLM AR, 34.35 s for VelaServe FlashInfer, and 46.13 s for VelaServe Triton. The two VelaServe arms allocated 114,064 target K/V slots each. Projected DFlash allocated 106,768.
+
 Use `python scripts/velaserve_suite/run_suite.py --manifest` to list the exact arms and workloads. The same runner accepts `--table`, `--arm`, and `--plan-only` with the local asset paths. Aggregate the collected receipts with `python scripts/velaserve_suite/aggregate.py RAW_DIR OUT_DIR --manifest MANIFEST_JSON`. [Runner options](../scripts/velaserve_suite/run_suite.py) · [Aggregator](../scripts/velaserve_suite/aggregate.py)
 
 <!-- PHASE6_RESULTS_START -->
