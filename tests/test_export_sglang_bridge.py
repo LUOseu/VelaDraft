@@ -187,6 +187,25 @@ def test_conversion_checks_source_digest_and_full_native_tensor_geometry(
     assert not out.exists()
 
 
+def test_target_verification_checks_jinja_when_recorded(local_export):
+    from vlm_dflash.contract import _processor_file_fingerprint
+    from vlm_dflash.export.sglang_bridge import _verify_target
+
+    _, target, export, contract, _ = local_export
+    template = target / "chat_template.jinja"
+    template.write_text("{{ messages }}", encoding="utf-8")
+    _verify_target(target, export, contract)  # Existing export without a Jinja fingerprint.
+
+    files = _processor_file_fingerprint(target)
+    contract["target"]["processor_files"] = files
+    digest = sha256_json({"files": files})
+    contract["target"]["processor_fingerprint"] = export["target"]["processor_fingerprint"] = digest
+    _verify_target(target, export, contract)
+    template.write_text("{{ bos_token }}{{ messages }}", encoding="utf-8")
+    with pytest.raises(ValueError, match="processor fingerprint"):
+        _verify_target(target, export, contract)
+
+
 def test_conversion_rejects_different_local_target(local_export, tmp_path):
     source, target, _, _, _ = local_export
     write_json(target / "processor_config.json", {"changed": True})

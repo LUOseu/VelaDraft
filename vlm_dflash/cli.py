@@ -556,6 +556,7 @@ def _preflight_resume(cfg: dict, run_dir: Path, args, feature_mode: str, externa
 
 
 def cmd_train(args) -> int:
+    from .adapters import adapter_for_contract
     from .contract import ensure_contract
     from .utils import log
 
@@ -676,10 +677,14 @@ def cmd_train(args) -> int:
         feature_mode=feature_mode,
     )
     log(f"train: done with steps={summary['steps']} final_loss={summary['final_loss']}")
+    if adapter_for_contract(contract).info.supports_spec_decode:
+        next_step = f"next: `vlm-dflash eval {run_dir}` then `vlm-dflash export {run_dir}`"
+    else:
+        next_step = f"training loss: {run_dir / 'train' / 'train_log.jsonl'}"
     log(
         f"train: checkpoints under {run_dir / 'train'} "
         "(ckpt_final.pt = trained model, ckpt_init.pt = random-init baseline); "
-        f"next: `vlm-dflash eval {run_dir}` then `vlm-dflash export {run_dir}`"
+        f"{next_step}"
     )
     return 0
 

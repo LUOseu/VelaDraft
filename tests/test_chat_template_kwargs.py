@@ -39,6 +39,37 @@ def test_renders_forward_the_processor_kwargs():
     assert processor.calls[-1] == {"tokenize": False, "add_generation_prompt": False, "enable_thinking": False}
 
 
+@pytest.mark.parametrize("template_prefix", ["", "{{bos_token}}"])
+def test_image_prompt_tokens_match_native_processor_with_and_without_template_bos(template_prefix):
+    from PIL import Image
+    from tokenizers import Tokenizer, models, processors
+    from transformers import CLIPImageProcessor, LlavaProcessor, PreTrainedTokenizerFast
+    from vlm_dflash.target.prompts import encode_prompt, encode_rendered_images
+
+    vocab = {"<unk>": 0, "<bos>": 1, "<image>": 2, "question": 3}
+    backend = Tokenizer(models.WordLevel(vocab, unk_token="<unk>"))
+    backend.post_processor = processors.TemplateProcessing(single="<bos> $A", special_tokens=[("<bos>", 1)])
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=backend, unk_token="<unk>", bos_token="<bos>", additional_special_tokens=["<image>"]
+    )
+    image_processor = CLIPImageProcessor(size={"shortest_edge": 8}, crop_size={"height": 8, "width": 8})
+    processor = LlavaProcessor(
+        image_processor, tokenizer, patch_size=4, vision_feature_select_strategy="default",
+        chat_template=template_prefix + "<image>question",
+    )
+    image = Image.new("RGB", (8, 8))
+    messages = [{"role": "user", "content": [{"type": "image", "image": image}, {"type": "text", "text": "question"}]}]
+    native = processor.apply_chat_template(
+        messages, add_generation_prompt=True, tokenize=True, return_dict=True, return_tensors="pt"
+    )
+    expected = native["input_ids"][0].tolist()
+    assert expected.count(tokenizer.bos_token_id) == 1
+    assert expected.count(tokenizer.convert_tokens_to_ids("<image>")) == 3
+    assert encode_prompt(processor, "question", image)["input_ids"].tolist() == [expected]
+    text = render_prompt(processor, "question")
+    assert encode_rendered_images(processor, [text, text], [image, image])["input_ids"].tolist() == [expected, expected]
+
+
 def test_finalize_processor_applies_the_contract_kwargs():
     adapter = get_adapter("qwen3_vl")
     processor = _RecordingProcessor()
@@ -47,6 +78,20 @@ def test_finalize_processor_applies_the_contract_kwargs():
     assert processor.tokenizer.padding_side == "left"
     adapter.finalize_processor(processor, {})  # contracts written before the field
     assert getattr(processor, CHAT_TEMPLATE_KWARGS_ATTR) == {}
+
+
+def test_batch_bos_inference_rejects_mixed_prompts_and_respects_explicit_choice():
+    from vlm_dflash.target.prompts import encode_rendered_images
+
+    def processor(**kwargs):
+        return kwargs
+
+    processor.tokenizer = SimpleNamespace(bos_token="<bos>")
+    for texts in (["<bos>a", "b"], ["a", "<bos>b"]):
+        with pytest.raises(ValueError, match="start with BOS"):
+            encode_rendered_images(processor, texts, ["image-a", "image-b"])
+    encoded = encode_rendered_images(processor, ["<bos>a", "<bos>b"], [], add_special_tokens=True)
+    assert encoded["add_special_tokens"] is True
 
 
 def test_contract_defaults_and_accessor():

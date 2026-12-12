@@ -68,6 +68,38 @@ def test_target_wall_timer_synchronizes_before_and_after_generation(monkeypatch,
     assert events == ["sync", "clock", "generate", "sync", "clock"]
 
 
+def test_multiturn_eval_encodes_one_bos_and_ends_at_last_user(tmp_path):
+    from types import SimpleNamespace
+
+    import torch
+    from PIL import Image
+    from vlm_dflash.eval.run import prepare_prompts
+
+    class Processor:
+        tokenizer = SimpleNamespace(bos_token="<bos>")
+
+        def apply_chat_template(self, messages, *, tokenize, add_generation_prompt):
+            assert [m["role"] for m in messages] == ["user", "assistant", "user"]
+            assert messages[1]["content"] == "A truck."
+            assert messages[-1]["content"] == [{"type": "text", "text": "Which color?"}]
+            assert add_generation_prompt and not tokenize
+            return "<bos>chat"
+
+        def __call__(self, *, text, images, add_special_tokens, return_tensors):
+            assert text == ["<bos>chat"] and not add_special_tokens
+            assert len(images) == 1 and images[0].size == (4, 4)
+            return {"input_ids": torch.tensor([[1, 2]])}
+
+    Image.new("RGB", (4, 4)).save(tmp_path / "image.png")
+    row = {"images": ["image.png"], "conversations": [
+        {"from": "human", "value": "<image> What is shown?"}, {"from": "gpt", "value": "A truck."},
+        {"from": "human", "value": "Which color?"}, {"from": "gpt", "value": "Red."},
+    ]}
+    model = SimpleNamespace(generate=lambda **kwargs: torch.tensor([[1, 2, 3]]))
+    prompt, = prepare_prompts(model, Processor(), [row], tmp_path, max_new_tokens=1, device=torch.device("cpu"))
+    assert prompt["prompt_len"] == 2 and prompt["tokens"] == [3]
+
+
 @pytest.mark.parametrize("sample_from_anchor", [False, True])
 def test_warm_start_eval_baseline_reports_checkpoint_provenance(monkeypatch, tmp_path, sample_from_anchor):
     from types import SimpleNamespace

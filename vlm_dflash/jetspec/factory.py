@@ -59,6 +59,7 @@ def build_trainer_module(draft_config, contract: dict, cfg: dict, embed_weight, 
         cfg,
         embed_weight,
         lm_head_weight=lm_head_weight,
+        method="jetspec",
         module_class=JetSpecTrainerModule,
         module_kwargs={
             # DFlash slot convention (slots 1..block_size-1); sampled anchor.

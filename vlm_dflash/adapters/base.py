@@ -113,15 +113,17 @@ class AdapterInfo:
     position_mode: str = "mrope"
     # Image-token semantics: "grid" families derive the image-token count from
     # a ``image_grid_thw`` patch grid; "tiles" families emit a fixed number of
-    # tokens per vision tile.
+    # tokens per vision tile; "pooled_patches" counts valid patches after pooling.
     image_token_mode: str = "grid"
     # Processor-output tensors forwarded to the target forward / generation
     # calls (plus attention_mask, which is always forwarded when present).
     forward_input_keys: tuple[str, ...] = ("pixel_values", "image_grid_thw", "mm_token_type_ids")
     # Spec-decode verification rolls a rejected suffix back with
     # ``DynamicCache.crop``. Families whose cache also holds recurrent state
-    # (hybrid Gated DeltaNet layers) cannot be cropped, so eval refuses them.
+    # (hybrid Gated DeltaNet layers) or evicts old sliding-window entries cannot
+    # recover the discarded context by cropping.
     cache_crop_rollback: bool = True
+    supports_spec_decode: bool = True
 
 
 
@@ -161,13 +163,22 @@ def locate_image_token_spans(input_ids, image_token_id: int, *, bridge_ids=(), i
     spans.append((start, previous))
     return spans
 
+def require_spec_decode(adapter: "VLMAdapter", context: str) -> None:
+    """Check that the adapter implements speculative decoding in any mode."""
+    if not adapter.info.supports_spec_decode:
+        raise RuntimeError(
+            f"{context}: speculative decoding (spec_generate) is not implemented "
+            f"for target family {adapter.info.name!r}."
+        )
+
+
 def require_cache_crop_rollback(adapter: "VLMAdapter", context: str) -> None:
     """Refuse spec-decode verification for a family whose target cache cannot be cropped."""
     if not adapter.info.cache_crop_rollback:
         raise RuntimeError(
-            f"{context}: target family {adapter.info.name!r} keeps recurrent cache state that "
-            "DynamicCache.crop cannot roll back after a partial acceptance, so speculative "
-            "verification would not be token-exact. Spec-decode eval is not supported for it yet."
+            f"{context}: target family {adapter.info.name!r} has cache state that "
+            "DynamicCache.crop cannot roll back after a partial acceptance. "
+            "This verification path requires a rollback-safe cache."
         )
 
 
@@ -175,6 +186,10 @@ class VLMAdapter:
     """Base adapter; subclasses set :attr:`info` (and may override hooks)."""
 
     info: AdapterInfo
+
+    def input_embedding_scale(self, text_config) -> float:
+        """Multiplier applied to frozen input lookups, separately from the output head."""
+        return 1.0
 
     # ---- model / processor loading -------------------------------------
     def load_model(

@@ -41,7 +41,7 @@ def strip_image_placeholder(question: str) -> str:
 
 
 def render_prompt(processor, question: str) -> str:
-    """Render the Qwen-VL chat prompt for a single image + text question."""
+    """Render the target's chat prompt for a single image + text question."""
     messages = [
         {
             "role": "user",
@@ -54,10 +54,22 @@ def render_prompt(processor, question: str) -> str:
     return _apply_chat_template(processor, messages, add_generation_prompt=True)
 
 
+def encode_rendered_images(processor, texts: list[str], images: list, **kwargs):
+    """Encode rendered prompts with the same BOS rule as HF ProcessorMixin."""
+    bos = getattr(getattr(processor, "tokenizer", None), "bos_token", None)
+    if bos and texts and "add_special_tokens" not in kwargs:
+        has_bos = [text.startswith(bos) for text in texts]
+        if all(has_bos):
+            kwargs["add_special_tokens"] = False
+        elif any(has_bos):
+            raise ValueError("Rendered prompts in a batch must agree on whether they start with BOS.")
+    return processor(text=texts, images=images, return_tensors="pt", **kwargs)
+
+
 def encode_prompt(processor, question: str, image) -> dict:
     """Tokenize + preprocess one image-text prompt; returns processor tensors."""
     text = render_prompt(processor, question)
-    return processor(text=[text], images=[image], return_tensors="pt")
+    return encode_rendered_images(processor, [text], [image])
 
 
 def messages_from_row(
@@ -185,4 +197,4 @@ def render_conversation(processor, messages: list[dict], *, add_generation_promp
 def encode_conversation(processor, messages: list[dict], images: list, *, add_generation_prompt: bool = False) -> dict:
     """Tokenize + preprocess a conversation; ``images`` in the messages' appearance order."""
     text = render_conversation(processor, messages, add_generation_prompt=add_generation_prompt)
-    return processor(text=[text], images=list(images), return_tensors="pt")
+    return encode_rendered_images(processor, [text], list(images))

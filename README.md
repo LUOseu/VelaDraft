@@ -86,6 +86,7 @@ Currently built-in drafter families (extensible via [`DrafterAlgorithm`](docs/ad
 | **Qwen2.5-VL-3B** | `qwen25_vl` | Image & multi-turn (all built-in methods) | Token-exact + HF / Bridge | CUDA · Ascend NPU |
 | **Qwen3.6-35B-A3B (MoE)** | `qwen3_5_moe` | Partial RoPE capture, dense train & GDN OPD | Export ready *(hybrid rollback WIP)* | CUDA |
 | **SmolVLM2-2.2B** | `smolvlm` | Single-image DFlash smoke | Token-exact smoke | CUDA |
+| **Gemma 4 E4B-it** | `gemma4` | [Single-image offline DFlash training](configs/smoke_gemma4_e4b.yaml) | — | CUDA |
 
 ---
 

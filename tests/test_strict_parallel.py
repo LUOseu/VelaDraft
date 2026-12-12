@@ -88,6 +88,19 @@ def _spec_kwargs(input_ids):
     }
 
 
+def test_spec_generate_honors_adapter_capability(monkeypatch):
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from vlm_dflash.adapters import get_adapter
+
+    adapter = get_adapter("qwen3_vl")
+    monkeypatch.setattr(adapter, "info", replace(adapter.info, supports_spec_decode=False))
+    target = SimpleNamespace(config=SimpleNamespace(model_type="qwen3_vl"))
+    with pytest.raises(RuntimeError, match=r"spec_generate: speculative decoding .* not implemented .*'qwen3_vl'"):
+        _tiny_draft().spec_generate(target, torch.tensor([[1]]), 1, None, 0.0)
+
+
 def test_strict_margin_argument_validation():
     draft = _tiny_draft()
     input_ids = torch.randint(0, 256, (1, 8))

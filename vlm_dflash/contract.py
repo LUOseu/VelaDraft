@@ -13,9 +13,12 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .utils import log, now_iso, sha256_file, sha256_json, write_json
+
+if TYPE_CHECKING:
+    from .objectives import ResolvedRecipe
 
 
 class ContractError(RuntimeError):
@@ -169,6 +172,14 @@ def _file_fingerprint(model_dir: Path, names: list[str]) -> dict[str, str | None
     return out
 
 
+def _processor_file_fingerprint(model_dir: Path, *, include_jinja: bool = True) -> dict[str, str | None]:
+    files = _file_fingerprint(model_dir, _PROCESSOR_FILES)
+    template = model_dir / "chat_template.jinja"
+    if include_jinja and template.is_file():
+        files[template.name] = sha256_file(template)
+    return files
+
+
 def _weight_shard_signature(model_dir: Path) -> dict[str, int]:
     sig: dict[str, int] = {}
     for pattern in _WEIGHT_SHARD_GLOBS:
@@ -186,7 +197,7 @@ def resolve_contract(
     """Resolve and validate the runtime contract for a local target model.
 
     Args:
-        model_path: Local directory of a supported Qwen-VL-family checkpoint.
+        model_path: Local directory of a checkpoint with a registered target adapter.
         defaults: YAML defaults to validate against. Supported keys:
             ``mask_token_id``, ``spatial_rope_sections``,
             ``spatial_rope_interleaved``, ``draft_num_hidden_layers``,
@@ -217,7 +228,9 @@ def resolve_contract(
     vocab_size = int(getattr(text_config, "vocab_size"))
     hidden_size = int(getattr(text_config, "hidden_size"))
     num_target_layers = int(getattr(text_config, "num_hidden_layers"))
-    head_dim = int(getattr(text_config, "head_dim", hidden_size // int(text_config.num_attention_heads)))
+    # Transformers can make head_dim layer-specific (Gemma 4 full vs. sliding
+    # attention). The dense draft uses the checkpoint's serialized base width.
+    head_dim = int(text_config.to_dict().get("head_dim") or hidden_size // int(text_config.num_attention_heads))
 
     # ---- special tokens -------------------------------------------------
     # Family-specific resolution (token names + config cross-checks) lives in
@@ -243,10 +256,12 @@ def resolve_contract(
     # sections=None. transformers >=5 moved rope settings onto the text
     # sub-config; adapters search all known locations.
     rope_info = adapter.resolve_rope(config, text_config, head_dim, defaults)
-    if not adapter.info.cache_crop_rollback:
+    if not adapter.info.supports_spec_decode:
+        log(f"contract: target family {adapter.info.name!r} supports training only.")
+    elif not adapter.info.cache_crop_rollback:
         log(
-            f"contract: warning: target family {adapter.info.name!r} keeps recurrent cache state; "
-            "training is supported but in-repo spec-decode eval/benchmark is not (no cache rollback)."
+            f"contract: warning: target family {adapter.info.name!r} has no cache rollback for rejected blocks; "
+            "block verification requires a rollback-safe cache."
         )
     sections = rope_info["sections"]
 
@@ -293,11 +308,19 @@ def resolve_contract(
     max_pixels = int(defaults.get("image_max_pixels") or proc_max)
     if not 0 < min_pixels <= max_pixels:
         raise ContractError(f"Invalid image pixel bounds: min={min_pixels} max={max_pixels}.")
-    grid_tokens = adapter.info.image_token_mode == "grid"
-    if grid_tokens:
+    image_mode = adapter.info.image_token_mode
+    if bounds.get("fixed") and (min_pixels, max_pixels) != (proc_min, proc_max):
+        raise ContractError(
+            f"{adapter.info.name} uses processor-defined image bounds ({proc_min}, {proc_max}); "
+            "remove the target.image_min_pixels/image_max_pixels overrides."
+        )
+    if image_mode in ("grid", "pooled_patches"):
         image_processor = getattr(processor, "image_processor", None)
-        patch_size = int(getattr(image_processor, "patch_size", 14))
-        merge_size = int(getattr(image_processor, "merge_size", 2))
+        if image_mode == "pooled_patches":
+            patch_size, merge_size = int(bounds["patch_size"]), int(bounds["merge_size"])
+        else:
+            patch_size = int(getattr(image_processor, "patch_size", 14))
+            merge_size = int(getattr(image_processor, "merge_size", 2))
         if min_pixels % (patch_size * patch_size) != 0 or max_pixels % (patch_size * patch_size) != 0:
             raise ContractError(
                 f"Image pixel bounds must be multiples of patch_size^2={patch_size * patch_size} "
@@ -309,7 +332,7 @@ def resolve_contract(
             "max_tokens": max_pixels // tokens_per_patch,
         }
         sequence_length_per_tile = None
-    else:
+    elif image_mode == "tiles":
         # Tile-encoded families: no patch grid; token count = tiles x fixed length.
         patch_size = merge_size = tokens_per_patch = None
         image_token_bounds = {"min_tokens": None, "max_tokens": None}
@@ -318,10 +341,12 @@ def resolve_contract(
             raise ContractError(
                 "Tile-encoded family without processor.image_seq_len; cannot derive image-token counts."
             )
+    else:
+        raise ContractError(f"Unknown image token count mode {image_mode!r}.")
 
     # ---- fingerprints ---------------------------------------------------
     model_files = _file_fingerprint(model_dir, _MODEL_FILES)
-    processor_files = _file_fingerprint(model_dir, _PROCESSOR_FILES)
+    processor_files = _processor_file_fingerprint(model_dir)
     shard_sig = _weight_shard_signature(model_dir)
     model_fingerprint = sha256_json({"files": model_files, "weights": shard_sig})
     processor_fingerprint = sha256_json({"files": processor_files})
@@ -401,9 +426,41 @@ def resolve_contract(
             "source": "target config.json (tie_word_embeddings; absent = True)",
         },
     }
+    embedding_scale = adapter.input_embedding_scale(text_config)
+    if embedding_scale != 1.0:
+        contract["head"]["input_embedding_scale"] = embedding_scale
+    logit_cap = getattr(text_config, "final_logit_softcapping", None)
+    if logit_cap is not None:
+        contract["head"]["final_logit_softcapping"] = float(logit_cap)
     if out_path is not None:
         write_json(out_path, contract)
     return contract
+
+
+def validate_teacher_projection(
+    cfg: dict,
+    final_logit_softcapping: float | None,
+    *,
+    method: str | None = None,
+    recipe: ResolvedRecipe | None = None,
+) -> None:
+    """Raw head projections can supervise hard labels but cannot reproduce a softcapped teacher."""
+    if final_logit_softcapping is None:
+        return
+    from .algorithms import algorithm_name
+    from .objectives import resolve_recipe
+
+    name = method or algorithm_name(cfg.get("algorithm"))
+    # A plugin can supply a resolved trainer recipe independently of the YAML.
+    if recipe is None:
+        recipe = resolve_recipe(cfg, name)
+    if name in ("jetspec", "dflash2") or (recipe is not None and recipe.needs_teacher):
+        objective = f"{name}/{recipe.name}" if recipe else name
+        raise ContractError(
+            f"{objective} reconstructs teacher probabilities from a raw output-head projection. "
+            f"The target applies final_logit_softcapping={final_logit_softcapping} after this projection. "
+            "Use DFlash with its hard-label objective for this target."
+        )
 
 
 def validate_yaml_against_contract(cfg: dict, contract: dict, where: str = "config") -> None:
@@ -412,6 +469,8 @@ def validate_yaml_against_contract(cfg: dict, contract: dict, where: str = "conf
     The capture/train/eval scripts call this so a config edited after capture
     cannot silently train against inconsistent defaults.
     """
+    validate_teacher_projection(cfg, contract.get("head", {}).get("final_logit_softcapping"))
+
     def dotted_get(node, dotted):
         for key in dotted.split("."):
             if not isinstance(node, dict) or key not in node:

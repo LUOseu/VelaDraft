@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from .base import AdapterInfo, VLMAdapter, require_cache_crop_rollback
+from .base import AdapterInfo, VLMAdapter, require_cache_crop_rollback, require_spec_decode
+from .gemma4 import Gemma4Adapter
 from .qwen25_vl import Qwen25VLAdapter
 from .qwen3_5_moe import Qwen35Adapter, Qwen35MoeAdapter
 from .qwen3_vl import Qwen3VLAdapter
@@ -10,6 +11,7 @@ from .smolvlm import SmolVLMAdapter
 
 _ADAPTERS: tuple[VLMAdapter, ...] = (
     Qwen25VLAdapter(), Qwen3VLAdapter(), Qwen35Adapter(), Qwen35MoeAdapter(), SmolVLMAdapter(),
+    Gemma4Adapter(),
 )
 
 
@@ -60,6 +62,7 @@ def adapter_from_config_path(model_path: str) -> VLMAdapter:
 __all__ = [
     "AdapterInfo",
     "VLMAdapter",
+    "Gemma4Adapter",
     "Qwen25VLAdapter",
     "Qwen35Adapter",
     "Qwen35MoeAdapter",
@@ -71,5 +74,6 @@ __all__ = [
     "adapter_from_config_path",
     "get_adapter",
     "require_cache_crop_rollback",
+    "require_spec_decode",
     "supported_model_types",
 ]

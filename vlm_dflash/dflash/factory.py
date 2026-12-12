@@ -84,6 +84,17 @@ def build_draft_config(contract: dict, cfg: dict):
     if drafter.get("vela_forward_tile") is not None:
         draft["dflash_config"]["vela_forward_tile"] = drafter["vela_forward_tile"]
     rope = draft.get("rope_scaling") or draft.get("rope_parameters")
+    if contract["rope"].get("mode") == "1d" and isinstance(rope, dict) and "full_attention" in rope:
+        # The target can alternate full and sliding attention (Gemma 4).
+        # The shorter, uniform Qwen3 draft needs one 1-D rotary schedule
+        # and cannot inherit overrides indexed by the original layer numbers.
+        draft.pop("per_layer_config", None)
+        draft.pop("rope_scaling", None)
+        draft["rope_parameters"] = {
+            "rope_type": "default", "rope_theta": float(rope["full_attention"]["rope_theta"]),
+        }
+        draft["sliding_window"] = None
+        draft["use_sliding_window"] = False
     if isinstance(rope, dict) and "mrope_section" in rope:
         rope_theta = float(rope.get("rope_theta", 1000000.0))
         draft.pop("rope_scaling", None)
@@ -101,6 +112,18 @@ def build_draft_config(contract: dict, cfg: dict):
     return config
 
 
+class _ScaledTargetEmbedding(nn.Embedding):
+    """Apply the target's input-only scale while retaining the raw output-head weights."""
+
+    def __init__(self, *args, scale: float, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Module.to(dtype=...) casts floating buffers. Keep the native fp32 constant across casts.
+        self.scale = torch.tensor(scale, dtype=torch.float32, device="cpu").item()
+
+    def forward(self, input_ids):
+        return super().forward(input_ids) * self.weight.new_full((), self.scale)
+
+
 def build_trainer_module(
     draft_config,
     contract: dict,
@@ -111,6 +134,7 @@ def build_trainer_module(
     model_class=None,
     module_class=None,
     module_kwargs: dict | None = None,
+    method: str | None = None,
 ):
     """Trainer module with the target's frozen embed and output head.
 
@@ -124,15 +148,27 @@ def build_trainer_module(
     (e.g. DSpark) reuse this frozen-embed/lm_head wiring with their own draft
     backbone model and trainer module.
     """
+    from ..contract import validate_teacher_projection
     from .draft_model import Qwen3DFlashDraftModel
     from .trainer_core import DFlashTrainerModule
 
+    # Older contracts omit the cap. Their draft config inherits it from the native text config.
+    head = contract.get("head", {})
+    cap = head.get("final_logit_softcapping")
+    if cap is None:
+        cap = getattr(draft_config, "final_logit_softcapping", None)
+    module_kwargs = module_kwargs or {}
+    validate_teacher_projection(cfg, cap, method=method, recipe=module_kwargs.get("train_recipe"))
     model_class = model_class or Qwen3DFlashDraftModel
     module_class = module_class or DFlashTrainerModule
     drafter = cfg["drafter"]
     draft = model_class(draft_config)
     vocab_size, hidden_size = int(embed_weight.shape[0]), int(embed_weight.shape[1])
-    embed = nn.Embedding(vocab_size, hidden_size, dtype=embed_weight.dtype)
+    embed_scale = head.get("input_embedding_scale", 1.0)
+    if embed_scale == 1.0:
+        embed = nn.Embedding(vocab_size, hidden_size, dtype=embed_weight.dtype)
+    else:
+        embed = _ScaledTargetEmbedding(vocab_size, hidden_size, dtype=embed_weight.dtype, scale=embed_scale)
     with torch.no_grad():
         embed.weight.copy_(embed_weight)
     embed.weight.requires_grad_(False)
@@ -188,7 +224,7 @@ def build_trainer_module(
         visual_loss_lambda=drafter.get("visual_loss_lambda", 0.0),
         visual_proxy_quantiles=drafter.get("visual_proxy_quantiles"),
         visual_sink_tokens=drafter.get("visual_sink_tokens"),
-        **(module_kwargs or {}),
+        **module_kwargs,
     )
     train = cfg.get("train") or {}
     if train.get("compile_draft_layers"):

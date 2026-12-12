@@ -23,6 +23,33 @@ Success reference configuration (interpreted for our contract; upstream path
 spatial-rope `replace` with sections `[16,24,24]`, mask token 151669,
 block size 8, 256 anchors, loss gamma 7, lr 6e-4, warmup 0.04.
 
+## Gemma 4 E4B-it training
+
+Use the local `google/gemma-4-E4B-it` instruction checkpoint with single-image
+ShareGPT rows. Give each row a `split` of `train` or `val` and an image path
+relative to the image directory. From the repository root, run:
+
+```bash
+python -m vlm_dflash train --config configs/smoke_gemma4_e4b.yaml \
+  --target "$GEMMA_MODEL" --dataset "$DATA_JSONL" --images-dir "$IMAGES_DIR" \
+  --run-dir runs/gemma4_e4b_train100 --mode offline --steps 100
+```
+
+The recipe trains a one-layer drafter on hard token labels using the frozen
+target's native image processor and input embedding scale. On one RTX A6000,
+64 COCO training images yielded 100 optimizer updates. Per-step training loss
+is recorded in `train/train_log.jsonl`. [Training curve and run details](https://github.com/LUOseu/VelaDraft/pull/58)
+
+Gemma applies a final logit soft cap of 30. Reconstructing teacher probabilities
+from the output projection alone would omit that transformation. The trainer
+rejects objectives that require those probabilities, including JetSpec, DFlash2
+and the `upstream_two_stage` recipe. Speculative decoding and its evaluation are
+outside this adapter's supported scope.
+
+New runs include `chat_template.jinja` in the processor fingerprint when present.
+If `--features` reports a processor fingerprint mismatch with an older capture,
+use a fresh run directory and omit `--features` to recapture the examples.
+
 ## Training semantics (kept identical)
 
 - Block layout: each anchor has `block_size` slots; slot 0 is the clean anchor
