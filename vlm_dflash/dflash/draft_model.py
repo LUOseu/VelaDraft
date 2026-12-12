@@ -1649,10 +1649,17 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
             draft, accepted, verification-step, per-round position, and timing
             statistics.
         """
-        if getattr(getattr(target, "config", None), "model_type", None) == "gemma4":
-            from ..adapters import adapter_for_model, require_cache_crop_rollback
+        from ..adapters import (
+            adapter_for_model, require_cache_crop_rollback, require_spec_decode, supported_model_types,
+        )
 
-            require_cache_crop_rollback(adapter_for_model(target), "spec_generate")
+        target_is_vlm = callable(getattr(getattr(target, "model", None), "compute_3d_position_ids", None))
+        # Text-only targets can use the decoder without a registered VLM adapter.
+        target_config = getattr(target, "config", None)
+        adapter = None
+        if target_is_vlm or getattr(target_config, "model_type", None) in supported_model_types():
+            adapter = adapter_for_model(target)
+            require_spec_decode(adapter, "spec_generate")
         self.eval()
         pavb_settings = self.config.dflash_config.get("pavb")
         if pavb_settings is not None and borrowed_visual_layers is None:
@@ -1765,11 +1772,7 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
         # Qwen2.5-VL derives 3-D MRoPE positions (and rope deltas) inside its
         # model forward. Passing the text-only 2-D arange used by Qwen3 would
         # silently disable multimodal RoPE, so let the VLM compute positions.
-        target_is_vlm = callable(getattr(getattr(target, "model", None), "compute_3d_position_ids", None))
         if target_is_vlm:
-            from ..adapters import adapter_for_model, require_cache_crop_rollback
-
-            adapter = adapter_for_model(target)
             # Sequential verification never feeds a rejected token to the
             # target, and the parallel path reports its own token_exact rate.
             # Only the strict margin guard and the tree verifier crop and
@@ -1785,8 +1788,6 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
                     RuntimeWarning,
                     stacklevel=2,
                 )
-        else:
-            adapter = None
         target_forward_params = inspect.signature(target.forward).parameters
         target_embeddings = target.get_input_embeddings()
         # Hybrid models (e.g. Qwen3.5-MoE: linear-attention + full-attention
@@ -1794,7 +1795,6 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
         # gets its matching cache object. An empty DynamicCache only grows
         # attention layers, and the language model's ``has_previous_state()``
         # then raises because it finds no linear-attention layer.
-        target_config = getattr(target, "config", None)
         cache_init_params = inspect.signature(DynamicCache).parameters
         accepts_config = "config" in cache_init_params or any(
             param.kind == inspect.Parameter.VAR_KEYWORD for param in cache_init_params.values()

@@ -10,8 +10,8 @@ from tempfile import TemporaryDirectory
 
 from ..contract import (
     _MODEL_FILES,
-    _PROCESSOR_FILES,
     _file_fingerprint,
+    _processor_file_fingerprint,
     _weight_shard_signature,
 )
 from ..rope_layout import mrope_section_error
@@ -299,6 +299,9 @@ def _check_weight_layout(path: Path, config: dict) -> int:
 
 def _verify_target(target: Path, export: dict, contract: dict) -> None:
     recorded = export["target"]
+    # Match the file set recorded at training time, including older contracts
+    # that did not fingerprint standalone Jinja chat templates.
+    include_jinja = "chat_template.jinja" in contract["target"].get("processor_files", {})
     actual = {
         "model_fingerprint": sha256_json(
             {
@@ -307,7 +310,7 @@ def _verify_target(target: Path, export: dict, contract: dict) -> None:
             }
         ),
         "processor_fingerprint": sha256_json(
-            {"files": _file_fingerprint(target, _PROCESSOR_FILES)}
+            {"files": _processor_file_fingerprint(target, include_jinja=include_jinja)}
         ),
     }
     for key, digest in actual.items():

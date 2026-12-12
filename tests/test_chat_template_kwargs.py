@@ -80,6 +80,20 @@ def test_finalize_processor_applies_the_contract_kwargs():
     assert getattr(processor, CHAT_TEMPLATE_KWARGS_ATTR) == {}
 
 
+def test_batch_bos_inference_rejects_mixed_prompts_and_respects_explicit_choice():
+    from vlm_dflash.target.prompts import encode_rendered_images
+
+    def processor(**kwargs):
+        return kwargs
+
+    processor.tokenizer = SimpleNamespace(bos_token="<bos>")
+    for texts in (["<bos>a", "b"], ["a", "<bos>b"]):
+        with pytest.raises(ValueError, match="start with BOS"):
+            encode_rendered_images(processor, texts, ["image-a", "image-b"])
+    encoded = encode_rendered_images(processor, ["<bos>a", "<bos>b"], [], add_special_tokens=True)
+    assert encoded["add_special_tokens"] is True
+
+
 def test_contract_defaults_and_accessor():
     cfg = {"target": {"chat_template_kwargs": {"enable_thinking": False}}}
     assert contract_defaults_from_config(cfg)["chat_template_kwargs"] == {"enable_thinking": False}

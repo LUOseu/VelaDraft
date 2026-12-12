@@ -32,14 +32,23 @@ relative to the image directory. From the repository root, run:
 ```bash
 python -m vlm_dflash train --config configs/smoke_gemma4_e4b.yaml \
   --target "$GEMMA_MODEL" --dataset "$DATA_JSONL" --images-dir "$IMAGES_DIR" \
-  --run-dir runs/gemma4_e4b_train100 --steps 100
+  --run-dir runs/gemma4_e4b_train100 --mode offline --steps 100
 ```
 
-The target's processor defines the patch pooling and image token budget.
-Capture uses the target's one-dimensional text positions and checks the
-number of pooled image tokens. The drafter applies Gemma's input embedding
-scale at lookup and trains against the unscaled output-head weights.
-Per-update loss is written to `train/train_log.jsonl` inside the run directory.
+The recipe trains a one-layer drafter on hard token labels using the frozen
+target's native image processor and input embedding scale. On one RTX A6000,
+64 COCO training images yielded 100 optimizer updates. Per-step training loss
+is recorded in `train/train_log.jsonl`. [Training curve and run details](https://github.com/LUOseu/VelaDraft/pull/58)
+
+Gemma applies a final logit soft cap of 30. Reconstructing teacher probabilities
+from the output projection alone would omit that transformation. The trainer
+rejects objectives that require those probabilities, including JetSpec, DFlash2
+and the `upstream_two_stage` recipe. Speculative decoding and its evaluation are
+outside this adapter's supported scope.
+
+New runs include `chat_template.jinja` in the processor fingerprint when present.
+If `--features` reports a processor fingerprint mismatch with an older capture,
+use a fresh run directory and omit `--features` to recapture the examples.
 
 ## Training semantics (kept identical)
 

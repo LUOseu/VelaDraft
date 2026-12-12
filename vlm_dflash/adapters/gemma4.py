@@ -21,6 +21,7 @@ class Gemma4Adapter(SequencePositionAdapter):
         forward_input_keys=("pixel_values", "image_position_ids", "mm_token_type_ids"),
         # A sliding-window cache may already have evicted the rejected block's prefix.
         cache_crop_rollback=False,
+        supports_spec_decode=False,
     )
 
     def processor_kwargs(self, contract: dict) -> dict:
@@ -51,7 +52,7 @@ class Gemma4Adapter(SequencePositionAdapter):
             ("boi_token_id", "<|image>"),
             ("eoi_token_id", "<image|>"),
         ):
-            expected = getattr(config, name)
+            expected = getattr(config, name, None)
             actual = tokenizer.convert_tokens_to_ids(token)
             if expected != actual or actual is None or actual == tokenizer.unk_token_id:
                 raise ContractError(f"Gemma 4 {name} disagrees for {token!r}: config={expected}, tokenizer={actual}.")
@@ -72,10 +73,15 @@ class Gemma4Adapter(SequencePositionAdapter):
     def capture_forward_inputs(self, prepared_list: list[dict], device) -> dict:
         # RGB patches and their 2-D coordinates use the same padding budget.
         # sample_capture independently extends mm_token_type_ids over the answer.
-        return {
-            key: torch.cat([row["inputs"][key] for row in prepared_list], dim=0).to(device)
-            for key in ("pixel_values", "image_position_ids")
-        }
+        forward_kwargs = {}
+        for key in ("pixel_values", "image_position_ids"):
+            values = [row["inputs"].get(key) for row in prepared_list]
+            if any(value is None for value in values):
+                raise ValueError(f"Gemma 4 image capture requires {key} in every row.")
+            if any(value.shape[1:] != values[0].shape[1:] for value in values):
+                raise ValueError(f"Gemma 4 batch capture requires matching {key} dimensions after the image axis.")
+            forward_kwargs[key] = (values[0] if len(values) == 1 else torch.cat(values, dim=0)).to(device)
+        return forward_kwargs
 
     def expected_image_token_counts(self, inputs: dict, *, merge_size: int | None, model_config=None):
         coords = inputs.get("image_position_ids")

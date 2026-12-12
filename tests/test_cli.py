@@ -110,7 +110,8 @@ def test_cmd_train_refuses_invalid_features_dir(monkeypatch, tmp_path):
         cli.cmd_train(args)
 
 
-def test_cmd_train_reuses_external_features_and_skips_regen_capture(monkeypatch, tmp_path):
+@pytest.mark.parametrize("model_type", ["qwen2_5_vl", "gemma4"])
+def test_cmd_train_reuses_external_features_and_skips_regen_capture(monkeypatch, tmp_path, capsys, model_type):
     import vlm_dflash.cli as cli
     import vlm_dflash.contract as contract_module
     import vlm_dflash.data.prepare as prepare_module
@@ -130,7 +131,9 @@ def test_cmd_train_reuses_external_features_and_skips_regen_capture(monkeypatch,
         "run": {"name": "x", "dir": str(run_dir)},
     }
     monkeypatch.setattr(cli, "build_train_config", lambda args: cfg)
-    monkeypatch.setattr(contract_module, "ensure_contract", lambda cfg, run_dir: _fake_contract())
+    contract = _fake_contract()
+    contract["target"]["model_type"] = model_type
+    monkeypatch.setattr(contract_module, "ensure_contract", lambda cfg, run_dir: contract)
 
     calls: dict = {}
     monkeypatch.setattr(prepare_module, "build_dataset", lambda cfg, out, limit=None: calls.setdefault("data", True))
@@ -151,6 +154,15 @@ def test_cmd_train_reuses_external_features_and_skips_regen_capture(monkeypatch,
     assert cli.cmd_train(args) == 0
     assert calls["data"] is True
     assert calls["features_dir"] == str(features.resolve())
+    output = capsys.readouterr().out
+    assert "ckpt_final.pt" in output
+    if model_type == "gemma4":
+        assert str(run_dir.resolve() / "train" / "train_log.jsonl") in output
+        assert "vlm-dflash eval" not in output
+        assert "vlm-dflash export" not in output
+    else:
+        assert "vlm-dflash eval" in output
+        assert "vlm-dflash export" in output
 
 
 def test_preset_pixel_bounds_can_be_overridden_with_null():

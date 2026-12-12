@@ -105,7 +105,7 @@ class DFlashAlgorithm(DrafterAlgorithm):
                 feature_mode="offline",
                 state="gpu_smoke",
                 evidence=(
-                    "BENCHMARKS.md (Gemma 4 E4B-it single-image DFlash training on RTX A6000)"
+                    "PR #58 (RTX A6000, 64 images, 100 DFlash updates, offline training only; no eval)"
                 ),
             ),
         ),

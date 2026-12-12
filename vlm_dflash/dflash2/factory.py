@@ -79,6 +79,7 @@ def build_trainer_module(draft_config, contract: dict, cfg: dict, embed_weight, 
         cfg,
         embed_weight,
         lm_head_weight=lm_head_weight,
+        method="dflash2",
         model_class=Qwen3DFlash2DraftModel,
         module_class=DFlash2TrainerModule,
         module_kwargs={

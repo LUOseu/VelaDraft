@@ -57,8 +57,12 @@ def render_prompt(processor, question: str) -> str:
 def encode_rendered_images(processor, texts: list[str], images: list, **kwargs):
     """Encode rendered prompts with the same BOS rule as HF ProcessorMixin."""
     bos = getattr(getattr(processor, "tokenizer", None), "bos_token", None)
-    if bos and texts and texts[0].startswith(bos):
-        kwargs["add_special_tokens"] = False
+    if bos and texts and "add_special_tokens" not in kwargs:
+        has_bos = [text.startswith(bos) for text in texts]
+        if all(has_bos):
+            kwargs["add_special_tokens"] = False
+        elif any(has_bos):
+            raise ValueError("Rendered prompts in a batch must agree on whether they start with BOS.")
     return processor(text=texts, images=images, return_tensors="pt", **kwargs)
 
 

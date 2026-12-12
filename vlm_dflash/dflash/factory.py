@@ -117,10 +117,11 @@ class _ScaledTargetEmbedding(nn.Embedding):
 
     def __init__(self, *args, scale: float, **kwargs):
         super().__init__(*args, **kwargs)
-        self.register_buffer("scale", torch.tensor(scale, dtype=self.weight.dtype), persistent=False)
+        # Module.to(dtype=...) casts floating buffers. Keep the native fp32 constant across casts.
+        self.scale = torch.tensor(scale, dtype=torch.float32, device="cpu").item()
 
     def forward(self, input_ids):
-        return super().forward(input_ids) * self.scale
+        return super().forward(input_ids) * self.weight.new_full((), self.scale)
 
 
 def build_trainer_module(
@@ -133,6 +134,7 @@ def build_trainer_module(
     model_class=None,
     module_class=None,
     module_kwargs: dict | None = None,
+    method: str | None = None,
 ):
     """Trainer module with the target's frozen embed and output head.
 
@@ -146,15 +148,23 @@ def build_trainer_module(
     (e.g. DSpark) reuse this frozen-embed/lm_head wiring with their own draft
     backbone model and trainer module.
     """
+    from ..contract import validate_teacher_projection
     from .draft_model import Qwen3DFlashDraftModel
     from .trainer_core import DFlashTrainerModule
 
+    # Older contracts omit the cap. Their draft config inherits it from the native text config.
+    head = contract.get("head", {})
+    cap = head.get("final_logit_softcapping")
+    if cap is None:
+        cap = getattr(draft_config, "final_logit_softcapping", None)
+    module_kwargs = module_kwargs or {}
+    validate_teacher_projection(cfg, cap, method=method, recipe=module_kwargs.get("train_recipe"))
     model_class = model_class or Qwen3DFlashDraftModel
     module_class = module_class or DFlashTrainerModule
     drafter = cfg["drafter"]
     draft = model_class(draft_config)
     vocab_size, hidden_size = int(embed_weight.shape[0]), int(embed_weight.shape[1])
-    embed_scale = contract.get("head", {}).get("input_embedding_scale", 1.0)
+    embed_scale = head.get("input_embedding_scale", 1.0)
     if embed_scale == 1.0:
         embed = nn.Embedding(vocab_size, hidden_size, dtype=embed_weight.dtype)
     else:
@@ -214,7 +224,7 @@ def build_trainer_module(
         visual_loss_lambda=drafter.get("visual_loss_lambda", 0.0),
         visual_proxy_quantiles=drafter.get("visual_proxy_quantiles"),
         visual_sink_tokens=drafter.get("visual_sink_tokens"),
-        **(module_kwargs or {}),
+        **module_kwargs,
     )
     train = cfg.get("train") or {}
     if train.get("compile_draft_layers"):

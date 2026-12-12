@@ -56,16 +56,20 @@ def test_pooled_patch_budget_and_tokens():
     config.image_token_id = 255999
     with pytest.raises(ContractError, match="image_token_id"):
         adapter.resolve_tokens(tokenizer, config, None)
+    del config.image_token_id
+    with pytest.raises(ContractError, match="image_token_id"):
+        adapter.resolve_tokens(tokenizer, config, None)
     assert "masking" in adapter.review_mask_token("<mask>")
     with pytest.raises(ContractError):
         adapter.review_mask_token("<pad>")
 
 
-def test_contract_resolves_base_width_with_heterogeneous_full_attention(tmp_path, monkeypatch):
+def test_contract_resolves_base_width_with_heterogeneous_full_attention(tmp_path, monkeypatch, capsys):
     from transformers import AutoProcessor, AutoTokenizer, Gemma4Config
-    from vlm_dflash.contract import resolve_contract
+    from vlm_dflash.contract import _PROCESSOR_FILES, _file_fingerprint, resolve_contract
+    from vlm_dflash.utils import sha256_file, sha256_json
 
-    config = Gemma4Config(text_config=dict(head_dim=256, global_head_dim=512))
+    config = Gemma4Config(text_config=dict(head_dim=256, global_head_dim=512, final_logit_softcapping=30.0))
     config.save_pretrained(tmp_path)
     tokens = {"<|image|>": 258880, "<|image>": 255999, "<image|>": 258882}
     tokenizer = SimpleNamespace(
@@ -75,10 +79,22 @@ def test_contract_resolves_base_width_with_heterogeneous_full_attention(tmp_path
     processor = SimpleNamespace(image_processor=SimpleNamespace(patch_size=16, pooling_kernel_size=3, max_soft_tokens=280))
     monkeypatch.setattr(AutoProcessor, "from_pretrained", lambda *a, **kw: processor)
     monkeypatch.setattr(AutoTokenizer, "from_pretrained", lambda *a, **kw: tokenizer)
-    contract = resolve_contract(tmp_path, {"mask_token_id": 4, "draft_num_hidden_layers": 1, "block_size": 4})
+    defaults = {"mask_token_id": 4, "draft_num_hidden_layers": 1, "block_size": 4}
+    contract = resolve_contract(tmp_path, defaults)
+    message = capsys.readouterr().out
+    assert "training only" in message
+    assert "cache rollback" not in message
     assert contract["text"]["head_dim"] == 256
     assert contract["image"]["max_tokens"] == 280
     assert contract["head"]["input_embedding_scale"] == float(config.text_config.hidden_size) ** 0.5
+    assert contract["head"]["final_logit_softcapping"] == 30.0
+    previous_files = _file_fingerprint(tmp_path, _PROCESSOR_FILES)
+    assert contract["target"]["processor_fingerprint"] == sha256_json({"files": previous_files})
+    template = tmp_path / "chat_template.jinja"
+    template.write_text("{{ bos_token }}", encoding="utf-8")
+    updated = resolve_contract(tmp_path, defaults)["target"]
+    assert updated["processor_files"] == {**previous_files, template.name: sha256_file(template)}
+    assert updated["processor_fingerprint"] != contract["target"]["processor_fingerprint"]
     with pytest.raises(ContractError, match="processor-defined image bounds"):
         resolve_contract(tmp_path, {
             "mask_token_id": 4, "draft_num_hidden_layers": 1, "block_size": 4, "image_max_pixels": 20480,
@@ -94,18 +110,36 @@ def test_capture_matches_native_hidden_states_with_padding_and_ple():
     assert adapter.expected_image_token_counts(inputs, merge_size=2, model_config=config) == [1]
     with pytest.raises(ValueError, match="pooling size"):
         adapter.expected_image_token_counts(inputs, merge_size=3, model_config=config)
-    with torch.inference_mode():
-        reference = model(
-            input_ids=ids, **inputs, use_cache=False, output_hidden_states=True,
-        )
-    prepared = {"inputs": inputs, "full_ids": ids[0]}
-    record, = forward_and_capture_batch(
-        model, [prepared], [1], 40, torch.float32, merge_size=2, store_final_hidden=True,
+    shorter = ids[:, :-1]
+    second_inputs = dict(
+        inputs,
+        pixel_values=torch.zeros_like(inputs["pixel_values"]),
+        attention_mask=torch.ones_like(shorter),
+        mm_token_type_ids=shorter.eq(40).long(),
     )
-    torch.testing.assert_close(record["hidden"], reference.hidden_states[2][0])
-    torch.testing.assert_close(record["final_hidden"], reference.hidden_states[-1][0])
-    assert record["n_image_tokens"] == record["n_image_tokens_expected"] == 1
-    assert torch.equal(record["position3"][0], torch.arange(ids.size(1)))
+    rows = [(ids, inputs), (shorter, second_inputs)]
+    prepared = [{"inputs": row_inputs, "full_ids": row_ids[0]} for row_ids, row_inputs in rows]
+    records = forward_and_capture_batch(
+        model, prepared, [1], 40, torch.float32, merge_size=2, store_final_hidden=True,
+    )
+    assert len(records) == 2
+    for record, (row_ids, row_inputs) in zip(records, rows):
+        with torch.inference_mode():
+            reference = model(input_ids=row_ids, **row_inputs, use_cache=False, output_hidden_states=True)
+        torch.testing.assert_close(record["hidden"], reference.hidden_states[2][0])
+        torch.testing.assert_close(record["final_hidden"], reference.hidden_states[-1][0])
+        assert record["n_image_tokens"] == record["n_image_tokens_expected"] == 1
+        assert torch.equal(record["position3"][0], torch.arange(row_ids.size(1)))
+
+
+@pytest.mark.parametrize("key", ["pixel_values", "image_position_ids"])
+def test_image_capture_rejects_inconsistent_batch_inputs(key):
+    inputs = {"pixel_values": torch.zeros(1, 8, 12), "image_position_ids": torch.zeros(1, 8, 2)}
+    adapter = Gemma4Adapter()
+    for bad_value, reason in [(None, "every row"), (inputs[key][:, :4], "matching")]:
+        second = {**inputs, key: bad_value}
+        with pytest.raises(ValueError, match=reason):
+            adapter.capture_forward_inputs([{"inputs": inputs}, {"inputs": second}], "cpu")
 
 
 def test_dflash_step_learns_from_gemma_image_features(tmp_path):
@@ -159,5 +193,12 @@ def test_dflash_step_learns_from_gemma_image_features(tmp_path):
 def test_gemma_training_adapter_refuses_speculative_eval(tmp_path, mode):
     from vlm_dflash.eval.run import evaluate
 
-    with pytest.raises(RuntimeError, match="Spec-decode eval is not supported"):
+    with pytest.raises(RuntimeError, match=r"eval: speculative decoding .* not implemented .*'gemma4'"):
         evaluate({"eval": {"verification": mode}}, tmp_path, {"target": {"model_type": "gemma4"}})
+
+
+def test_gemma_training_adapter_refuses_speculative_benchmark(tmp_path):
+    from vlm_dflash.benchmark.harness import run_benchmark
+
+    with pytest.raises(RuntimeError, match=r"benchmark: speculative decoding .* not implemented .*'gemma4'"):
+        run_benchmark({}, tmp_path, {"target": {"model_type": "gemma4"}}, [], out_dir=tmp_path / "out")

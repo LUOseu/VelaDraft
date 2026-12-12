@@ -10,12 +10,12 @@ import torch
 from PIL import Image
 
 from .. import runtime
-from ..adapters import adapter_for_contract, adapter_for_model, require_cache_crop_rollback
+from ..adapters import adapter_for_contract, adapter_for_model, require_cache_crop_rollback, require_spec_decode
 from ..algorithms import get_algorithm
 from ..data.sharegpt import load_sharegpt, row_image_path, row_image_paths, row_is_multi_turn, row_question
 from ..provenance import assert_identity, identity_from_contract, record_stage
 from ..target.load import load_target
-from ..target.prompts import encode_prompt, messages_from_row, render_conversation
+from ..target.prompts import encode_conversation, encode_prompt, messages_from_row
 from ..utils import ensure_dir, log, sha256_json, write_json, write_jsonl
 from .accept import summarize_samples
 from .equivalence import sequences_equal
@@ -185,8 +185,7 @@ def prepare_prompts(
             messages, image_indices = messages_from_row(row, upto=last_human + 1)
             image_paths = row_image_paths(row, media_dir)
             images = [Image.open(image_paths[position]).convert("RGB") for position in image_indices]
-            text = render_conversation(processor, messages, add_generation_prompt=True)
-            inputs = processor(text=[text], images=images, return_tensors="pt")
+            inputs = encode_conversation(processor, messages, images, add_generation_prompt=True)
         else:
             image = Image.open(row_image_path(row, media_dir)).convert("RGB")
             inputs = encode_prompt(processor, row_question(row), image)
@@ -444,14 +443,15 @@ def evaluate(
             "eval.verification must be one of 'sequential', 'parallel' or 'strict_parallel', "
             f"got {verification!r}"
         )
+    adapter = adapter_for_contract(contract)
+    require_spec_decode(adapter, "eval")
     # Only strict_parallel promises token-exactness through a crop-and-reverify
     # fallback, so only it requires a target cache that can roll back. A
     # sequential run never feeds a rejected token to the target (exact even for
     # hybrid recurrent layers) and a parallel run reports its own token_exact
     # rate instead of claiming parity.
-    # Gemma 4 currently implements the training path only.
-    if verification == "strict_parallel" or contract.get("target", {}).get("model_type") == "gemma4":
-        require_cache_crop_rollback(adapter_for_contract(contract), "eval")
+    if verification == "strict_parallel":
+        require_cache_crop_rollback(adapter, "eval")
     sequential_verification = verification == "sequential"
     strict_parallel_margin = (
         float(eval_cfg.get("strict_parallel_margin", 2.0)) if verification == "strict_parallel" else None
