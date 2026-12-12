@@ -1,6 +1,7 @@
 """Route native SGLang visual pages with the verifier's last committed query."""
 
 from dataclasses import dataclass
+from hashlib import sha256
 
 import torch
 from torch.nn import functional as F
@@ -12,6 +13,8 @@ from .native_visual_kv import _sglang_pages, _sglang_slots
 ROUTE_ENV = "VELA_SGLANG_VISUAL_ROUTE"
 BACKEND_ENV = "VELA_SGLANG_VISUAL_ROUTE_BACKEND"
 FUSED_ROUTE_ENV = "VELA_SGLANG_VISUAL_ROUTE_FUSED"
+STATIC_ROUTE_ENV = "VELA_SGLANG_STATIC_ROUTE"
+ROUTE_TRACE_ENV = "VELA_SGLANG_ROUTE_TRACE"
 _ROUTE_LOGIT_LIMIT = 8 * 1024 * 1024
 _PREFILL_VISUAL_CHUNK = 4096
 _COOLDOWN_MIN_ROUNDS = 8
@@ -82,7 +85,21 @@ class PageRouteState:
     entropy: float | None = None
     pending_ar_query: torch.Tensor | None = None
     ema_query: torch.Tensor | None = None
+    needs_prefill_query: bool = False
 
+
+
+def _build_page_summary(pages, slots, positions, page_size, sink_tokens):
+    if pages.is_cuda and torch.version.hip is None and pages.dtype in (torch.float16, torch.bfloat16, torch.float32):
+        from ._sglang_visual_route_triton import build_page_envelopes_triton
+
+        minimum, maximum = build_page_envelopes_triton(
+            pages, slots, page_size=page_size, sink_tokens=sink_tokens,
+        )
+        return VisualPageSummary(positions, minimum, maximum, page_size, sink_tokens)
+    physical = pages.size(1)
+    keys = (pages[part // physical, part % physical] for part in slots.split(_PREFILL_VISUAL_CHUNK))
+    return VisualPageSummary.from_key_chunks(keys, positions, page_size=page_size, sink_tokens=sink_tokens)
 
 def committed_query_rows(lengths, block_size):
     if block_size is None:
@@ -172,7 +189,10 @@ def _visual_groups(lengths, max_rows):
 
 
 class NativeVisualRouter:
-    def __init__(self, route, layer, backend="torch", *, fused=False, measure_entropy=False):
+    def __init__(self, route, layer, backend="torch", *, fused=False, measure_entropy=False, static_route=False,
+                 trace_selection=False):
+        if static_route and route.summary is None:
+            raise ValueError(f"{STATIC_ROUTE_ENV} requires page-summary routing.")
         self.route = route
         self.layer = layer
         self.backend = backend
@@ -181,6 +201,9 @@ class NativeVisualRouter:
         self.fused_fallback_groups = 0
         self.measure_mass = False
         self.measure_entropy = measure_entropy
+        self.static_route = static_route
+        self.trace_selection = trace_selection
+        self._last_selected = ()
         self.batch_visual_mass = None
         self.pending = None
         self.calls = 0
@@ -189,13 +212,15 @@ class NativeVisualRouter:
         self.summary_pages = 0
         self.summary_refreshes = {"interval": 0, "acceptance": 0, "cosine": 0}
         self.graph_queries = None
+        self._graph_queries_by_width = {}
         self.graph_forwards = 0
         self.graph_padded_forwards = 0
         self.captured_query_rows = set()
+        self._graph_captured_shapes = set()
         self._capturing_rows = None
         self._captured_query = False
 
-    def install(self, attention, *, target_runner=None, block_size=None, exact_ar_graph=False):
+    def install(self, attention, *, target_runner=None, block_size=None, exact_ar_graph=False, dual_graph=False):
         self.scale = attention.attn.scaling
         self.head_dim = attention.attn.head_dim
         attention.attn.register_forward_pre_hook(self._capture)
@@ -204,6 +229,7 @@ class NativeVisualRouter:
         self.num_heads = attention.attn.tp_q_head_num
         self.block_size = block_size
         self.exact_ar_graph = exact_ar_graph
+        self.dual_graph = dual_graph
         target_runner.capture_head_hooks.append(self._graph_capture_head)
         target_runner.capture_tail_hooks.append(self._graph_capture_tail)
         original = target_runner.forward
@@ -211,28 +237,37 @@ class NativeVisualRouter:
         def forward(forward_batch, *args, **kwargs):
             self.pending = None
             output = original(forward_batch, *args, **kwargs)
-            if self._uses_native_graph(forward_batch) and output.can_run_graph:
-                self._publish_graph_query(target_runner.decode_cuda_graph_runner, forward_batch.batch_size)
+            # The compact verifier publishes its packed queries itself. A
+            # native replay only needs this readback when no queries arrived.
+            if self.pending is None and self._uses_native_graph(forward_batch) and output.can_run_graph:
+                runner = target_runner.decode_cuda_graph_runner
+                if self.dual_graph and forward_batch.forward_mode.is_decode():
+                    runner = runner.vela_exact_ar_runner
+                self._publish_graph_query(runner, forward_batch.batch_size)
             return output
 
         target_runner.forward = forward
 
     def _uses_native_graph(self, batch):
         mode = batch.forward_mode
+        if self.dual_graph:
+            return mode.is_decode() or mode.is_target_verify()
         return mode.is_decode() if self.exact_ar_graph else mode.is_target_verify()
 
     def _graph_capture_head(self, runner, batch):
-        width = 1 if self.exact_ar_graph else self.block_size
+        decode = batch.forward_mode.is_decode() if self.dual_graph else self.exact_ar_graph
+        width = 1 if decode else self.block_size
         if (not self._uses_native_graph(batch) or runner.ragged_verify_mode
                 or runner.enable_two_batch_overlap or runner.enable_pdmux or runner.captured_req_width != width):
             raise ValueError("Native visual routing requires dense target graphs on one stream.")
-        if self.graph_queries is None:
+        if width not in self._graph_queries_by_width:
             # SGLang invokes this hook during its uncaptured warm-up before the
             # first capture. Keep this pointer fixed for every physical shape.
-            self.graph_queries = torch.empty(
+            self._graph_queries_by_width[width] = torch.empty(
                 (runner.max_bs * width, self.num_heads, self.head_dim),
                 device=runner.model_runner.device, dtype=runner.model_runner.dtype,
             )
+        self.graph_queries = self._graph_queries_by_width[width]
         self._capturing_rows = batch.batch_size * width
         self._captured_query = False
 
@@ -240,15 +275,17 @@ class NativeVisualRouter:
         if not self._captured_query or num_tokens != self._capturing_rows:
             raise RuntimeError("The captured target graph did not write the expected verifier query rows.")
         self.captured_query_rows.add(num_tokens)
+        self._graph_captured_shapes.add((_runner.captured_req_width, num_tokens))
         self._capturing_rows = None
 
     def _publish_graph_query(self, runner, batch_size):
         active_rows = batch_size * runner.captured_req_width
         padded_rows = runner.bs * runner.captured_req_width
-        if (padded_rows not in self.captured_query_rows or runner.raw_num_token != active_rows
+        if ((runner.captured_req_width, padded_rows) not in self._graph_captured_shapes
+                or runner.raw_num_token != active_rows
                 or not 0 < active_rows <= padded_rows):
             raise RuntimeError("Missing or misaligned captured target verifier query rows.")
-        self.pending = (True, self.graph_queries[:active_rows])
+        self.pending = (True, self._graph_queries_by_width[runner.captured_req_width][:active_rows])
         self.graph_forwards += 1
         self.graph_padded_forwards += int(active_rows != padded_rows)
 
@@ -319,8 +356,14 @@ class NativeVisualRouter:
         pages = None
         entropy_updates = []
         for row, (source, request, query) in enumerate(zip(batch.reqs, requests, queries, strict=True)):
-            if (not request.visual_positions or request.page_route is not None
-                    or request.prefix_len < len(source.origin_input_ids)):
+            if not request.visual_positions or request.prefix_len < len(source.origin_input_ids):
+                continue
+            state = request.page_route
+            if state is not None:
+                if state.needs_prefill_query:
+                    if query is None:
+                        raise RuntimeError("A reused visual summary requires the new prompt's captured target query.")
+                    state.pending_ar_query = query.clone()
                 continue
             if query is None:
                 raise RuntimeError("A visual page summary requires the captured target query.")
@@ -335,11 +378,7 @@ class NativeVisualRouter:
             )[0]
             visible = slots >= 0
             slots, positions = slots[visible], positions[visible]
-            keys = (pages[part // physical_page_size, part % physical_page_size]
-                    for part in slots.split(_PREFILL_VISUAL_CHUNK))
-            summary = VisualPageSummary.from_key_chunks(
-                keys, positions, page_size=config.page_size, sink_tokens=config.sink_tokens,
-            )
+            summary = _build_page_summary(pages, slots, positions, config.page_size, config.sink_tokens)
             selection = summary.prepare_selection(self.route.budget(len(request.visual_positions)))
             scored = selection.ranks.numel() > 0
             state = PageRouteState(selection, selection.fixed, query.clone() if scored else None)
@@ -361,11 +400,13 @@ class NativeVisualRouter:
             state = request.page_route
             if state is None and request.visual_positions:
                 request.route_query = query
-            elif state is not None and state.reference_query is not None and not cooldown:
+            elif state is not None and state.reference_query is not None and not cooldown and not self.static_route:
                 state.pending_ar_query = query
 
     @torch.no_grad()
     def commit_page_queries(self, requests, queries, counts):
+        if self.static_route:
+            return
         config = self.route.summary
         cooldown = self.route.hysteretic_cooldown
         refresh, compare, ema_rows = [], [], []
@@ -425,6 +466,7 @@ class NativeVisualRouter:
     def page_summary_stats(self):
         config = self.route.summary
         stats = {
+            "static_route": self.static_route,
             "summary_page_size": config.page_size,
             "summary_sink_tokens": config.sink_tokens,
             "refresh_rounds": config.refresh_rounds,
@@ -438,6 +480,11 @@ class NativeVisualRouter:
         if self.route.hysteretic_cooldown:
             stats.update(cooldown_min_rounds=config.refresh_rounds, cooldown_max_rounds=_COOLDOWN_MAX_ROUNDS,
                          cooldown_ema_alpha=_COOLDOWN_EMA_ALPHA)
+        if self.trace_selection:
+            stats["selected_position_digests"] = [
+                sha256(rows.detach().to(device="cpu", dtype=torch.int64).contiguous().numpy().tobytes()).hexdigest()
+                for rows in self._last_selected
+            ]
         return stats
 
     def select(self, runner, batch, row, request):
@@ -483,9 +530,13 @@ class NativeVisualRouter:
                 state.pending_ar_query = None
                 state.rounds_since_refresh = 0
                 self.calls += 1
-                self.summary_refreshes["resume"] = self.summary_refreshes.get("resume", 0) + 1
+                reason = "prefix" if state.needs_prefill_query else "resume"
+                state.needs_prefill_query = False
+                self.summary_refreshes[reason] = self.summary_refreshes.get(reason, 0) + 1
             self._store_page_entropies(entropy_updates)
             selected = [self.select(runner, batch, row, request) for row, request in enumerate(requests)]
+            if self.trace_selection:
+                self._last_selected = tuple(selected)
             if not any(rows.numel() for rows in selected):
                 return batch.seq_lens.new_full((len(requests), 1), -1, dtype=torch.long)
             if len(selected) == 1:

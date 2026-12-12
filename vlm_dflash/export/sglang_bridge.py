@@ -323,8 +323,9 @@ def export_sglang_draft(
     *,
     target_path: str | Path | None = None,
     visual_layer_ids: Iterable[int],
+    link_weights: bool = False,
 ) -> dict:
-    """Copy the verified weight bytes unchanged and stage a native checkpoint atomically."""
+    """Stage a verified native checkpoint atomically, optionally sharing immutable weights."""
     source = Path(export_dir).resolve()
     out = Path(out_dir).resolve()
     if out.exists() and (not out.is_dir() or any(out.iterdir())):
@@ -364,7 +365,10 @@ def export_sglang_draft(
     with TemporaryDirectory(dir=out.parent, prefix=".sglang-draft-") as temporary:
         staged = Path(temporary) / "draft"
         staged.mkdir()
-        shutil.copyfile(weights, staged / weights.name)
+        if link_weights:
+            (staged / weights.name).hardlink_to(weights)
+        else:
+            shutil.copyfile(weights, staged / weights.name)
         shutil.copyfile(
             source / "target_contract.json", staged / "target_contract.json"
         )

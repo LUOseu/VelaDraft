@@ -1,10 +1,11 @@
 """Compact eager FlashInfer verification for native SGLang DFlash."""
 
 from collections import Counter
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from functools import cached_property
 from itertools import accumulate, product
 import json
+from math import isfinite
 from operator import mul
 from pathlib import Path
 
@@ -29,6 +30,8 @@ VERIFY_ROOFLINE_ENV = "VELA_SGLANG_VERIFY_ROOFLINE_RIDGE_ROWS"
 VERIFY_ROOFLINE_AR_ENV = "VELA_SGLANG_VERIFY_ROOFLINE_AR_FALLBACK"
 VERIFY_ROOFLINE_ENTROPY_ENV = "VELA_SGLANG_VERIFY_ROOFLINE_VISUAL_ENTROPY"
 VERIFY_ROOFLINE_MIXED_EMA_ENV = "VELA_SGLANG_VERIFY_ROOFLINE_MIXED_EMA"
+VERIFY_ROOFLINE_2D_ENV = "VELA_SGLANG_VERIFY_ROOFLINE_2D"
+VERIFY_ROOFLINE_2D_CONFIG_ENV = "VELA_SGLANG_VERIFY_ROOFLINE_2D_CONFIG"
 REPLAY_POLICY_FORMAT = "sglang-native-width-policy-v3"
 REPLAY_GRAPH_POLICY_FORMAT = "sglang-native-width-policy-v4"
 
@@ -71,11 +74,60 @@ class VerificationWidths:
 
 
 @dataclass(frozen=True)
+class ContextRooflineCost:
+    """Cost inputs for homogeneous verify widths measured in bytes and ms.
+
+    The defaults are conservative A6000/Qwen3-VL-8B estimates. BF16 model
+    weights imply roughly one FLOP per serialized weight byte per target row.
+    The draft currently runs its complete proposal block before target packing.
+    """
+
+    hbm_bandwidth_gbps: float = 640.
+    effective_tflops: float = 47.
+    model_weight_bytes: float = 16_000_000_000
+    kv_bytes_per_token: float = 147_456
+    draft_ms: float = 3.5
+    draft_ms_per_request: float = .14
+    probe_interval: int = 8
+    alpha: float = .25
+    prior_survival: tuple[float, ...] = (.65, .45, .30, .20, .12, .08, .05)
+    # Compare compact and native verification at equal expected progress.
+    # Sub-microsecond modeled differences cannot resolve these graph costs.
+    compact_min_saving_ms: float = .05
+
+    def __post_init__(self):
+        positive = (self.hbm_bandwidth_gbps, self.effective_tflops, self.model_weight_bytes, self.kv_bytes_per_token)
+        nonnegative = (self.draft_ms, self.draft_ms_per_request, self.compact_min_saving_ms)
+        numbers = (*positive, *nonnegative, self.alpha)
+        if (any(type(x) not in (int, float) or not isfinite(x) for x in numbers)
+                or min(positive) <= 0 or min(nonnegative) < 0 or not 0 < self.alpha <= 1
+                or type(self.probe_interval) is not int or self.probe_interval < 1):
+            raise ValueError("Context Roofline costs require finite rates, a valid EMA and positive probe interval.")
+        prior = tuple(self.prior_survival)
+        if (not prior
+                or any(type(p) not in (int, float) or not 0 <= p <= 1 for p in prior)
+                or any(left < right for left, right in zip(prior, prior[1:]))):
+            raise ValueError("The acceptance survival prior must be a monotonic sequence of probabilities.")
+        object.__setattr__(self, "prior_survival", prior)
+
+    def prior(self, offers):
+        return (self.prior_survival + (0.,) * max(0, offers - len(self.prior_survival)))[:offers]
+
+    def step_ms(self, batch, width, total_kv_tokens):
+        traffic = self.model_weight_bytes + self.kv_bytes_per_token * (total_kv_tokens + batch * width)
+        bandwidth_ms = traffic / (self.hbm_bandwidth_gbps * 1e6)
+        compute_ms = self.model_weight_bytes * batch * width / (self.effective_tflops * 1e9)
+        draft_ms = (self.draft_ms + (batch - 1) * self.draft_ms_per_request) if width > 1 else 0.
+        return max(bandwidth_ms, compute_ms) + draft_ms
+
+
+@dataclass(frozen=True)
 class RooflineVerification:
-    ridge_rows: int
+    ridge_rows: int | None
     visual_entropy: bool = False
     ar_fallback: bool = False
     mixed_ema: bool = False
+    cost: ContextRooflineCost | None = None
 
     @classmethod
     def parse(cls, value, *, visual_entropy=False, ar_fallback=False, mixed_ema=False):
@@ -100,6 +152,9 @@ class RooflineVerification:
 class OnlineAcceptance:
     ema: float | None = None
     idle_rounds: int = 0
+    survival: tuple[float, ...] | None = None
+    rounds_since_full: int = 0
+    rounds_since_observation: tuple[int, ...] | None = None
 
     def observe(self, *, offered, accepted):
         if offered == 0:
@@ -111,6 +166,37 @@ class OnlineAcceptance:
         sample = min(accepted, compared) / compared
         self.ema = sample if self.ema is None else 0.75 * self.ema + 0.25 * sample
         self.idle_rounds = 0
+
+    def survival_estimate(self, prior, *, stale_after=None):
+        values = prior if self.survival is None else self.survival
+        if stale_after is not None and self.rounds_since_full >= stale_after:
+            ages = self.rounds_since_observation or (self.rounds_since_full,) * len(prior)
+            values = (max(value, initial) if age >= stale_after else value
+                      for value, initial, age in zip(values, prior, ages, strict=True))
+        # Narrow probes censor later slots, so their independently updated
+        # estimates can cross. The survival curve used for decisions cannot.
+        return tuple(accumulate(values, min))
+
+    def observe_survival(self, *, offered, accepted, prior, alpha):
+        if not 0 <= accepted <= offered <= len(prior):
+            raise ValueError("Acceptance must fall within the offered draft prefix.")
+        values = prior if self.survival is None else self.survival
+        self.survival = tuple(
+            value + alpha * (int(accepted >= slot) - value) if slot <= offered else value
+            for slot, value in enumerate(values, 1)
+        )
+        if offered == len(prior):
+            self.rounds_since_full = 0
+            self.rounds_since_observation = None
+        else:
+            # A narrow probe refreshes precisely its offered slots. Leave
+            # deeper slots stale and keep fresh slots out of immediate probes.
+            if offered or self.rounds_since_observation is not None:
+                ages = self.rounds_since_observation or (self.rounds_since_full,) * len(prior)
+                self.rounds_since_observation = tuple(
+                    0 if slot <= offered else age + 1 for slot, age in enumerate(ages, 1)
+                )
+            self.rounds_since_full += 1
 
 
 @dataclass(frozen=True)
@@ -337,9 +423,22 @@ class NativeCalibratedWidths:
 
 
 def verification_policy(widths, policy_path, roofline_ridge=None, *, visual_entropy=False,
-                        ar_fallback=False, mixed_ema=False):
-    if sum(value is not None for value in (widths, policy_path, roofline_ridge)) > 1:
+                        ar_fallback=False, mixed_ema=False, roofline_2d=False, roofline_2d_config=None):
+    if sum(value is not None for value in (widths, policy_path, roofline_ridge)) + int(roofline_2d) > 1:
         raise ValueError("Select one native verification-width policy.")
+    if roofline_2d_config is not None and not roofline_2d:
+        raise ValueError(f"{VERIFY_ROOFLINE_2D_CONFIG_ENV} requires {VERIFY_ROOFLINE_2D_ENV}.")
+    if roofline_2d:
+        if visual_entropy or mixed_ema:
+            raise ValueError("2D Roofline uses a separate survival estimator and uniform verification widths.")
+        if roofline_2d_config is None:
+            cost = ContextRooflineCost()
+        else:
+            try:
+                cost = ContextRooflineCost(**json.loads(Path(roofline_2d_config).read_text()))
+            except (OSError, TypeError, ValueError) as error:
+                raise ValueError(f"Invalid {VERIFY_ROOFLINE_2D_CONFIG_ENV} calibration: {error}") from error
+        return RooflineVerification(None, ar_fallback=True, cost=cost)
     if visual_entropy and roofline_ridge is None:
         raise ValueError("Visual entropy requires a Roofline verification row budget.")
     if ar_fallback and roofline_ridge is None:
@@ -418,8 +517,10 @@ class NativeVerifyBudget:
         self.decode_replay = decode_replay
         self.capture_features = isinstance(policy, NativeCalibratedWidths)
         self.roofline = isinstance(policy, RooflineVerification)
+        self.roofline_2d = self.roofline and policy.cost is not None
         self.visual_entropy = self.roofline and policy.visual_entropy
         self.mixed_ema = self.roofline and policy.mixed_ema
+        self.adaptive_acceptance = self.mixed_ema or self.roofline_2d
         self.native_ar_fallback = self.roofline and (policy.ar_fallback or policy.mixed_ema)
         if self.capture_features and policy.uses_decode_replay != decode_replay:
             raise ValueError("Compact verifier execution differs from the native width policy.")
@@ -433,6 +534,7 @@ class NativeVerifyBudget:
         self.profile_histogram = Counter()
         self.graph_budget_modes = Counter()
         self.roofline_decisions = Counter()
+        self.probe_widths_by_batch = Counter()
         self.exact_ar_execution = Counter()
         self.exact_ar_rows_by_batch = Counter()
         self.mixed_ema_stats = Counter(skipped_requests=0, forwarded_requests=0, probes=0, mixed_batches=0)
@@ -443,7 +545,9 @@ class NativeVerifyBudget:
         self.target_rows = self.rectangular_rows = 0
         self.width_histogram = Counter()
         self.graphs = None if graph_config is None else CompactTargetGraphs(
-            graph_config, exact_rows=self.roofline, allow_full_width=self.roofline,
+            graph_config, exact_rows=self.roofline,
+            allow_full_width=self.roofline and not self.roofline_2d,
+            fixed_widths=(2, 4) if self.roofline_2d else None,
         )
 
     def validate_attention(self, backend):
@@ -522,7 +626,7 @@ class NativeVerifyBudget:
         return self.graphs.availability(pool, key) is not None
 
     def use_exact_ar(self, batch, block):
-        if self.mixed_ema:
+        if self.adaptive_acceptance:
             return block > 1 and self.planned_widths == (1,) * batch
         # The shortest Roofline verification bucket has three rows per request
         # including the anchor, or the whole block for a smaller configured draft.
@@ -535,6 +639,9 @@ class NativeVerifyBudget:
         return self.graphs.availability(pool, key)
 
     def plan_mixed_batch(self, worker, requests, *, pool=None):
+        if self.roofline_2d:
+            self._plan_context_batch(worker, requests, pool)
+            return
         batch, block = len(requests), worker.block_size
         ridge = self.policy.ridge_rows
         if batch * block <= ridge or block == 1:
@@ -581,6 +688,48 @@ class NativeVerifyBudget:
                     widths[row] += short
         self.planned_widths = tuple(widths)
 
+    def _plan_context_batch(self, worker, requests, pool):
+        batch, block = len(requests), worker.block_size
+        entries = [worker._vela_text.requests[request] for request in requests]
+        cost = self.policy.cost
+        prior = cost.prior(block - 1)
+        total_kv_tokens = sum(entry.prefix_len for entry in entries)
+        states = [entry.acceptance for entry in entries]
+        widths = [1, block]
+        if self.graphs is not None:
+            widths.extend(
+                w for w in (2, 4) if w < block and self._roofline_graph_available(pool, batch, batch * w, block)
+            )
+        step_cost = {width: cost.step_ms(batch, width, total_kv_tokens) for width in widths}
+
+        def expected_progress(stale_after=None):
+            curves = [state.survival_estimate(prior, stale_after=stale_after) for state in states]
+            return tuple(accumulate(map(sum, zip(*curves)), initial=batch))
+
+        progress = expected_progress()
+        width = max(widths, key=lambda w: progress[w - 1] / step_cost[w])
+        if 1 < width < block and cost.compact_min_saving_ms > 0:
+            compact_equal_progress_ms = step_cost[width] * progress[block - 1] / progress[width - 1]
+            if step_cost[block] - compact_equal_progress_ms < cost.compact_min_saving_ms:
+                # The decoder already has a native full-width graph.
+                # Keep it unless compaction saves a resolvable amount.
+                width = block
+                self.roofline_decisions["compact_gain_below_resolution"] += 1
+
+        if width < block and any(state.rounds_since_full >= cost.probe_interval for state in states):
+            optimistic = expected_progress(stale_after=cost.probe_interval)
+            probe = max((w for w in widths if w > width), key=lambda w: (optimistic[w - 1] / step_cost[w], -w))
+            equal_progress_ms = step_cost[probe] * progress[width - 1] / optimistic[probe - 1]
+            saving_ms = step_cost[width] - equal_progress_ms
+            if saving_ms > 0 and saving_ms >= cost.compact_min_saving_ms:
+                width = probe
+                self.roofline_decisions["probe_full" if width == block else f"probe_width_{width}"] += 1
+                self.probe_widths_by_batch[f"{batch}:{width}"] += 1
+            else:
+                self.roofline_decisions["probe_infeasible"] += 1
+        self.roofline_decisions[f"width_{width}"] += 1
+        self.planned_widths = (width,) * batch
+
     def record_mixed_acceptance(self, worker, requests, commit_lens):
         widths = self.planned_widths
         if widths is None:
@@ -589,7 +738,12 @@ class NativeVerifyBudget:
             state = worker._vela_text.requests[request].acceptance
             self.mixed_ema_stats["skipped_requests"] += int(width == 1)
             self.mixed_ema_stats["probes"] += int(width > 1 and state.idle_rounds >= _PROBE_AFTER_ROUNDS)
-            state.observe(offered=width - 1, accepted=committed - 1)
+            if self.roofline_2d:
+                cost = self.policy.cost
+                state.observe_survival(offered=width - 1, accepted=committed - 1,
+                                       prior=cost.prior(worker.block_size - 1), alpha=cost.alpha)
+            else:
+                state.observe(offered=width - 1, accepted=committed - 1)
         distinct = sorted({width - 1 for width in widths})
         self.mixed_ema_stats["mixed_batches"] += int(len(distinct) > 1)
         cohort = f"{len(widths)}:" + ",".join(map(str, distinct))
@@ -605,7 +759,7 @@ class NativeVerifyBudget:
         block = worker.block_size
         if self.roofline:
             batch = len(requests)
-            if self.mixed_ema:
+            if self.adaptive_acceptance:
                 return (block,) * batch if self.planned_widths is None else self.planned_widths
             widths = self.policy.compact_widths(batch, block)
             spare_rows = self.policy.ridge_rows - 3 * batch
@@ -673,6 +827,9 @@ class NativeVerifyBudget:
             **({"roofline": {"hardware": self.hardware, "ridge_rows": self.policy.ridge_rows,
                             "visual_entropy": self.visual_entropy,
                             "decisions": dict(self.roofline_decisions),
+                            **({"context_cost": asdict(self.policy.cost),
+                                "probe_widths_by_batch": dict(self.probe_widths_by_batch)}
+                               if self.roofline_2d else {}),
                             **({"ar_fallback": self.policy.ar_fallback,
                                 "exact_ar_execution": dict(self.exact_ar_execution),
                                 "exact_ar_rows_by_batch": dict(self.exact_ar_rows_by_batch)}
@@ -725,7 +882,7 @@ class NativeVerifyBudget:
             if len(widths) != count or batch.input_ids.numel() != count * block:
                 raise RuntimeError("Native compact verification requires a dense request-major input block.")
             full_width = min(widths) == block
-            if full_width and not (
+            if full_width and not (not self.roofline_2d and
                 self.roofline and self.graphs is not None and self._roofline_graph_available(pool, count, count * block, block)
             ):
                 output = original_forward(batch, *args, **kwargs)

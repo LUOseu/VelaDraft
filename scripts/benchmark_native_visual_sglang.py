@@ -14,6 +14,7 @@ import sys
 import time
 from contextlib import ExitStack, aclosing, contextmanager
 from copy import deepcopy
+from functools import partial
 from importlib import metadata
 from pathlib import Path
 from unittest.mock import patch
@@ -26,12 +27,15 @@ from vlm_dflash.eval.native_video import (
     audit_video_tokenization, expected_video_geometry, grade_video_case, prepare_video_requests,
 )
 from vlm_dflash.eval.video_mme import load_video_mme
-from vlm_dflash.serving._sglang_proposal_graph import BATCHES_ENV, DEFAULT_CAPACITY, TEXT_ENV, VISUAL_ENV
+from vlm_dflash.serving._sglang_proposal_graph import (
+    BATCHES_ENV, DEFAULT_CAPACITY, DEFAULT_TEXT_CAPACITY, TEXT_ENV, VISUAL_ENV,
+)
 from vlm_dflash.serving._sglang_compact_verify_graph import COMPACT_GRAPH_ENV
 from vlm_dflash.serving._sglang_decode_replay import DECODE_REPLAY_ENV
 from vlm_dflash.serving._sglang_text_kv_pool import TEXT_KV_POOL_ENV
 from vlm_dflash.serving._sglang_verify_budget import (
-    VERIFY_CALIBRATION_ENV, VERIFY_ROOFLINE_AR_ENV, VERIFY_ROOFLINE_ENTROPY_ENV, VERIFY_ROOFLINE_ENV,
+    VERIFY_CALIBRATION_ENV, VERIFY_ROOFLINE_2D_CONFIG_ENV, VERIFY_ROOFLINE_2D_ENV,
+    VERIFY_ROOFLINE_AR_ENV, VERIFY_ROOFLINE_ENTROPY_ENV, VERIFY_ROOFLINE_ENV,
     VERIFY_ROOFLINE_MIXED_EMA_ENV, VERIFY_WIDTH_ENV, VerificationWidths,
 )
 from vlm_dflash.serving._sglang_visual_route import BACKEND_ENV, ROUTE_ENV, VisualRoute
@@ -124,7 +128,10 @@ def engine_configuration(args):
                 raise ValueError("Borrowed target layers differ from the local draft config")
             layers = ",".join(map(str, selected))
     visual_route = getattr(args, "visual_route", None)
+    roofline_2d = getattr(args, "verify_roofline_2d", False)
+    roofline_2d_config = getattr(args, "verify_roofline_2d_config", None)
     if (getattr(args, "verify_roofline_ar_fallback", False) or getattr(args, "verify_roofline_mixed_ema", False)
+            or roofline_2d
             or (visual_route is not None and VisualRoute.parse(visual_route).uses_query)):
         options["disable_prefill_cuda_graph"] = True
     if args.engine_options is not None:
@@ -145,7 +152,7 @@ def engine_configuration(args):
     return options, {
         "SGLANG_PLUGINS": "velaserve", LAYER_ENV: layers, CAPTURE_ENV: capture, "SGLANG_SIMULATE_ACC_LEN": "-1",
         BATCHES_ENV: ",".join(map(str, graph_batches)) if graph_batches else None,
-        TEXT_ENV: str(args.proposal_graph_text or DEFAULT_CAPACITY) if graph_batches else None,
+        TEXT_ENV: str(args.proposal_graph_text or DEFAULT_TEXT_CAPACITY) if graph_batches else None,
         VISUAL_ENV: str(args.proposal_graph_visual or DEFAULT_CAPACITY) if graph_batches else None,
         TEXT_KV_POOL_ENV: str(text_pool) if text_pool is not None else None,
         ROUTE_ENV: visual_route,
@@ -153,6 +160,8 @@ def engine_configuration(args):
         VERIFY_WIDTH_ENV: getattr(args, "verify_width_by_visual", None),
         VERIFY_CALIBRATION_ENV: str(args.verify_calibrated_policy.resolve()) if getattr(args, "verify_calibrated_policy", None) else None,
         VERIFY_ROOFLINE_ENV: str(ridge) if ridge is not None else None,
+        VERIFY_ROOFLINE_2D_ENV: "1" if roofline_2d else None,
+        VERIFY_ROOFLINE_2D_CONFIG_ENV: str(roofline_2d_config.resolve()) if roofline_2d_config else None,
         VERIFY_ROOFLINE_AR_ENV: "1" if getattr(args, "verify_roofline_ar_fallback", False) else None,
         VERIFY_ROOFLINE_ENTROPY_ENV: "1" if getattr(args, "verify_roofline_visual_entropy", False) else None,
         VERIFY_ROOFLINE_MIXED_EMA_ENV: "1" if getattr(args, "verify_roofline_mixed_ema", False) else None,
@@ -179,6 +188,13 @@ def video_decoder_context(args, report):
             # alongside the scheduler on long videos. Keep TorchCodec decoding on CPU.
             stack.enter_context(patch.object(video_decoder, "_cuda_backend_enabled", False))
             info["device"] = "cpu"
+        if getattr(args, "video_resize_alignment_32", False):
+            from sglang.srt.multimodal.processors import qwen_vl
+
+            stack.enter_context(patch.object(
+                qwen_vl, "preprocess_video", partial(qwen_vl.preprocess_video, image_factor=32),
+            ))
+            info["raw_resize_alignment"] = 32
         report["video_decoder"] = info
         yield
 
@@ -362,12 +378,16 @@ async def measure_case(engine, sampling, sessions, case_id, timeout, *, concurre
     return {"requests": rows, "summary": summarize(rows)}
 
 
+def snapshot_from_server_info(info):
+    states = [{key: state[key] for key in SERVER_METRICS if key in state} for state in info["internal_states"]]
+    snapshot = {key: info.get(key) for key in ("max_total_num_tokens", "max_req_input_len", "startup_time")}
+    return {"status": "available", "scheduler_states": states, **snapshot}
+
+
 def server_snapshot(engine):
     try:
         info = engine.get_server_info()
-        states = [{key: state[key] for key in SERVER_METRICS if key in state} for state in info["internal_states"]]
-        snapshot = {key: info.get(key) for key in ("max_total_num_tokens", "max_req_input_len", "startup_time")}
-        return {"status": "available", "scheduler_states": states, **snapshot}, info
+        return snapshot_from_server_info(info), info
     except Exception as error:  # noqa: BLE001 - Native server info is optional telemetry.
         return {"status": "unavailable", "error": common.describe_error(error)}, {}
 
@@ -549,10 +569,12 @@ def run(args):
             report["borrowed_runtime_sources_sha256"] = {
                 name: digest(worker.with_name(name)) for name in (
                     "_sglang_proposal_graph.py", "_sglang_visual_route.py", "_sglang_visual_route_triton.py",
-                    "_sglang_verify_budget.py", "_sglang_text_kv_pool.py", "native_visual_kv.py",
+                    "_sglang_verify_budget.py", "_sglang_dual_verify_graph.py", "_sglang_text_kv_pool.py",
+                    "native_visual_kv.py",
                     "_sglang_compact_verify_graph.py",
                     "_sglang_pavb.py", "_sglang_pavb_model.py",
                     "shared_visual_kv.py", "_shared_visual_kv_triton.py",
+                    "_sglang_splitkv_verify.py", "_sglang_vela_verify_triton.py",
                 )
             }
             report["borrowed_runtime_sources_sha256"]["post_attention_value_bridge.py"] = digest(
@@ -634,6 +656,8 @@ def parse_args(argv=None):
     parser.add_argument("--video-height", type=int, default=448)
     parser.add_argument("--video-width", type=int, default=672)
     parser.add_argument("--video-decoder", choices=("auto", "decord"), default="auto")
+    parser.add_argument("--video-resize-alignment-32", action="store_true",
+                        help="Align native raw Qwen3-VL resizing to its 32-pixel merged patch geometry.")
     parser.add_argument("--arm", choices=tuple(ARM_NAMES), help="Inference arm. Omit for AR with no draft.")
     parser.add_argument("--draft", type=Path, help="Local SGLang DFlash checkpoint directory.")
     parser.add_argument("--visual-target-layers", help="Borrowed visual target layers in draft-layer order.")
@@ -649,6 +673,10 @@ def parse_args(argv=None):
     verify.add_argument("--verify-calibrated-policy", type=Path, help="Native compact verification calibration and measured profiles.")
     verify.add_argument("--verify-roofline-ridge-rows", type=int,
                         help="Measured target verifier row ridge for full/short verification buckets.")
+    verify.add_argument("--verify-roofline-2d", action="store_true",
+                        help="Choose verification width from context bandwidth and online acceptance.")
+    parser.add_argument("--verify-roofline-2d-config", type=Path,
+                        help="JSON calibration overrides for the 2D Roofline controller.")
     parser.add_argument("--verify-roofline-ar-fallback", action="store_true",
                         help="Use native one-token AR when the shortest speculative bucket exceeds the row ridge.")
     parser.add_argument("--verify-roofline-mixed-ema", action="store_true",
@@ -684,7 +712,7 @@ def parse_args(argv=None):
     parser.add_argument("--target-graph", action="store_true", help="Allow native CUDA graphs. Defaults to eager.")
     parser.add_argument("--proposal-graph-batches", type=int, nargs="+",
                         help="Exact borrowed draft batch sizes to capture, independent of target graphs.")
-    parser.add_argument("--proposal-graph-text", type=int, help=f"Text token capacity per row. Default {DEFAULT_CAPACITY}.")
+    parser.add_argument("--proposal-graph-text", type=int, help=f"Text token capacity per row. Default {DEFAULT_TEXT_CAPACITY}.")
     parser.add_argument("--proposal-graph-visual", type=int, help=f"Visual slot capacity per row. Default {DEFAULT_CAPACITY}.")
     parser.add_argument("--text-kv-pool-tokens", type=int,
                         help="Total resident draft text K/V rows for the borrowed arm, with host spill.")
@@ -702,13 +730,19 @@ def parse_args(argv=None):
             parser.error("--video-frame-profile requires --video-mme.")
         if args.video_description:
             parser.error("--video-description requires --video-mme.")
+        if args.video_resize_alignment_32:
+            parser.error("--video-resize-alignment-32 requires --video-mme.")
     else:
         if args.videos_dir is None or args.images_dir is not None:
             parser.error("--video-mme uses --videos-dir.")
         # The pinned raw-video loader rounds to 28; Qwen3-VL patches merge on 32.
         spatial_unit = math.lcm(28, 32)
+        if args.video_resize_alignment_32:
+            spatial_unit = 32
         if (args.video_frames < 2 or args.video_frames % 2 or min(args.video_height, args.video_width) < spatial_unit
                 or args.video_height % spatial_unit or args.video_width % spatial_unit):
+            if args.video_resize_alignment_32:
+                parser.error("Use a positive even video frame count and dimensions aligned to 32.")
             parser.error("Use a positive even video frame count and dimensions aligned to both 28 and 32.")
     if args.max_model_len is None:
         args.max_model_len = 40960 if args.video_mme is not None else 2048
@@ -749,13 +783,18 @@ def parse_args(argv=None):
         parser.error("--verify-roofline-ar-fallback requires --verify-roofline-ridge-rows")
     if args.verify_roofline_mixed_ema and args.verify_roofline_ridge_rows is None:
         parser.error("--verify-roofline-mixed-ema requires --verify-roofline-ridge-rows")
+    if args.verify_roofline_2d and (args.arm != "borrowed" or not args.target_graph):
+        parser.error("--verify-roofline-2d requires borrowed DFlash with native target graphs")
+    if args.verify_roofline_2d_config is not None and not args.verify_roofline_2d:
+        parser.error("--verify-roofline-2d-config requires --verify-roofline-2d")
     if args.verify_roofline_visual_entropy and (
         args.verify_roofline_ridge_rows is None or route is None or route.summary is None
     ):
         parser.error("--verify-roofline-visual-entropy requires --verify-roofline-ridge-rows and page-summary routing")
     if args.compact_target_graph_batches and (
-        all(setting is None for setting in (args.verify_width_by_visual, args.verify_calibrated_policy,
-                                             args.verify_roofline_ridge_rows))
+        (not args.verify_roofline_2d and all(setting is None for setting in (
+            args.verify_width_by_visual, args.verify_calibrated_policy, args.verify_roofline_ridge_rows,
+        )))
         or len(set(args.compact_target_graph_batches)) != len(args.compact_target_graph_batches)
         or any(n < 1 or n > args.max_num_seqs for n in args.compact_target_graph_batches)
     ):

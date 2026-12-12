@@ -246,3 +246,11 @@ def test_pavb_conversion_requires_matching_donor_query_geometry(local_export):
     target_config["text_config"]["num_attention_heads"] = 8
     with pytest.raises(ValueError, match="PAVB.*query geometry"):
         build_sglang_config(config, contract, target_config, (2, 5))
+
+
+def test_conversion_can_share_published_safetensors_inode(local_export, tmp_path):
+    source, target, _, _, _ = local_export
+    out = tmp_path / "native"
+    summary = export_sglang_draft(source, out, target_path=target, visual_layer_ids=(2, 5), link_weights=True)
+    assert (source / "model.safetensors").samefile(out / "model.safetensors")
+    assert summary["weights_sha256"] == sha256_file(out / "model.safetensors")

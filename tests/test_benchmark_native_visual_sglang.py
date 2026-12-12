@@ -167,6 +167,31 @@ def test_benchmark_opts_into_mixed_roofline_acceptance_ema(tmp_path):
         bench.parse_args([*borrowed, mode])
 
 
+def test_benchmark_configures_context_roofline_with_native_decode_and_eager_prefill(tmp_path):
+    target, draft = tmp_path / "target", tmp_path / "draft"
+    target.mkdir()
+    draft.mkdir()
+    (draft / "config.json").write_text(json.dumps({"block_size": 8, "vela_serve": {"visual_target_layer_ids": [1]}}))
+    calibration = tmp_path / "phase4-calibration.json"
+    calibration.write_text('{"hbm_bandwidth_gbps": 768}')
+    required = required_args(tmp_path)
+    borrowed = [*required, "--arm", "borrowed", "--draft", str(draft)]
+    mode = "--verify-roofline-2d"
+    cfg, env = bench.engine_configuration(bench.parse_args([
+        *borrowed, mode, "--target-graph", "--verify-roofline-2d-config", str(calibration),
+        "--compact-target-graph-batches", "1", "4", "16",
+    ]))
+    assert not cfg["disable_decode_cuda_graph"] and cfg["disable_prefill_cuda_graph"]
+    assert env["VELA_SGLANG_VERIFY_ROOFLINE_2D"] == "1"
+    assert env["VELA_SGLANG_VERIFY_ROOFLINE_2D_CONFIG"] == str(calibration)
+    assert env["VELA_SGLANG_COMPACT_TARGET_GRAPH_BATCHES"] == "1,4,16"
+    for args in ([*required, mode, "--target-graph"], [*borrowed, mode],
+                 [*borrowed, mode, "--target-graph", "--verify-decode-replay"],
+                 [*borrowed, "--verify-roofline-2d-config", str(calibration)]):
+        with pytest.raises(SystemExit):
+            bench.parse_args(args)
+
+
 def test_native_video_config_preserves_geometry_and_one_media_input(tmp_path):
     target = tmp_path / "target"
     target.mkdir()

@@ -64,8 +64,23 @@ def stage_compact_rows(captured, current, widths, offsets, page_size):
 
 def validate_compact_triton(backend):
     if (type(backend).__name__ != "TritonAttnBackend" or (backend.sliding_window_size or 0) > 0
-            or backend.enable_deterministic or backend.use_verify_shared_kv or backend.use_verify_splitkv):
-        raise ValueError("Compact Triton verification requires direct causal extend attention without split-KV or windows.")
+            or backend.enable_deterministic or backend.use_verify_shared_kv
+            or (backend.use_verify_splitkv and not getattr(backend, "_vela_verify_splitkv", False))):
+        raise ValueError("Compact Triton verification requires a causal backend with packed query offsets and no windows.")
+
+
+@contextmanager
+def _current_verify_metadata(backend, batch):
+    original = backend.forward_metadata
+    try:
+        # DFlash may have preloaded the native full-width graph for this
+        # batch. Triton's graph planner refreshes its replay buffers without
+        # changing forward_metadata, which can still describe the last prefill.
+        # Plan the current token-addressed prefix before splitting its queries.
+        backend.init_forward_metadata(batch)
+        yield backend.forward_metadata
+    finally:
+        backend.forward_metadata = original
 
 
 @contextmanager
@@ -95,19 +110,20 @@ def _preplanned_metadata(backend, batch, metadata):
 
 def eager_compact_triton(forward, backend, compact, layout, *args, **kwargs):
     offsets = compact.spec_info.ragged_verify_layout.qo_indptr_device
-    metadata = replace(backend.forward_metadata, qo_indptr=offsets, max_extend_len=max(layout.widths))
-    compact.mark_forward_metadata_ready()
-    with _preplanned_metadata(backend, compact, metadata):
-        return forward(compact, *args, **kwargs)
+    with _current_verify_metadata(backend, compact) as source:
+        metadata = replace(source, qo_indptr=offsets, max_extend_len=max(layout.widths))
+        compact.mark_forward_metadata_ready()
+        with _preplanned_metadata(backend, compact, metadata):
+            return forward(compact, *args, **kwargs)
 
 
 class CompactTargetGraph:
-    def __init__(self, runner, compact, bucket, block, decode_replay=None):
+    def __init__(self, runner, compact, bucket, block, decode_replay=None, *, fixed_width=None):
         self.runner = runner
         self.backend = runner.attn_backend
         self.bucket = bucket
         self.page_size = runner.token_to_kv_pool.page_size
-        self.padding_capacity = 0 if decode_replay is not None else min(block, self.page_size) - 1
+        self.padding_capacity = 0 if decode_replay is not None or fixed_width is not None else min(block, self.page_size) - 1
         self.decode_replay = decode_replay
         self.last_widths = None
         translator = runner.kv_index_translator
@@ -132,7 +148,7 @@ class CompactTargetGraph:
         plan.bind(self.batch, translator)
         self.meta = replace(
             source, qo_indptr=source.qo_indptr.new_empty((compact.batch_size + 1,)),
-            max_extend_len=block + self.padding_capacity,
+            max_extend_len=fixed_width if fixed_width is not None else block + self.padding_capacity,
             kv_indptr=torch.empty_like(source.kv_indptr),
             kv_indices=source.kv_indices.new_empty((compact.batch_size * self.backend.max_context_len,)),
         )
@@ -146,7 +162,10 @@ class CompactTargetGraph:
         source = self.backend.forward_metadata
         used_prefix = sum(prefix_lengths)
         if used_prefix > self.meta.kv_indices.numel() or used_prefix > source.kv_indices.numel():
-            raise RuntimeError("Compact graph prefix metadata exceeds its staged capacity.")
+            raise RuntimeError(
+                f"Compact verify prefix needs {used_prefix} token slots, but staging has "
+                f"{self.meta.kv_indices.numel()} and native metadata has {source.kv_indices.numel()}."
+            )
         stage_compact_rows(self.batch, compact, layout.widths, self.meta.qo_indptr, self.page_size)
         self.meta.kv_indptr.copy_(source.kv_indptr)
         self.meta.kv_indices[:used_prefix].copy_(source.kv_indices[:used_prefix])
@@ -209,10 +228,13 @@ class CompactTargetGraph:
 
 
 class CompactTargetGraphs:
-    def __init__(self, config, *, exact_rows=False, allow_full_width=False):
+    def __init__(self, config, *, exact_rows=False, allow_full_width=False, fixed_widths=None):
         self.config = config
         self.exact_rows = exact_rows
         self.allow_full_width = allow_full_width
+        self.reserved_keys = None if fixed_widths is None else frozenset(
+            (batch, batch * width) for batch in config.batches for width in fixed_widths
+        )
         self.entries = {}
         self.pool = None
         self.captures = self.replays = self.layout_changes = self.eager_fallbacks = 0
@@ -227,6 +249,12 @@ class CompactTargetGraphs:
         if key is None:
             return None
         entries = self.entries if pool is self.pool else {}
+        if self.reserved_keys is not None:
+            # Exact shapes have dedicated slots even when earlier request
+            # batches populated every other allowed graph.
+            if key not in self.reserved_keys:
+                return None
+            return "warm" if key in entries else "cold"
         if key in entries:
             return "warm"
         return "cold" if len(entries) < MAX_GRAPHS else None
@@ -248,15 +276,17 @@ class CompactTargetGraphs:
             self.pool = pool
         key = self.key_for_rows(len(layout.widths), layout.rows.numel(), layout.block,
                                 pool.page_size, exact_rows=decode_replay is not None)
-        if key is None or (key not in self.entries and len(self.entries) >= MAX_GRAPHS):
+        if self.availability(pool, key) is None:
             self.eager_fallbacks += 1
             return eager_compact_triton(forward, runner.attn_backend, compact, layout, *args, **kwargs)
-        entry = self.entries.get(key)
-        if entry is None:
-            entry = CompactTargetGraph(runner, compact, key[1], layout.block, decode_replay=decode_replay)
-            self.entries[key] = entry
-            self.captures += 1
-        output = entry.run(forward, compact, layout, prefix_lengths, router, *args, **kwargs)
+        with _current_verify_metadata(runner.attn_backend, compact):
+            entry = self.entries.get(key)
+            if entry is None:
+                options = {} if self.reserved_keys is None else {"fixed_width": key[1] // key[0]}
+                entry = CompactTargetGraph(runner, compact, key[1], layout.block, decode_replay=decode_replay, **options)
+                self.entries[key] = entry
+                self.captures += 1
+            output = entry.run(forward, compact, layout, prefix_lengths, router, *args, **kwargs)
         self.layout_changes += int(entry.last_widths is not None and entry.last_widths != layout.widths)
         entry.last_widths = layout.widths
         padded = key[1] - layout.rows.numel()

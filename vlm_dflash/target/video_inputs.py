@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import gzip
 import math
 from contextlib import contextmanager
+from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 from threading import RLock, get_ident
 from unittest.mock import patch
@@ -49,7 +52,16 @@ def chunked_vision_rope(chunk_rows: int):
 def read_sampled_video(frame_path, meta_path, frame_count=None):
     """Read decoded uint8 RGB frames and preserve their video presentation times."""
     media = read_json(meta_path)
-    frames = np.load(frame_path, mmap_mode="r", allow_pickle=False)
+    if Path(frame_path).suffix == ".gz":
+        # LongVALE records the identity of the uncompressed NumPy payload.
+        with gzip.open(frame_path, "rb") as compressed:
+            payload = compressed.read()
+        frames_sha256 = sha256(payload).hexdigest()
+        frames = np.load(BytesIO(payload), allow_pickle=False)
+        del payload
+    else:
+        frames = np.load(frame_path, mmap_mode="r", allow_pickle=False)
+        frames_sha256 = sha256_file(frame_path)
     if frames.ndim != 4 or frames.shape[-1] != 3 or frames.dtype != np.uint8 or not all(frames.shape):
         raise ValueError("Frames must be a uint8 RGB NumPy array with shape [frames, height, width, 3].")
     total, height, width, _ = frames.shape
@@ -81,7 +93,6 @@ def read_sampled_video(frame_path, meta_path, frame_count=None):
         total_num_frames=math.ceil(duration * 1000) + 1, fps=1000.0, width=width, height=height,
         duration=duration, frames_indices=ticks, video_backend="predecoded_rgb",
     )
-    frames_sha256 = sha256_file(frame_path)
     if media.get("frames_sha256", frames_sha256) != frames_sha256:
         raise ValueError("Decoded frames do not match the SHA-256 in media metadata.")
     source = {**media, "frames_sha256": frames_sha256, "decoded_frames": total, "selected_frames": n,

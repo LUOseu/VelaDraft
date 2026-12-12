@@ -151,3 +151,55 @@ def paged_visual_scores(query, key_pages, slots, scale):
             query, key_pages, slots, norms, output, count, pages, float(scale), *strides, **geometry,
         )
     return output
+
+
+@triton.jit(do_not_specialize=["rows", "pages", "sinks"])
+def _page_envelopes(
+    Keys, Slots, Minimum, Maximum, rows, pages, sinks,
+    KP: tl.constexpr, KS: tl.constexpr, KH: tl.constexpr, KD: tl.constexpr,
+    SV: tl.constexpr, H: tl.constexpr, D: tl.constexpr, PS: tl.constexpr,
+    BLOCK_ROWS: tl.constexpr, BLOCK_CHANNELS: tl.constexpr,
+):
+    page = tl.program_id(0)
+    visual = page * BLOCK_ROWS + tl.arange(0, BLOCK_ROWS)
+    channel = tl.program_id(1) * BLOCK_CHANNELS + tl.arange(0, BLOCK_CHANNELS)
+    safe, valid = _load_slots(Slots, 0, visual, rows, pages.to(tl.int64), 0, SV, PS)
+    valid = valid & (visual >= sinks)
+    offset = ((safe[:, None] // PS) * KP + (safe[:, None] % PS) * KS
+              + (channel[None, :] // D) * KH + (channel[None, :] % D) * KD)
+    mask = valid[:, None] & (channel[None, :] < H * D)
+    values = tl.load(Keys + offset, mask=mask, other=0).to(tl.float32)
+    minimum = tl.min(tl.where(mask, values, float("inf")), axis=0)
+    maximum = tl.max(tl.where(mask, values, -float("inf")), axis=0)
+    has_values = tl.sum(valid.to(tl.int32), axis=0) > 0
+    has_nan = tl.sum((mask & (values != values)).to(tl.int32), axis=0) > 0
+    minimum = tl.where(has_nan, float("nan"), tl.where(has_values, minimum, 0))
+    maximum = tl.where(has_nan, float("nan"), tl.where(has_values, maximum, 0))
+    store = page * H * D + channel
+    tl.store(Minimum + store, minimum, mask=channel < H * D)
+    tl.store(Maximum + store, maximum, mask=channel < H * D)
+
+
+def build_page_envelopes_triton(key_pages, slots, *, page_size, sink_tokens=0):
+    """Reduce logical visual pages from a strided [page, slot, head, dim] KV view."""
+    if (key_pages.ndim != 4 or not key_pages.is_cuda or not key_pages.is_floating_point()
+            or slots.ndim != 1 or slots.device != key_pages.device
+            or slots.dtype not in (torch.int32, torch.int64)
+            or page_size not in (32, 64) or sink_tokens < 0):
+        raise ValueError("Expected CUDA paged keys and integral visual slots for logical pages of 32 or 64 rows.")
+    pages, physical_page_size, heads, dim = key_pages.shape
+    if not pages or not physical_page_size or not heads or not dim:
+        raise ValueError("Expected a nonempty physical key pool.")
+    logical_pages = triton.cdiv(slots.numel(), page_size)
+    minimum = key_pages.new_empty((logical_pages, heads, dim))
+    maximum = torch.empty_like(minimum)
+    if logical_pages:
+        channels = 32
+        with torch.cuda.device(key_pages.device):
+            _page_envelopes[(logical_pages, triton.cdiv(heads * dim, channels))](
+                key_pages, slots, minimum, maximum, slots.numel(), pages,
+                min(sink_tokens, slots.numel()), *key_pages.stride(), slots.stride(0),
+                H=heads, D=dim, PS=physical_page_size, BLOCK_ROWS=page_size,
+                BLOCK_CHANNELS=channels, num_warps=4,
+            )
+    return minimum, maximum
