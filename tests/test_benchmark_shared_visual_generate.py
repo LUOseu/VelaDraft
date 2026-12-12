@@ -50,6 +50,39 @@ def test_heldout_panel_enforces_image_content_disjointness(tmp_path):
         heldout_panel(tmp_path, 2)
 
 
+@pytest.mark.parametrize("verification", ["parallel", "strict_parallel"])
+def test_rollout_supports_parallel_target_verification(monkeypatch, verification):
+    from scripts.benchmark_shared_visual_generate import measure_rollout
+    from vlm_dflash.dflash import draft_model
+
+    model, draft, inputs = _tiny_model(), tiny_draft(), _two_image_trunk()
+    monkeypatch.setattr(draft_model, "_VERIFY_SDPA_BACKEND_SWITCH", draft_model.verify_sdpa_backend_switch_enabled())
+    get_algorithm("dflash").configure_verify_backend(False)
+    prompt_len = inputs["input_ids"].size(1)
+    visual_positions = inputs["input_ids"][0].eq(model.config.image_token_id).nonzero().flatten()
+    with torch.inference_mode():
+        target_tokens = model.generate(**inputs, max_new_tokens=7, do_sample=False)[0, prompt_len:].tolist()
+    prompt = dict(inputs=inputs, prompt_len=prompt_len, tokens=target_tokens)
+    metrics = dict(max_new_tokens=7, stop_ids=[], visual_tokens=visual_positions.numel())
+    sequential = measure_rollout(model, draft, adapter_for_model(model), prompt, **metrics)
+    measured = measure_rollout(
+        model, draft, adapter_for_model(model), prompt, **metrics, verification=verification,
+        strict_parallel_margin=2.0,
+    )
+    assert sequential["token_exact"] and measured["token_exact"]
+    assert measured["verification"] == verification
+    assert measured["cache_geometry_verified"]
+    assert measured["first_draft_cache_rows"] == sequential["first_draft_cache_rows"]
+    if verification == "strict_parallel":
+        assert measured["strict_parallel_margin"] == 2.0
+        assert measured["strict_parallel_rounds"] >= measured["strict_fallback_rounds"] >= 0.0
+    else:
+        assert measured["strict_parallel_margin"] is None
+    with pytest.raises(ValueError, match="positive strict_parallel_margin"):
+        measure_rollout(model, draft, adapter_for_model(model), prompt, **metrics,
+                        verification="strict_parallel", strict_parallel_margin=None)
+
+
 def test_rollout_measures_exact_greedy_and_observes_text_only_cache(monkeypatch):
     from scripts.benchmark_shared_visual_generate import measure_rollout
     from vlm_dflash.dflash import draft_model

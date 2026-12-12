@@ -81,12 +81,20 @@ class Qwen3DSparkDraftModel(Qwen3DFlashDraftModel):
                 f"got {draft_hidden.shape[1]}."
             )
         current_hidden = draft_hidden[:, -block_size:, :]
+        # A device-mapped target can put lm_head on a different shard, and the
+        # accelerate hook returns its logits from there. The Markov head lives
+        # with the draft, so gather logits and anchor ids onto the draft device.
+        head_device = current_hidden.device
         base_logits = target.lm_head(current_hidden)
+        if base_logits.device != head_device:
+            base_logits = base_logits.to(head_device)
         if self.markov_head is None:
             if self.sample_from_anchor:
                 return sample(base_logits)
             return sample(base_logits[:, 1:, :])
         anchor_token_ids = block_output_ids[:, 0]
+        if anchor_token_ids.device != head_device:
+            anchor_token_ids = anchor_token_ids.to(head_device)
         if self.sample_from_anchor:
             # Slot k drafts ``anchor + 1 + k``; slot 0 conditions on the anchor.
             tokens, _ = self.markov_head.sample_block_tokens(

@@ -179,16 +179,23 @@ def video_decoder_context(args, report):
     from sglang.srt.utils import video_decoder
 
     backend = video_decoder._BACKEND if args.video_decoder == "auto" else args.video_decoder
-    report["video_decoder"] = {"backend": backend, "version": metadata.version(backend)}
+    info = {"backend": backend, "version": metadata.version(backend)}
     with ExitStack() as stack:
         stack.enter_context(patch.object(video_decoder, "_BACKEND", backend))
+        if backend == "torchcodec" and hasattr(video_decoder, "_cuda_backend_enabled"):
+            # TorchCodec's multi-threaded CUDA decode allocates on TokenizerManager's default
+            # CUDA allocator outside SGLang's temporary processor pool, retaining tens of GiB
+            # alongside the scheduler on long videos. Keep TorchCodec decoding on CPU.
+            stack.enter_context(patch.object(video_decoder, "_cuda_backend_enabled", False))
+            info["device"] = "cpu"
         if getattr(args, "video_resize_alignment_32", False):
             from sglang.srt.multimodal.processors import qwen_vl
 
             stack.enter_context(patch.object(
                 qwen_vl, "preprocess_video", partial(qwen_vl.preprocess_video, image_factor=32),
             ))
-            report["video_decoder"]["raw_resize_alignment"] = 32
+            info["raw_resize_alignment"] = 32
+        report["video_decoder"] = info
         yield
 
 

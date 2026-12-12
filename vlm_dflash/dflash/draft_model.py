@@ -30,6 +30,7 @@ mask that enforces this is built by the trainer wrapper in
 from __future__ import annotations
 
 import inspect
+import warnings
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from typing import TYPE_CHECKING, Callable, Optional, Tuple, TypedDict
 
@@ -998,15 +999,29 @@ def build_target_layer_ids(num_target_layers: int, num_draft_layers: int) -> lis
     return [int(round(start + (i * span) / (num_draft_layers - 1))) for i in range(num_draft_layers)]
 
 
-def extract_context_feature(hidden_states: list[torch.Tensor], layer_ids: list[int]) -> torch.Tensor:
+def extract_context_feature(
+    hidden_states: list[torch.Tensor],
+    layer_ids: list[int],
+    device: torch.device | None = None,
+) -> torch.Tensor:
     """Concatenate the selected target layers' hidden states along the feature dim.
 
     ``hidden_states`` follows HF's ``output_hidden_states`` convention where
     index 0 is the embedding output, so layer ``i``'s output is at index
-    ``i + 1``.
+    ``i + 1``. A sharded target keeps each layer's output on that layer's
+    device, so ``device`` (the draft's compute device) gathers the selected
+    slices before the concatenation.
     """
     offset = 1
-    return torch.cat([hidden_states[layer_id + offset] for layer_id in layer_ids], dim=-1)
+    parts = [hidden_states[layer_id + offset] for layer_id in layer_ids]
+    if device is not None:
+        parts = [part if part.device == device else part.to(device) for part in parts]
+    return torch.cat(parts, dim=-1)
+
+
+def _to_device(tensor: torch.Tensor, device: torch.device) -> torch.Tensor:
+    """Return ``tensor`` on ``device``, avoiding a copy when it already is."""
+    return tensor if tensor.device == device else tensor.to(device)
 
 
 def _prepend_text_position_ids(
@@ -1486,7 +1501,7 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
             return sample(draft_logits)
 
         completed_ids = block_output_ids.clone()
-        base_logits = target.lm_head(current_hidden)
+        base_logits = _to_device(target.lm_head(current_hidden), block_output_ids.device)
         suffix_start = self.pure_draft_prefix_len if self.shift_label else 1 + self.pure_draft_prefix_len
         target_embeddings = target.get_input_embeddings()
         gru_state = None
@@ -1564,6 +1579,7 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
         projected_visual_positions: torch.Tensor | None = None,
         borrowed_visual_reference: bool = False,
         borrowed_visual_logit_biases: tuple[float, ...] | None = None,
+        timing_devices: tuple[torch.device, ...] | list[torch.device] | None = None,
     ) -> torch.LongTensor | tuple[torch.LongTensor, _DFlashGenerationStats]:
         """Run block-parallel speculative decoding against a Transformers target.
 
@@ -1722,11 +1738,14 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
                     "strict_parallel_margin guards argmax decisions and is only defined for greedy "
                     f"decoding (temperature={temperature!r})."
                 )
-        if len(set((getattr(target, "hf_device_map", None) or {}).values())) > 1:
-            raise RuntimeError(
-                "spec_generate: the target is device-mapped over several devices; verification keeps "
-                "logits and the output buffer on one device, so a sharded target is not supported yet."
-            )
+        # A target sharded over several devices returns logits and hidden
+        # states from whichever module ran last, not necessarily from
+        # ``target.device`` (the first parameter's device, where the draft and
+        # the output buffer live). Every tensor that crosses back from the
+        # target is gathered onto ``compute_device`` explicitly below; the
+        # accelerator hooks still route each input forward to its layer's
+        # device.
+        compute_device = target.device
         num_input_tokens = input_ids.shape[1]
         max_length = num_input_tokens + max_new_tokens
         block_size = self.block_size
@@ -1747,12 +1766,40 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
             from ..adapters import adapter_for_model, require_cache_crop_rollback
 
             adapter = adapter_for_model(target)
-            require_cache_crop_rollback(adapter, "spec_generate")
+            # Sequential verification never feeds a rejected token to the
+            # target, and the parallel path reports its own token_exact rate.
+            # Only the strict margin guard and the tree verifier crop and
+            # re-verify the target cache -- impossible for a hybrid recurrent
+            # cache whose state cannot roll back.
+            if strict_parallel_margin is not None or use_tree_verifier:
+                require_cache_crop_rollback(adapter, "spec_generate")
+            elif not sequential_target_verification and not adapter.info.cache_crop_rollback:
+                warnings.warn(
+                    f"{type(adapter).__name__} keeps recurrent cache state that crop() cannot roll "
+                    "back, so parallel verification drifts after every rejected token; use "
+                    "sequential verification for a faithful target-only comparison.",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
         else:
             adapter = None
         target_forward_params = inspect.signature(target.forward).parameters
         target_embeddings = target.get_input_embeddings()
-        past_key_values_target = DynamicCache()
+        # Hybrid models (e.g. Qwen3.5-MoE: linear-attention + full-attention
+        # layers) require the cache to be built from the config so every layer
+        # gets its matching cache object. An empty DynamicCache only grows
+        # attention layers, and the language model's ``has_previous_state()``
+        # then raises because it finds no linear-attention layer.
+        target_config = getattr(target, "config", None)
+        cache_init_params = inspect.signature(DynamicCache).parameters
+        accepts_config = "config" in cache_init_params or any(
+            param.kind == inspect.Parameter.VAR_KEYWORD for param in cache_init_params.values()
+        )
+        past_key_values_target = (
+            DynamicCache(config=target_config)
+            if target_config is not None and accepts_config
+            else DynamicCache()
+        )
         past_key_values_draft = DynamicCache()
         target_kwargs = dict(target_kwargs or {})
         visual_observer = None
@@ -1834,7 +1881,9 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
         def start_timing() -> runtime.TimingRun | None:
             if not return_stats:
                 return None
-            return runtime.TimingRun.start(target.device)
+            # A sharded target executes each phase across every card that owns
+            # weights; timestamp them all so a phase is not under-reported.
+            return runtime.TimingRun.start(target.device, devices=timing_devices)
 
         def end_timing(phase: str, run: runtime.TimingRun | None) -> None:
             if run is None:
@@ -1905,15 +1954,23 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
             visual_signal = read_visual_signal(num_input_tokens - 1)
         if tree_positions is not None:
             require_tree_cache(past_key_values_target)
-        output_ids[:, :num_input_tokens] = input_ids
-        output_ids[:, num_input_tokens : num_input_tokens + 1] = sample(output.logits, temperature)
+        output_ids[:, :num_input_tokens] = _to_device(input_ids, compute_device)
+        output_ids[:, num_input_tokens : num_input_tokens + 1] = _to_device(
+            sample(output.logits, temperature), compute_device
+        )
         prompt_features = output.hidden_states
         if prompt_context_rows is not None:
             target_hidden = torch.cat(
-                [prompt_features[i + 1].index_select(1, prompt_context_rows) for i in self.target_layer_ids], dim=-1
+                [
+                    _to_device(prompt_features[i + 1], compute_device).index_select(1, prompt_context_rows)
+                    for i in self.target_layer_ids
+                ],
+                dim=-1,
             )
         else:
-            target_hidden = extract_context_feature(prompt_features, self.target_layer_ids)
+            target_hidden = extract_context_feature(
+                prompt_features, self.target_layer_ids, device=compute_device
+            )
         draft_multimodal_position_ids = None
         if self.spatial_rope_enabled or (pavb_settings is not None and pavb_settings["separate_query"]):
             if not target_is_vlm:
@@ -2060,7 +2117,7 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
                 with target_verify_backend():
                     step_output = run_target(verify_input_ids, verify_kwargs, round_start + block_index)
                 end_timing("target_verify", phase_start)
-                step_posterior = sample(step_output.logits[:, -1:], temperature)
+                step_posterior = _to_device(sample(step_output.logits[:, -1:], temperature), compute_device)
                 record_decision(
                     step_output.logits[0, -1],
                     [round_start + block_index + 1],
@@ -2069,7 +2126,9 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
                 )
                 posterior_tokens.append(step_posterior)
                 verified_hidden_states.append(
-                    extract_context_feature(step_output.hidden_states, self.target_layer_ids)
+                    extract_context_feature(
+                        step_output.hidden_states, self.target_layer_ids, device=compute_device
+                    )
                 )
                 if block_index == round_block_ids.shape[1] - 1:
                     break
@@ -2149,7 +2208,7 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
             with target_verify_backend():
                 output = run_target(verify_input_ids, verify_kwargs, round_start)
             end_timing("target_verify", phase_start)
-            posterior = sample(output.logits, temperature)
+            posterior = _to_device(sample(output.logits, temperature), compute_device)
             record_decision(
                 output.logits[0],
                 [round_start + row + 1 for row in range(output.logits.shape[1])],
@@ -2157,7 +2216,9 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
                 past_key_values_target.get_seq_length(),
             )
             acceptance_length = (round_block_ids[:, 1:] == posterior[:, :-1]).long().cumprod(dim=1).sum(dim=1)[0].item()
-            verified_target_hidden = extract_context_feature(output.hidden_states, self.target_layer_ids)
+            verified_target_hidden = extract_context_feature(
+                output.hidden_states, self.target_layer_ids, device=compute_device
+            )
 
             min_decision_margin = float("inf")
             if strict_parallel_margin is not None:
@@ -2196,9 +2257,11 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
                     tree.token_ids[:, node : node + 1], input_ids.new_ones((1, query_start + 1)),
                     root_position + depth, prep_start, query_start=query_start,
                 )
-                predicted = step.logits.argmax(dim=-1)
+                predicted = _to_device(step.logits.argmax(dim=-1), compute_device)
                 posterior.append(predicted)
-                features.append(extract_context_feature(step.hidden_states, self.target_layer_ids))
+                features.append(
+                    extract_context_feature(step.hidden_states, self.target_layer_ids, device=compute_device)
+                )
                 record_decision(step.logits[0, 0], [round_start + depth + 1], "tree_sequential",
                                 past_key_values_target.get_seq_length())
                 child = children[node].get(int(predicted[0, 0]))
@@ -2217,7 +2280,7 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
                 packed["input_ids"], packed["attention_mask"], packed["position_ids"], prep_start,
                 query_start=round_start, packed=True,
             )
-            predicted = step.logits.argmax(dim=-1)
+            predicted = _to_device(step.logits.argmax(dim=-1), compute_device)
             path = tree.match(predicted, tree_stop_tokens)
             rows = tree.token_ids.new_tensor(path)
             if strict_parallel_margin is not None or capture_decision_trace:
@@ -2233,7 +2296,9 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
                         past_key_values_target.crop(round_start)
                         with verify_sdpa_backend_parity():
                             return _sequential_tree_round(round_start, tree, root_position)
-            features = extract_context_feature(step.hidden_states, self.target_layer_ids).index_select(1, rows)
+            features = extract_context_feature(
+                step.hidden_states, self.target_layer_ids, device=compute_device
+            ).index_select(1, rows)
             return path, predicted.index_select(1, rows), features, True
 
         draft_round_kwargs = {}
@@ -2305,7 +2370,9 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
                 tree_config = proposal_tree
                 width = min(offered, tree_config.max_nodes - 1) if tree_config is not None else offered
                 suffix_hidden = draft_hidden[0, -block_size:, :][1 : width + 1]
-                logits = target.lm_head(suffix_hidden)
+                # The head may live on a different shard than the draft; the
+                # size-coupled tree packing needs logits on the draft device.
+                logits = _to_device(target.lm_head(suffix_hidden), compute_device)
                 mass = None
                 if verification_mode_policy is not None or capture_verification_margins:
                     top = logits.topk(2, dim=-1).values
@@ -2349,7 +2416,7 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
                         draft_hidden=suffix_hidden[:width], selector=getattr(self, "candidate_selector", None),
                     )
             elif measure_margins:
-                logits = target.lm_head(draft_hidden[:, -block_size + 1:])
+                logits = _to_device(target.lm_head(draft_hidden[:, -block_size + 1:]), compute_device)
                 top = logits.topk(2, dim=-1)
                 # Use Tensor.argmax to preserve the original tie-breaking rule.
                 block_output_ids[:, 1:] = logits.argmax(dim=-1)
@@ -2370,15 +2437,18 @@ class Qwen3DFlashDraftModel(Qwen3PreTrainedModel):
                         raise ValueError(f"Verification policy must return a draft width in [0, {offered}].")
                     block_output_ids = block_output_ids[:, :width + 1]
             else:
-                block_output_ids[:, 1:] = self._sample_draft_tokens(
-                    target,
-                    draft_hidden,
-                    # Contract: the sampler receives the draft's own block window
-                    # (anchor + block_size - 1 mask slots). In sample_from_anchor
-                    # mode the round window is one position wider; the extra slot is
-                    # the verifier's bonus token, so the wide block must not be
-                    # passed through (it would also trip the block_size check).
-                    block_output_ids[:, :block_size],
+                block_output_ids[:, 1:] = _to_device(
+                    self._sample_draft_tokens(
+                        target,
+                        draft_hidden,
+                        # Contract: the sampler receives the draft's own block window
+                        # (anchor + block_size - 1 mask slots). In sample_from_anchor
+                        # mode the round window is one position wider; the extra slot is
+                        # the verifier's bonus token, so the wide block must not be
+                        # passed through (it would also trip the block_size check).
+                        block_output_ids[:, :block_size],
+                    ),
+                    compute_device,
                 )
             end_timing("draft", phase_start)
             past_key_values_draft.crop(draft_cache_length)

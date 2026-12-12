@@ -70,6 +70,43 @@ def require_single_device_target(cfg: dict, context: str) -> None:
         )
 
 
+def _align_accelerate_shared_state(model) -> None:
+    """Point accelerate's top hook and unmapped shared rotary buffers at one device.
+
+    With an explicit ``device_map`` accelerate routes each mapped module's inputs
+    to that module's device. Two things it does not do consistently for hybrid
+    models: the *top-level* wrapper hook can settle on a different device than the
+    input embeddings, and a shared ``rotary_emb`` that is not itself in the map is
+    left on CPU. During prefill ``position_ids`` is created on the top hook's
+    device, so a mismatch raises a cross-device matmul inside the rotary. Align
+    both to the embedding device (where token inputs enter the model); every
+    decoder layer's own hook still moves the resulting ``position_embeddings`` to
+    its shard.
+    """
+    get_embeddings = getattr(model, "get_input_embeddings", None)
+    embeddings = get_embeddings() if callable(get_embeddings) else None
+    weight = getattr(embeddings, "weight", None)
+    anchor = None if weight is None else weight.device
+    if anchor is None or anchor.type not in ("cuda", "npu"):
+        return
+    hook = getattr(model, "_hf_hook", None)
+    if hook is not None and getattr(hook, "execution_device", None) != anchor:
+        hook.execution_device = anchor
+    with torch.no_grad():
+        for module in model.modules():
+            buffers = dict(module.named_buffers(recurse=False))
+            rotary_buffers = [name for name in ("inv_freq", "original_inv_freq") if name in buffers]
+            if not rotary_buffers:
+                continue
+            module_hook = getattr(module, "_hf_hook", None)
+            if module_hook is not None:
+                module_hook.execution_device = anchor
+            for name in rotary_buffers:
+                buffer = buffers[name]
+                if buffer.device != anchor:
+                    buffer.data = buffer.data.to(anchor)
+
+
 def load_target(cfg: dict, contract: dict, device: str | None = None):
     """Return ``(model, processor)`` for the contract's target checkpoint.
 
@@ -145,6 +182,7 @@ def load_target(cfg: dict, contract: dict, device: str | None = None):
         )
         model.to(str(resolved))
     else:
+        _align_accelerate_shared_state(model)
         setattr(model, "_vlm_dflash_device_map_backend", backend_hint)
     model.eval()
     model.requires_grad_(False)

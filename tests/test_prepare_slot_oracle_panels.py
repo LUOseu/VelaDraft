@@ -48,6 +48,36 @@ def test_range_reader_rejects_server_returning_full_archive(monkeypatch):
         prepare.Downloader().fetch("https://example.test/archive.zip", 10, byte_range=(1, 3))
 
 
+def test_downloader_respects_custom_max_bytes_budget(monkeypatch):
+    from scripts import prepare_slot_oracle_panels as prepare
+
+    with pytest.raises(ValueError, match="positive"):
+        prepare.Downloader(max_bytes=0)
+
+    assert prepare.Downloader().max_bytes == prepare.MAX_TRANSFER_BYTES
+
+    def serve(request, *, timeout):
+        start, stop = map(int, request.get_header("Range").removeprefix("bytes=").split("-"))
+        size = stop - start + 1
+        response = io.BytesIO(b"x" * size)
+        response.status = 206
+        response.headers = {"Content-Range": f"bytes {start}-{stop}/{total}"}
+        return response
+
+    monkeypatch.setattr(prepare, "urlopen", serve)
+    total = 2 * prepare.MAX_TRANSFER_BYTES
+    tight = prepare.Downloader(max_bytes=16)
+    assert len(tight.fetch("https://example.test/data", total, byte_range=(0, 16))) == 16
+    with pytest.raises(ValueError, match="16 B download budget"):
+        tight.fetch("https://example.test/data", total, byte_range=(16, 17))
+
+    wide = prepare.Downloader(max_bytes=2 * prepare.MAX_TRANSFER_BYTES)
+    wide.received = prepare.MAX_TRANSFER_BYTES
+    assert len(wide.fetch("https://example.test/data", total, byte_range=(0, 32))) == 32
+    with pytest.raises(ValueError, match=f"{2 * prepare.MAX_TRANSFER_BYTES // prepare.MIB} MiB download budget"):
+        wide.fetch("https://example.test/data", total, byte_range=(0, prepare.MAX_TRANSFER_BYTES))
+
+
 def test_panel_keeps_source_identity_and_separate_exact_answers(tmp_path):
     from scripts import prepare_slot_oracle_panels as prepare
 
