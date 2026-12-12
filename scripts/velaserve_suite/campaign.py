@@ -123,8 +123,11 @@ def _digest_json(value):
 
 
 def _file_digest(path):
+    digest = hashlib.sha256()
     with path.open("rb") as file:
-        return hashlib.file_digest(file, "sha256").hexdigest()
+        for chunk in iter(lambda: file.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def run_campaign(manifest, *, mode, source, output, checkpoint, execute, data_root=SSD_ASSETS, revision=None,
