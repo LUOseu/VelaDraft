@@ -225,6 +225,7 @@ class DFlashTrainerModule(nn.Module):
         train_recipe=None,
         recipe_row_compaction: Optional[bool] = None,
         recipe_compile_tv_kl: bool = False,
+        recipe_precompute_grad: bool = False,
         teacher_projection_dedup: bool = False,
         ce_chunk_size: int = 0,
         ce_backward: str = "checkpoint",
@@ -330,6 +331,9 @@ class DFlashTrainerModule(nn.Module):
             not self.supports_chunked_ce or self._recipe_active() or loss_type != "dflash"
         ):
             raise ValueError("ce_chunk_size supports only the shared fixed-anchor controlled-CE objective.")
+        self.recipe_precompute_grad = bool(recipe_precompute_grad)
+        if self.recipe_precompute_grad and not self.recipe_needs_teacher:
+            raise ValueError("recipe_precompute_grad requires a shared teacher distillation recipe.")
         self.teacher_projection_dedup = bool(teacher_projection_dedup)
         if self.teacher_projection_dedup and not self.recipe_needs_teacher:
             raise ValueError(
@@ -401,6 +405,7 @@ class DFlashTrainerModule(nn.Module):
         return {
             "recipe_row_compaction": bool(self.recipe_row_compaction),
             "recipe_compile_tv_kl": bool(self.recipe_compile_tv_kl),
+            "recipe_precompute_grad": self.recipe_precompute_grad,
             "teacher_projection_dedup": bool(self.teacher_projection_dedup),
             "anchor_layout": self.anchor_layout,
             "vela_backward": self.vela_backward,
@@ -1214,27 +1219,27 @@ class DFlashTrainerModule(nn.Module):
         # that cannot contribute. ``compact_rows`` holds the (batch, block)
         # index of every kept block for the target/mask gathers below.
         compact_rows = None
+        head_input = output_hidden
         if self.recipe_row_compaction and self._recipe_active():
             if self.loss_type == "variable_prefix":
                 raise ValueError(
                     "recipe_row_compaction is not supported for loss_type='variable_prefix'."
                 )
             compact_rows = block_keep_mask.nonzero(as_tuple=False)  # [U, 2] (batch, block)
-            kept_hidden = output_hidden.view(bsz * n, bs, -1)[
+            head_input = output_hidden.view(bsz * n, bs, -1)[
                 compact_rows[:, 0] * n + compact_rows[:, 1]
             ].reshape(-1, output_hidden.size(-1))
-            # A tensor-parallel target's lm_head is column-parallel and returns
-            # vocab-sharded (DTensor) logits; gather to a full tensor for the loss.
-            logits = _to_full_tensor(self.lm_head(kept_hidden.reshape(-1, kept_hidden.size(-1))))
-            self._count(student_head_calls=1, student_head_rows=int(kept_hidden.shape[0]))
-        elif self._defer_student_head():
-            # The algorithm seam projects its own (compacted) rows.
+
+        # Two-stage distillation never scores the clean anchor. Keep the
+        # projection and its backward in the original autograd graph.
+        if self._score_supervised_slots():
+            head_input = head_input.reshape(-1, bs, head_input.size(-1))[:, self.first_supervised_slot:]
+            head_input = head_input.flatten(0, 1)
+        if self._defer_student_head():
             logits = None
         else:
-            # A tensor-parallel target's lm_head is column-parallel and returns
-            # vocab-sharded (DTensor) logits; gather to a full tensor for the loss.
-            logits = _to_full_tensor(self.lm_head(output_hidden))
-            self._count(student_head_calls=1, student_head_rows=bsz * n * bs)
+            logits = _to_full_tensor(self.lm_head(head_input))
+            self._count(student_head_calls=1, student_head_rows=head_input.numel() // head_input.size(-1))
 
         # Algorithm seam: logit correction (e.g. DSpark's Markov bias) plus any
         # auxiliary objective (e.g. the DSpark confidence BCE). The base DFlash
@@ -1284,6 +1289,16 @@ class DFlashTrainerModule(nn.Module):
             block_kwargs["bsz"] = int(compact_rows.shape[0])
             block_kwargs["n"] = 1
         return self._block_loss_step(**block_kwargs)
+
+    def _score_supervised_slots(self) -> bool:
+        # Custom heads and algorithms with block-wise logit correction keep
+        # their usual input layout. Both paths call the head through nn.Module.
+        head = self.lm_head
+        return (
+            self.recipe_precompute_grad and self.supports_chunked_ce
+            and type(head) is nn.Linear and type(head.weight) is nn.Parameter
+            and not (head._forward_pre_hooks or head._forward_hooks)
+        )
 
     def _recipe_active(self) -> bool:
         """True when a train recipe replaces ``loss_fn``'s decay-CE total."""
@@ -1368,7 +1383,12 @@ class DFlashTrainerModule(nn.Module):
         # target); DSpark with sample_from_anchor=True supervises every slot.
         first = self.first_supervised_slot
         slots = bs - first
-        pred_logits = logits.view(bsz, n, bs, -1)[:, :, first:, :].reshape(bsz, n * slots, -1)
+        # Avoid a full-vocabulary slice backward when the head already
+        # projected just the supervised slots.
+        blocks = logits.view(bsz, n, -1, logits.size(-1))
+        if blocks.size(2) != slots:
+            blocks = blocks[:, :, first:, :]
+        pred_logits = blocks.reshape(bsz, n * slots, -1)
         pred_targets = target_ids[:, :, first:].reshape(bsz, n * slots)
         pred_mask = block_mask[:, :, first:].reshape(bsz, n * slots)
         self._count(scored_rows=bsz * n * slots)
@@ -1456,6 +1476,7 @@ class DFlashTrainerModule(nn.Module):
                 loss_decay_gamma=self.loss_decay_gamma,
                 confidence_logits=confidence_logits,
                 compile_tv_kl=self.recipe_compile_tv_kl,
+                precompute=self.recipe_precompute_grad,
             )
             recipe_metrics["recipe_stage"] = float(self._recipe_stage_index or 0)
             total_loss = recipe_total.to(total_loss_dtype)

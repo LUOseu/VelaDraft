@@ -211,6 +211,7 @@ def build_trainer_module(
         # row-local scoring tail; an explicit false always disables.
         recipe_row_compaction=drafter.get("recipe_row_compaction"),
         recipe_compile_tv_kl=recipe_compile_tv_kl,
+        recipe_precompute_grad=bool(drafter.get("recipe_precompute_grad", False)),
         teacher_projection_dedup=bool(drafter.get("teacher_projection_dedup", False)),
         ce_chunk_size=int(drafter.get("ce_chunk_size", 0)),
         ce_backward=str(drafter.get("ce_backward", "checkpoint")),
