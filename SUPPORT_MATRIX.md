@@ -26,6 +26,7 @@ with `python scripts/render_support_matrix.py`.
 | domino    | implemented | implemented | unsupported | implemented | implemented |
 | dspark    | implemented | implemented | unsupported | implemented | implemented |
 | jetspec   | implemented | implemented | unsupported | implemented | implemented |
+| peagle    | implemented | unsupported | unsupported | implemented | implemented |
 
 ## Recorded evidence by family (highest state; details below)
 
@@ -38,18 +39,24 @@ with `python scripts/render_support_matrix.py`.
 | domino    | validated  | reduced_validation | unsupported | unsupported |
 | dspark    | validated  | reduced_validation | unsupported | unsupported |
 | jetspec   | validated  | reduced_validation | unsupported | unsupported |
+| peagle    | gpu_smoke  | gpu_smoke          | unsupported | unsupported |
 
 Notes:
 
 - Training maturity (the `maturity.training` field behind `doctor` / model
   cards): DFlash2 trains with an experimental objective reconstruction
-  (upstream objective undisclosed); everything else is validated, including
+  (upstream objective undisclosed). P-EAGLE is experimental and limited to
+  single-image Qwen2.5-VL and dense Qwen3-VL with offline training and
+  sequential greedy verification. Both GPU runs cover training and
+  correctness only. On the sampled Qwen3-VL-8B training prefixes, draft
+  positions 2–4 each selected the same token throughout.
+  Other methods have recorded validation, including
   DFly's ported `upstream_two_stage` recipe, whose canonical 2K run is
   recorded (`R-20261014-11`: AL 1.839 vs controlled_ce 1.682, 128/128
   token-exact - see the evidence records and `docs/upstream/dfly.md`).
 - **Multi-image is a capability, not a blanket validation.** The schema-v2
   data path (multiple images per row, images on any user turn) is
-  implemented for every algorithm and exercised by the shared CPU suite; the
+  implemented for methods with multi-image capability. The
   only recorded GPU end-to-end multi-image run is DFlash's E2 smoke
   (`R-20261014-08`, 2-image/2-turn rows, 16 train + 4 val, token-exact eval;
   `configs/smoke_multiturn.yaml`) - see the evidence table.
@@ -86,6 +93,8 @@ Notes:
 | dspark    | Qwen3-VL    | single_image           | offline | reduced_validation  | RELEASE_VALIDATION.md Qwen3-VL-8B reduced validation (256-row slice, 16-prompt eval AL 1.2212, 16/16 exact, export + reload)                                                                                                                                                                         |
 | jetspec   | Qwen2.5-VL  | single_image           | offline | canonical_validated | RELEASE_VALIDATION.md canonical benchmark (AL 1.599, 128/128; causal-mask serving - tree runtime not ported) + zoo-v0.3.1 archive reload                                                                                                                                                             |
 | jetspec   | Qwen3-VL    | single_image           | offline | reduced_validation  | RELEASE_VALIDATION.md Qwen3-VL-8B reduced validation (256-row slice, 16-prompt eval AL 1.1185, 16/16 exact, export + reload)                                                                                                                                                                         |
+| peagle    | Qwen2.5-VL  | single_image           | offline | gpu_smoke           | af0fb0c0e941/attempt-001/B (RTX A6000, Qwen2.5-VL-3B, 128 updates, 16/16 sequential greedy exact, native export and reload). See configs/smoke_peagle.yaml and docs/algorithms/peagle.md.                                                                                                            |
+| peagle    | Qwen3-VL    | single_image           | offline | gpu_smoke           | 1f6c908e8e94/attempt-001/B (RTX A6000, Qwen3-VL-8B, 128 updates, 16/16 sequential greedy exact, native export and reload). completed_with_findings: positions 2–4 always predicted ID 264 on 256 sampled training prefixes. See docs/algorithms/peagle.md.                                           |
 
 
 ## Targets

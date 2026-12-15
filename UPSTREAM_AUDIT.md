@@ -14,9 +14,12 @@ format, what we port, what we change (and why), and the parity level.
 | DFlash2 | `docs/upstream/dflash2.md` | 55ebbd5b | — (has no dflash2 at bb5b34ce) | architecture: maintainer / objective: experimental reconstruction (undisclosed) / runtime: inferred |
 | DFlare | `docs/upstream/dflare.md` | — | — | AngelSpec port @ `d3412bed` (fusion + separate context K/V; shared DFlash objective; inference adaptation documented) |
 | DFly | `docs/upstream/dfly.md` | — | — | AngelSpec port @ `d3412bed` (fusion + hidden correction; LK/D-PACE two-stage objective and e2e-TV ported as the config-selectable `algorithm.train_recipe` — documented) |
+| P-EAGLE | [docs/upstream/peagle.md](docs/upstream/peagle.md) | `db305f14` | — | Experimental offline adaptation with parallel proposals, forward KL and sequential greedy verification. Upstream checkpoint interchange is unverified. |
 
 Pinned commits
 
+- `vllm-project/speculators` @ `db305f14c362c7edb89f99782f1943a8936f61ec`
+  (P-EAGLE, Apache-2.0)
 - `vllm-project/speculators` @ `55ebbd5b9b49e9bd223f47949c986aa4abfffbc3`
   (main, 2026-10-08; Apache-2.0)
 - `NVIDIA-NeMo/Automodel` @ `bb5b34cee5f629aac00d2c61eaefe8e0ee94dace`

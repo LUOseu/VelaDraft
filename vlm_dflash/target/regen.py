@@ -31,6 +31,7 @@ from pathlib import Path
 import torch
 from PIL import Image
 
+from ..algorithms import get_algorithm
 from ..data.sharegpt import (
     load_sharegpt,
     row_image_path,
@@ -385,6 +386,10 @@ def run_regen(cfg: dict, run_dir: str | Path, contract: dict, limit: int | None 
     rows, media_dir = load_sharegpt(run_dir / "data" / "data.jsonl")
     if limit is not None:
         rows = rows[:limit]
+    algorithm = get_algorithm(cfg.get("algorithm"))
+    algorithm.validate_devices(cfg)
+    algorithm.validate_target(contract)
+    algorithm.validate_prompt_layout(rows)
 
     model, processor = load_target(cfg, contract) if target is None else target
     device = next(model.parameters()).device

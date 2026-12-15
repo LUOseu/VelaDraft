@@ -6,7 +6,8 @@ from importlib import resources
 
 import pytest
 
-from vlm_dflash.algorithms import algorithm_name, available_algorithms, get_algorithm
+from vlm_dflash.algorithms import algorithm_name, get_algorithm
+from vlm_dflash.npu_reporting import npu_methods
 from vlm_dflash.cli import _PRESET_NAMES, load_preset
 
 METHOD_PRESETS = (
@@ -40,7 +41,7 @@ def test_seven_method_presets_cover_the_registry_and_validate():
         method = algorithm_name(cfg.get("algorithm"))
         get_algorithm(method).validate_config(cfg)
         covered.add(method)
-    assert covered == set(available_algorithms())
+    assert covered == set(npu_methods())
 
 
 def test_online_and_split_presets_use_real_npu_routing_fields():

@@ -77,13 +77,14 @@ Currently built-in drafter families (extensible via [`DrafterAlgorithm`](docs/ad
 | **[DFlare](https://arxiv.org/abs/2606.02091)** | Per-layer target feature fusion + separate context KV | [Qwen2.5-VL-3B](configs/dflare/qwen2_5_vl_3b_2k.yaml) / [Qwen3-VL-8B](configs/dflare/qwen3_vl_8b_reduced.yaml) | Row compaction, full-vocab EDR/TV |
 | **[JetSpec](https://arxiv.org/abs/2606.18394)** | Causal in-block attention + forward KL distillation | [Qwen2.5-VL-3B](configs/jetspec/qwen2_5_vl_3b_2k.yaml) / [Qwen3-VL-8B](configs/jetspec/qwen3_vl_8b_reduced.yaml) | Forward KL + causal block mask |
 | **[DFlash2](https://inco.ai/blog/dflash2/)** | Grouped dynamic causal conv + candidate selector *(exp.)* | [Qwen2.5-VL-3B](configs/dflash2/qwen2_5_vl_3b_2k.yaml) / [Qwen3-VL-8B](configs/dflash2/qwen3_vl_8b_reduced.yaml) | Conditional candidate selector |
+| **[P-EAGLE](docs/algorithms/peagle.md)** | Parallel proposals from shifted tokens and target features *(exp.)* | [Qwen2.5-VL-3B](configs/smoke_peagle.yaml) / [Qwen3-VL-8B](configs/smoke_peagle_qwen3_vl_8b.yaml) ([GPU smoke results and limitations](docs/algorithms/peagle.md#recorded-gpu-smoke)) | Offline forward KL, single image, sequential greedy verification |
 
 **Supported Target VLMs & Accelerators** (extensible via `VLMAdapter`; full matrix in [SUPPORT_MATRIX.md](SUPPORT_MATRIX.md)):
 
 | Target VLM | Adapter | Modalities & Training | Eval & Serving | Accelerators |
 | --- | --- | --- | --- | --- |
-| **Qwen3-VL-8B** | `qwen3_vl` | Image, multi-turn & long-context video (V2) | Token-exact + SGLang / vLLM | CUDA · Ascend NPU |
-| **Qwen2.5-VL-3B** | `qwen25_vl` | Image & multi-turn (all built-in methods) | Token-exact + HF / Bridge | CUDA · Ascend NPU |
+| **Qwen3-VL-8B** | `qwen3_vl` | Image, multi-turn & long-context video (V2). P-EAGLE supports single-image, single-turn only | Token-exact + SGLang / vLLM | CUDA · Ascend NPU |
+| **Qwen2.5-VL-3B** | `qwen25_vl` | Image & multi-turn (P-EAGLE is single-image, single-turn only) | Token-exact + HF / Bridge | CUDA · Ascend NPU |
 | **Qwen3.6-35B-A3B (MoE)** | `qwen3_5_moe` | Partial RoPE capture, dense train & GDN OPD | Export ready *(hybrid rollback WIP)* | CUDA |
 | **SmolVLM2-2.2B** | `smolvlm` | Single-image DFlash smoke | Token-exact smoke | CUDA |
 | **Gemma 4 E4B-it** | `gemma4` | [Single-image offline DFlash training](configs/smoke_gemma4_e4b.yaml) | — | CUDA |
@@ -96,7 +97,7 @@ Download ready-to-evaluate drafters directly from GitHub Releases or Hugging Fac
 
 | Collection | Target Models | Coverage | Link |
 | --- | --- | --- | --- |
-| **Official Model Zoo (`zoo-v0.3.*`)** | Qwen3-VL-8B, Qwen2.5-VL-3B | 9 verified archives (all built-in methods + DFly 2-stage) | [docs/model-zoo.md](docs/model-zoo.md) |
+| **Official Model Zoo (`zoo-v0.3.*`)** | Qwen3-VL-8B, Qwen2.5-VL-3B | 9 verified archives (seven original methods + DFly 2-stage) | [docs/model-zoo.md](docs/model-zoo.md) |
 | **Community HF — Qwen3.6-35B-A3B (400K)** | Qwen3.6-35B-A3B | [DFlash](https://huggingface.co/khazic/veladraft-qwen36-400k-dflash) · [DFlash2](https://huggingface.co/khazic/veladraft-qwen36-400k-dflash2) · [DSpark](https://huggingface.co/khazic/veladraft-qwen36-400k-dspark) · [DFly](https://huggingface.co/khazic/veladraft-qwen36-400k-dfly) · [DFlare](https://huggingface.co/khazic/veladraft-qwen36-400k-dflare) · [Domino](https://huggingface.co/khazic/veladraft-qwen36-400k-domino) · [JetSpec](https://huggingface.co/khazic/veladraft-qwen36-400k-jetspec) | By [@khazic](https://github.com/khazic) |
 | **Community HF — Qwen3-VL-8B (200K)** | Qwen3-VL-8B | [DFlash](https://huggingface.co/khazic/veladraft-qwen3vl8b-200k-dflash) · [DFlash2](https://huggingface.co/khazic/veladraft-qwen3vl8b-200k-dflash2) · [DSpark](https://huggingface.co/khazic/veladraft-qwen3vl8b-200k-dspark) · [DFly](https://huggingface.co/khazic/veladraft-qwen3vl8b-200k-dfly) · [DFlare](https://huggingface.co/khazic/veladraft-qwen3vl8b-200k-dflare) · [Domino](https://huggingface.co/khazic/veladraft-qwen3vl8b-200k-domino) · [JetSpec](https://huggingface.co/khazic/veladraft-qwen3vl8b-200k-jetspec) | By [@khazic](https://github.com/khazic) |
 

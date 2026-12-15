@@ -43,9 +43,9 @@ REQUIRED_CASES = (
 
 
 def _methods() -> list[str]:
-    from vlm_dflash.algorithms import available_algorithms
+    from vlm_dflash.npu_reporting import npu_methods
 
-    return available_algorithms()
+    return npu_methods()
 
 
 def _parse_junit(path: Path) -> tuple[dict, list[dict]]:

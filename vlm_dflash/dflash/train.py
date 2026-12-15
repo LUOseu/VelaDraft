@@ -1284,6 +1284,7 @@ def preflight_resume(
     if mode not in ("offline", "online"):
         raise ValueError(f"train.feature_mode must be 'offline' or 'online', got {mode!r}.")
     algorithm = get_algorithm(cfg.get("algorithm"))
+    cfg = {**cfg, "train": {**(cfg.get("train") or {}), "feature_mode": mode}}
     algorithm.validate_config(cfg)
     if mode == "online":
         if features_dir is not None:
@@ -1299,6 +1300,7 @@ def preflight_resume(
     else:
         store_dir = Path(features_dir) if features_dir is not None else run_dir / "features"
         store = FeatureDataset(store_dir)
+        algorithm.validate_feature_manifest(store.store.manifest, index=store.store.rows)
         assert_source_identity(
             identity_from_contract(contract), store.store.manifest["identity"], "train vs features"
         )
@@ -1374,6 +1376,7 @@ def train_dflash(
         )
 
     algorithm = get_algorithm(cfg.get("algorithm"))
+    cfg = {**cfg, "train": {**(cfg.get("train") or {}), "feature_mode": mode}}
     algorithm.validate_config(cfg)
 
     train_cfg = cfg.get("train", {})
@@ -1382,7 +1385,6 @@ def train_dflash(
     set_seed(seed, device=device)
 
     online_source = None
-    online_pair_path = None
     online_visual_check = None
     try:
         if mode == "online":
@@ -1410,7 +1412,7 @@ def train_dflash(
             # Fresh swap pair for this run (never a leftover staged capture's):
             # the same live model that trains the drafter also produces the
             # visual-path evidence.
-            online_pair_path = run_dir / "online" / "swap_pair.pt"
+            visual_pair_path = run_dir / "online" / "swap_pair.pt"
             capture_cfg = cfg.get("capture") or {}
             if resume:
                 # An exact resume reuses the original evidence instead of rerunning
@@ -1423,8 +1425,6 @@ def train_dflash(
                     log("train: feature_mode=online resume; reusing the recorded visual-path check")
                 else:
                     log("train: feature_mode=online resume without a recorded visual-path check; skipping it")
-                if not online_pair_path.exists():
-                    online_pair_path = None
             elif bool(capture_cfg.get("visual_path_check", True)) and len(online_source.rows) >= 2:
                 from ..target.visual_check import run_visual_path_check
 
@@ -1441,18 +1441,21 @@ def train_dflash(
                         online_source.dtype,
                         limit=min(int(capture_cfg.get("visual_check_samples", 2)), len(online_source.rows)),
                         check_path=run_dir / "online" / "visual_path_check.json",
-                        pair_path=online_pair_path,
+                        pair_path=visual_pair_path,
                     )
                 finally:
                     online_source.set_phase("train")
         else:
             features_dir = Path(features_dir) if features_dir is not None else run_dir / "features"
+            # An external capture owns its swap pair, even if this run has a stale local one.
+            visual_pair_path = features_dir / "swap_pair.pt"
             dataset_factory = partial(
                 FeatureDataset, features_dir, mmap=bool(train_cfg.get("offline_feature_mmap", False)),
                 mmap_cache_shards=train_cfg.get("offline_feature_mmap_cache_shards", 1),
             )
             dataset = dataset_factory()
             manifest = dataset.store.manifest
+            algorithm.validate_feature_manifest(manifest, index=dataset.store.rows)
             if limit is not None:
                 dataset = Subset(dataset, list(range(min(limit, len(dataset)))))
             assert_source_identity(identity_from_contract(contract), manifest["identity"], "train vs features")
@@ -1753,7 +1756,7 @@ def train_dflash(
 
         from .visual_check import check_drafter_visual_dependence
 
-        visual = check_drafter_visual_dependence(cfg, contract, run_dir, device, module, pair_path=online_pair_path)
+        visual = check_drafter_visual_dependence(cfg, contract, run_dir, device, module, pair_path=visual_pair_path)
         if output.get("gradient_coverage"):
             write_json(train_dir / "gradient_coverage.json", output["gradient_coverage"])
         # Algorithm-specific calibration diagnostics (e.g. DSpark's confidence

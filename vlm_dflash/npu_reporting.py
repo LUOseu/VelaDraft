@@ -20,6 +20,14 @@ METHOD_REQUIRED_FIELDS = (
 )
 
 
+def npu_methods() -> list[str]:
+    """Require NPU coverage for every plugin unless it explicitly opts out."""
+    from .algorithms import available_algorithms, get_algorithm
+
+    return [name for name in available_algorithms()
+            if get_algorithm(name).metadata.capabilities.get("npu", True)]
+
+
 def empty_method_record(method: str) -> dict:
     """A record with every optional evidence flag explicitly false."""
     return {

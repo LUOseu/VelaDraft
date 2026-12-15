@@ -5,25 +5,30 @@ Machine-checkable progress per algorithm. Statuses: `DONE` / `RUNNING` /
 row up to `Documentation` is `DONE` (GOAL §30); otherwise it stays
 `Experimental` or `Architecture only`.
 
-| Stage | dflash | dspark | domino | jetspec | dflash2 | dflare | dfly |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| Upstream audit doc | DONE | DONE | DONE | DONE | DONE (objective undisclosed upstream) | DONE | DONE |
-| Architecture implemented | DONE | DONE | DONE | DONE (unmodified DFlash backbone) | DONE (conv + selector) | DONE (fusion + separate context K/V) | DONE (fusion + hidden correction) |
-| Loss implemented | DONE | DONE | DONE (dual-logit + curriculum) | DONE (forward KL + causal mask) | DONE (experimental split: unary KL + selector CE) | DONE (shared DFlash block-CE) | DONE (shared DFlash block-CE) |
-| Unit tests | DONE | DONE | DONE (11 tests) | DONE (19 tests) | DONE (24 tests) | DONE (12 tests) | DONE (12 tests) |
-| Synthetic overfit (CPU) | DONE | DONE | DONE (overfit test) | DONE (overfit test) | DONE (overfit test) | DONE (overfit test) | DONE (overfit test) |
-| Gradient coverage audit | DONE | DONE | DONE (10% audit point) | DONE (36/36) | DONE (51/51 incl. conv + selector) | DONE (2K 42/42 incl. fusion) | DONE (2K 38/42 at step 0; zero-init path 42/42 on the trained ckpt — probe + test) |
-| Real VLM smoke (Qwen2.5-VL-3B) | DONE | DONE (8/8 exact) | DONE (8/8 exact) | DONE (8/8 exact) | DONE (8/8 exact) | DONE (8/8 exact, AL 1.123) | DONE (8/8 exact, AL 1.438) |
-| Visual-path check | DONE | DONE | DONE | DONE | DONE (2K logits_diff 7.92) | DONE (smoke) | DONE (smoke) |
-| Checkpoint save/load | DONE | DONE (roundtrip test) | DONE (eval loads ckpts) | DONE (eval loads ckpts) | DONE (eval + export round trip) | DONE (roundtrip test) | DONE (roundtrip test) |
-| Eval (canonical metrics) | DONE | DONE (AL 1.735) | DONE (AL 1.764) | DONE (AL 1.599, causal-mask serving) | DONE (AL 1.954, 128/128 exact) | DONE (AL 1.637, 128/128 exact) | DONE (AL 1.682, 128/128 exact) |
-| Export | DONE | DONE (verified) | DONE (verified) | DONE (verified, serving flag recorded) | DONE (verified + reload) | DONE (smoke verified) | DONE (smoke verified) |
-| Documentation | DONE | DONE | DONE | DONE | DONE (marked Experimental) | DONE (runtime noted experimental) | DONE (runtime noted experimental) |
-| 2K apples-to-apples benchmark | DONE (baseline) | DONE (+ ablation) | DONE (+ ablation) | DONE (runtime-mask decomposition) | DONE (AL 1.954 + conv/selector decomposition) | DONE (+ fixed-fusion & shared-KV ablations) | DONE (+ no-correction ablation) |
-| Runtime integration | N/A (future) | N/A | N/A | N/A | N/A | N/A | N/A |
+| Stage | dflash | dspark | domino | jetspec | dflash2 | dflare | dfly | peagle |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Upstream audit doc | DONE | DONE | DONE | DONE | DONE (objective undisclosed upstream) | DONE | DONE | DONE |
+| Architecture implemented | DONE | DONE | DONE | DONE (unmodified DFlash backbone) | DONE (conv + selector) | DONE (fusion + separate context K/V) | DONE (fusion + hidden correction) | DONE |
+| Loss implemented | DONE | DONE | DONE (dual-logit + curriculum) | DONE (forward KL + causal mask) | DONE (experimental split: unary KL + selector CE) | DONE (shared DFlash block-CE) | DONE (shared DFlash block-CE) | DONE (forward KL) |
+| Unit tests | DONE | DONE | DONE (11 tests) | DONE (19 tests) | DONE (24 tests) | DONE (12 tests) | DONE (12 tests) | DONE (CPU) |
+| Synthetic overfit (CPU) | DONE | DONE | DONE (overfit test) | DONE (overfit test) | DONE (overfit test) | DONE (overfit test) | DONE (overfit test) | DONE (four positions) |
+| Gradient coverage audit | DONE | DONE | DONE (10% audit point) | DONE (36/36) | DONE (51/51 incl. conv + selector) | DONE (2K 42/42 incl. fusion) | DONE (2K 38/42 at step 0; zero-init path 42/42 on the trained ckpt — probe + test) | DONE (14/14, one layer) |
+| Real VLM smoke (Qwen2.5-VL-3B) | DONE | DONE (8/8 exact) | DONE (8/8 exact) | DONE (8/8 exact) | DONE (8/8 exact) | DONE (8/8 exact, AL 1.123) | DONE (8/8 exact, AL 1.438) | DONE (16/16 exact, sequential) |
+| Visual-path check | DONE | DONE | DONE | DONE | DONE (2K logits_diff 7.92) | DONE (smoke) | DONE (smoke) | DONE (target and drafter) |
+| Checkpoint save/load | DONE | DONE (roundtrip test) | DONE (eval loads ckpts) | DONE (eval loads ckpts) | DONE (eval + export round trip) | DONE (roundtrip test) | DONE (roundtrip test) | DONE (GPU smoke) |
+| Eval (canonical metrics) | DONE | DONE (AL 1.735) | DONE (AL 1.764) | DONE (AL 1.599, causal-mask serving) | DONE (AL 1.954, 128/128 exact) | DONE (AL 1.637, 128/128 exact) | DONE (AL 1.682, 128/128 exact) | N/A (smoke only) |
+| Export | DONE | DONE (verified) | DONE (verified) | DONE (verified, serving flag recorded) | DONE (verified + reload) | DONE (smoke verified) | DONE (smoke verified) | DONE (native export and reload) |
+| Documentation | DONE | DONE | DONE | DONE | DONE (marked Experimental) | DONE (runtime noted experimental) | DONE (runtime noted experimental) | DONE |
+| 2K apples-to-apples benchmark | DONE (baseline) | DONE (+ ablation) | DONE (+ ablation) | DONE (runtime-mask decomposition) | DONE (AL 1.954 + conv/selector decomposition) | DONE (+ fixed-fusion & shared-KV ablations) | DONE (+ no-correction ablation) | N/A |
+| Runtime integration | N/A (future) | N/A | N/A | N/A | N/A | N/A | N/A | N/A |
 
 Notes
 
+- [P-EAGLE](docs/algorithms/peagle.md) is **Experimental**. The single-image
+  [GPU runs](docs/algorithms/peagle.md#recorded-gpu-smoke) cover offline
+  training, sequential greedy verification and native export on Qwen2.5-VL-3B
+  and dense Qwen3-VL-8B. In the 8B run, positions 2–4 always selected ID 264
+  on the sampled training prefixes. Canonical benchmarking remains open.
 - DSpark smoke evidence: COCO 64-row pipeline (overfit sanity passed,
   drafter visual check passed), eval re-run token-exact 8/8 after the
   verify-backend parity fix; the 2K canonical run trains + evals now.

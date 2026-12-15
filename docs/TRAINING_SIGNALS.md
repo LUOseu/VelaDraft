@@ -29,6 +29,7 @@ is the "Hard label" / "Distribution objective" row of its table.
 - `domino`: none
 - `dspark`: `upstream_dspark`
 - `jetspec`: none
+- `peagle`: none
 
 ## `dflare`
 
@@ -128,3 +129,17 @@ Docs: [`docs/algorithms/dspark.md`](algorithms/dspark.md)
 | Block convention | DFlash slot convention (slot 0 anchor clean, unsupervised; S-1 proposals) with the block-causal in-block attention mask. |
 
 Docs: [`docs/algorithms/jetspec.md`](algorithms/jetspec.md)
+
+## `peagle`
+
+| Signal | Requirement |
+| --- | --- |
+| Hard label | None. The assistant mask selects eligible continuations. |
+| Context layers | Three ordered target block outputs paired with one-token-shifted embeddings. |
+| Teacher final hidden states | Required. Project post-normalization states with the frozen target head. |
+| Distribution objective | Mean forward KL from teacher to draft over valid continuation positions. |
+| Confidence objective | None. |
+| Stage | Single stage, offline. |
+| Block convention | A known anchor plus block_size - 1 future tokens. Later inputs use shared learned masks. |
+
+Docs: [`docs/algorithms/peagle.md`](algorithms/peagle.md)

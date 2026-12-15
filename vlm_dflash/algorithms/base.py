@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Sequence
 
 
 # Evidence-state vocabulary (review R6): capability flags say what the code
@@ -76,8 +76,8 @@ class AlgorithmMetadata:
     ``maturity`` values should be one of ``stable``/``validated``/
     ``experimental``/``architecture-only``/``unsupported``; ``targets`` maps
     target families (``qwen25_vl``, ``qwen3_vl``) to those same states plus
-    ``reduced_validation`` (full pipeline recorded on that family at a
-    reduced protocol -- smaller slice/prompt budget; see
+    ``cpu_tested`` (CPU tests), ``gpu_smoke`` (small real GPU run) and ``reduced_validation`` (full
+    pipeline recorded with a smaller slice or prompt budget, see
     ``RELEASE_VALIDATION.md``). Maturity describes how trustworthy the
     algorithm is, ``targets`` how far the pipeline is validated per family,
     and ``capabilities`` what the implementation supports at all -- keep the
@@ -180,6 +180,46 @@ class DrafterAlgorithm(ABC):
     def checkpoint_metadata(self, contract: dict, cfg: dict, draft_config) -> dict:
         """Algorithm-specific checkpoint fields (re-read by eval/export)."""
 
+    def validate_target(self, contract: dict) -> None:
+        """Reject unsupported target contracts before regeneration and capture."""
+
+    def validate_devices(self, cfg: dict, *, training: bool = False) -> None:
+        """Check explicit placements without probing hardware or loading model weights."""
+        if self.metadata.capabilities.get("npu") is not False:
+            return
+
+        from ..runtime import device_type
+        from ..target.load import _device_map_backend_hint
+
+        target = cfg.get("target") or {}
+        train_device = (cfg.get("train") or {}).get("device")
+        # Evaluation uses train.device only as a fallback, just like load_target.
+        devices = [target.get("device") or train_device]
+        if training:
+            devices.append(train_device)
+        if (any(device and device_type(device) == "npu" for device in devices)
+                or _device_map_backend_hint(target.get("device_map")) == "npu"):
+            raise ValueError(f"{self.name} does not support NPU execution. Use CPU or CUDA.")
+
+    def validate_prompt_layout(self, rows: Sequence[dict]) -> None:
+        """Check prepared ShareGPT rows before any target model work."""
+        caps = self.metadata.capabilities
+        single_image = caps.get("multi_image") is False
+        single_turn = caps.get("multi_turn") is False
+        if not (single_image or single_turn):
+            return
+
+        from ..data.sharegpt import row_conversations, row_image_names
+
+        for row in rows:
+            if single_image and len(row_image_names(row)) != 1:
+                raise ValueError(f"{self.name} requires exactly one image per prompt. Check row {row.get('id')!r}.")
+            if single_turn and len(row_conversations(row)) > 2:
+                raise ValueError(f"{self.name} requires single-turn prompts. Check row {row.get('id')!r}.")
+
+    def validate_feature_manifest(self, manifest: dict, *, index: Sequence[dict] = ()) -> None:
+        """Check method-specific requirements against the manifest and in-memory index."""
+
     def build_inference_module(self, draft_config_dict: dict, attention_backend: str):
         """Rebuild the inference-side drafter from a serialized draft config.
 
@@ -193,8 +233,7 @@ class DrafterAlgorithm(ABC):
     def configure_verify_backend(self, reference: bool) -> None:
         """Toggle verify-time numerics for the shared speculative inference path.
 
-        Every algorithm registered here reuses the shared block-parallel
-        ``spec_generate`` machinery, whose reference behavior narrows the
+        The shared block-parallel ``spec_generate`` path narrows the
         verify-time SDPA backends (a cuDNN-plan / throughput choice) unless
         parity mode is requested. The default implementation forwards to that
         shared switch so an evaluation's ``verify_sdpa_backend`` setting can

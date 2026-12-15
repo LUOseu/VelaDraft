@@ -57,13 +57,18 @@ Notes:
 
 - Training maturity (the `maturity.training` field behind `doctor` / model
   cards): DFlash2 trains with an experimental objective reconstruction
-  (upstream objective undisclosed); everything else is validated, including
+  (upstream objective undisclosed). P-EAGLE is experimental and limited to
+  single-image Qwen2.5-VL and dense Qwen3-VL with offline training and
+  sequential greedy verification. Both GPU runs cover training and
+  correctness only. On the sampled Qwen3-VL-8B training prefixes, draft
+  positions 2–4 each selected the same token throughout.
+  Other methods have recorded validation, including
   DFly's ported `upstream_two_stage` recipe, whose canonical 2K run is
   recorded (`R-20261014-11`: AL 1.839 vs controlled_ce 1.682, 128/128
   token-exact - see the evidence records and `docs/upstream/dfly.md`).
 - **Multi-image is a capability, not a blanket validation.** The schema-v2
   data path (multiple images per row, images on any user turn) is
-  implemented for every algorithm and exercised by the shared CPU suite; the
+  implemented for methods with multi-image capability. The
   only recorded GPU end-to-end multi-image run is DFlash's E2 smoke
   (`R-20261014-08`, 2-image/2-turn rows, 16 train + 4 val, token-exact eval;
   `configs/smoke_multiturn.yaml`) - see the evidence table.
