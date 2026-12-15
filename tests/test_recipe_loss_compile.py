@@ -14,12 +14,9 @@ from vlm_dflash.objectives import resolve_recipe
 @pytest.fixture(autouse=True)
 def _fresh_compile_cache():
     """Re-arm ``_compiled_tv_kl``'s one-shot cache around every test."""
-    snapshot = dict(objectives._COMPILED_TV_KL)
-    objectives._COMPILED_TV_KL.clear()
-    objectives._COMPILED_TV_KL.update({"impl": None, "attempted": False})
+    objectives.compiled_chunk.cache_clear()
     yield
-    objectives._COMPILED_TV_KL.clear()
-    objectives._COMPILED_TV_KL.update(snapshot)
+    objectives.compiled_chunk.cache_clear()
 
 
 def _fake_compile(counter, *, fail=False):
@@ -61,7 +58,8 @@ def test_compiled_tv_kl_falls_back_when_compile_raises(monkeypatch):
         raise RuntimeError("no toolchain")
 
     monkeypatch.setattr(torch, "compile", broken)
-    assert objectives._compiled_tv_kl() is objectives._tv_kl
+    with pytest.warns(RuntimeWarning, match="cannot compile"):
+        assert objectives._compiled_tv_kl() is objectives._tv_kl
     assert calls["n"] == 1
     # The decision is cached: no retry of the broken toolchain.
     assert objectives._compiled_tv_kl() is objectives._tv_kl
@@ -127,7 +125,7 @@ def test_recipe_loss_compiles_only_for_stages_that_use_tv_kl(monkeypatch):
     lk_stage, e2e_stage = _two_stage()
     calls = {"n": 0}
 
-    def spy():
+    def spy(*, precompute):
         calls["n"] += 1
         return objectives._tv_kl  # a valid impl; only the gate is under test
 
@@ -145,7 +143,7 @@ def test_recipe_loss_compiles_only_for_stages_that_use_tv_kl(monkeypatch):
 def test_trainer_threads_the_flag_and_the_e2e_stage_stays_eager(monkeypatch):
     calls = {"n": 0}
 
-    def spy():
+    def spy(*, precompute):
         calls["n"] += 1
         return objectives._tv_kl
 
@@ -173,3 +171,31 @@ def test_compiled_tv_kl_matches_eager():
     tv_e, kl_e = objectives._tv_kl(student, teacher)
     assert torch.allclose(tv_c, tv_e, rtol=1e-5, atol=1e-6)
     assert torch.allclose(kl_c, kl_e, rtol=1e-5, atol=1e-6)
+
+@pytest.mark.parametrize("passthrough", [True, False])
+def test_precompute_limits_saved_vocab_when_compile_is_disabled(monkeypatch, passthrough):
+    """A disabled compiler may return the function or a transparent wrapper."""
+    def disabled(fn, **kwargs):
+        return fn if passthrough else lambda *args: fn(*args)
+
+    monkeypatch.setattr(torch, "compile", disabled)
+    monkeypatch.setattr(objectives, "LK_CHUNK_ROWS", 4)
+    student = torch.randn(12, 31, dtype=torch.bfloat16, requires_grad=True)
+    teacher = torch.randn_like(student)
+    weights = torch.ones(12)
+    saved = []
+
+    def pack(tensor):
+        if tensor.ndim == 2 and tensor.size(1) == student.size(1):
+            saved.append(tensor.dtype)
+        return tensor
+
+    with torch.autograd.graph.saved_tensors_hooks(pack, lambda x: x):
+        loss = objectives.lk_term(
+            student, teacher, weights, loss_type="hybrid", eta=3.0, precompute=True,
+            tv_kl_impl=objectives._compiled_tv_kl(precompute=True),
+        )
+    assert saved and set(saved) == {torch.bfloat16}
+    reference = objectives.lk_term(student, teacher, weights, loss_type="hybrid", eta=3.0)
+    expected = torch.autograd.grad(reference / 3, student)
+    torch.testing.assert_close(torch.autograd.grad(loss / 3, student), expected, rtol=0, atol=0)

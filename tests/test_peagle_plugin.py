@@ -103,6 +103,7 @@ def test_cli_validates_effective_mode_and_plan(tmp_path):
     ("drafter.loss_decay_gamma=0.9", "uniform KL"),
     ("drafter.spatial_rope_enabled=true", "spatial_rope_enabled"),
     ("drafter.attention_memory_budget_gb=1", "attention_memory_budget_gb"),
+    ("drafter.recipe_precompute_grad=true", "recipe_precompute_grad"),
 ])
 def test_cli_rejects_incompatible_settings(override, message):
     with pytest.raises(ValueError, match=message):
@@ -135,6 +136,14 @@ def tiny_setup():
     contract["layers"].update(draft_layer_ids=[1], num_draft_layers=1,
                               num_target_layers=4, capture_layer_ids=[0, 1, 2])
     return get_algorithm(cfg["algorithm"]), cfg, contract
+
+
+@pytest.mark.parametrize("entry", [train_dflash, preflight_resume])
+def test_training_rejects_recipe_precompute_grad(tiny_setup, tmp_path, entry):
+    _, cfg, contract = tiny_setup
+    cfg["drafter"]["recipe_precompute_grad"] = True
+    with pytest.raises(ValueError, match="recipe_precompute_grad"):
+        entry(cfg, tmp_path, contract)
 
 
 def test_rejects_incompatible_target_and_teacher(tiny_setup):

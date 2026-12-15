@@ -1,6 +1,6 @@
 # Memory-bounded training scoring
 
-VelaDraft offers two opt-in scoring optimizations. They preserve the selected
+VelaDraft offers several opt-in scoring optimizations. They preserve the selected
 objective in real arithmetic, but changing GEMM shapes or the order of BF16
 scaling can change numerical rounding. Existing defaults remain unchanged.
 
@@ -9,6 +9,7 @@ scaling can change numerical rounding. Existing defaults remain unchanged.
 | `drafter.ce_chunk_size: 64` | DFlash / DFlare / DFly controlled CE | Project only supervised nonzero-weight slots, checkpoint head + CE in bounded chunks | Recomputes the head in backward; often slower |
 | `drafter.ce_backward: precompute` with positive `ce_chunk_size` | Same controlled CE, frozen unsharded Linear head | Compute each chunk's weighted hidden gradient immediately; retain hidden-sized gradients | First-order only; upstream scalar scaling moves past a GEMM, so BF16 is not bitwise identical |
 | `drafter.teacher_projection_dedup: true` | DFlash / DFlare / DFly `upstream_two_stage`; DSpark `upstream_dspark` | Within each consumer chunk, project unique `(sample, predecessor position)` teacher rows and restore order | Index/gather overhead; can increase transient memory and can be slower |
+| `drafter.recipe_precompute_grad: true` | Same distillation objectives as teacher projection reuse | Keep the teacher projection out of backward and compact CUDA loss activations | Additional saved state scales with scored rows. CUDA pointwise kernels incur a first-use compilation cost |
 
 The single-GPU training guide also covers the optional in-place CE backward and compact anchor layouts. [Single-GPU multimodal block-drafter training](vela-training.md).
 
@@ -120,3 +121,45 @@ between hosts or label these probes as time-to-quality results.
 
 Measured artifacts and reviewer-driven next experiments:
 [2026-10-31 report](../research/train_cost_20261031/REPORT.md).
+
+## Shared distillation backward
+
+For DFlash, DFlare and DFly with `upstream_two_stage`, and DSpark with
+`upstream_dspark`, the LK, TV and per-slot CE paths split the student
+logits once. Autograd joins disjoint gradients in one pass. Indexing each
+chunk independently used to create a full zero-filled gradient per chunk.
+This change also applies to the default checkpointed backward. It does not
+affect the `controlled_ce` training objective.
+
+Set `--set drafter.recipe_precompute_grad=true` to keep the teacher projection
+out of backward. Autograd applies the actual loss multiplier before rounding
+gradients to the logits dtype, including when the sanity loop and the main
+training loop use different accumulation counts. The recipe still defines all weights, reductions and metrics.
+
+* LK retains the projected teacher chunks. With eager arithmetic the
+  checkpoint starts after that projection. The existing
+  `recipe_compile_tv_kl` switch still controls compilation of LK arithmetic.
+  If compilation is bypassed, eager LK still checkpoints its FP32 work.
+* CUDA TV keeps one byte per vocabulary entry for the minimum, including
+  ties. Backward recomputes the student softmax. When CE is active, both
+  terms share one split. CE retains the logits and two FP32 scalars per row.
+  Backward reconstructs probabilities without a second CE reduction.
+  These pointwise operations use lazy compilation with an eager fallback.
+  CPU and NPU use native CE and checkpoint the probability overlap.
+* For row-local two-stage training, a plain linear student head can omit
+  the unsupervised anchor. The head itself and its backward remain in the
+  model graph. Wrapped heads and heads with locally registered forward
+  hooks or forward pre-hooks keep the original layout. Global hooks may
+  see fewer rows. DSpark keeps its full blocks for logit correction.
+
+Saved state scales with total scored rows and vocabulary size, even though
+FP32 temporaries are chunked. For example, 8,960 rows at vocabulary size
+151,936 need about 2.54 GiB for BF16 teacher logits in LK. Teacher projection
+deduplication reduces projection work within a chunk. The expanded LK rows
+are still saved. Compare peak allocation and full training time on your
+hardware. Compilation can dominate short runs, and GEMM shapes or compiler
+choices can change rounding. The compiled LK backend can also limit repeated
+or higher-order backward. Use eager LK when those are required.
+
+Enabling this option changes the training-plan digest. Keep the setting
+fixed across a resume. Disabled runs retain the legacy digest.

@@ -138,6 +138,8 @@ def training_plan_payload(
         "algorithm_knobs": _resolved_algorithm_knobs(cfg, algorithm_name, contract=contract),
     }
     # Keep legacy digests byte-identical when the new routes are disabled.
+    if drafter.get("recipe_precompute_grad"):
+        payload["drafter"]["recipe_precompute_grad"] = True
     if drafter.get("anchor_layout", "padded") != "padded":
         payload["drafter"]["anchor_layout"] = drafter["anchor_layout"]
     if drafter.get("vela_backward", "atomic") != "atomic":

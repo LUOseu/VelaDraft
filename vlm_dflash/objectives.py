@@ -39,22 +39,22 @@ requires ``capture.store_final_hidden=true`` and a feature store with
 Everything here is intentionally pure math + config resolution; the trainer
 module (``vlm_dflash.dflash.trainer_core``) projects the teacher logits lazily
 through :class:`TeacherLogitsStream` and applies the loss. All loss arithmetic
-runs in fp32 in bounded chunks, so neither the full ``[B, n, S, V]`` teacher
-tensor nor the fp32 scores materialize at once (that teacher tensor alone is
-8.7 GB at a 16-sample batch of the canonical geometry), and every chunk is
-activation-checkpointed so the fp32 probability slabs are recomputed in the
-backward instead of being retained across chunks.
+runs in fp32 in bounded chunks. By default the teacher projection is replayed
+in backward. The optional path retains the state needed by each operator and
+keeps the actual loss reduction and scaling in autograd.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
 
 import torch
 import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint
 
 from . import runtime
+from .recipe_ops import TokenNLL, compact_overlap, compiled_chunk
 
 __all__ = [
     "CONFIDENCE_LOGITS_AUX_KEY",
@@ -387,63 +387,17 @@ def _tv_kl(student_chunk: torch.Tensor, teacher_chunk: torch.Tensor):
     return tv, kl
 
 
-_COMPILED_TV_KL: dict = {"impl": None, "attempted": False}
+def _checkpoint_tv_kl(student, teacher):
+    # Inductor rematerializes probabilities. If compilation is disabled or
+    # falls back to eager execution, keep that memory bound explicitly.
+    if torch.compiler.is_compiling():
+        return _tv_kl(student, teacher)
+    return checkpoint(_tv_kl, student, teacher, use_reentrant=False)
 
 
-def _compiled_tv_kl():
-    """The compiled variant of :func:`_tv_kl`, built lazily at most once.
-
-    ``_tv_kl`` is the fp32 TV/KL chunk arithmetic behind every recipe stage
-    whose ``lk_coef`` is non-zero (the two-stage recipe's cold-start stage, the
-    DSpark KL objective). It runs once per loss chunk over ``[rows, vocab]``
-    fp32 tensors and dominates the stage-1 loss tail (48 GB A6000 audit
-    harness: 22.9% of GPU time; 403 ms/step elementwise + 159 ms/step fp32
-    softmax). ``torch.compile`` fuses that elementwise chain; the math is
-    untouched -- the wrapper calls the same eager function and returns its
-    result unchanged.
-
-    This is an *execution* optimization, reached only through the objective's
-    own opt-in (``recipe_loss(compile_tv_kl=...)``, which gates on
-    ``stage.lk_coef``); it is never installed as a process-wide switch, and the
-    win is expected to be re-measured per hardware rather than assumed
-    portable. If compiling (or a later compiled call) raises, the eager
-    function is used from then on, with one warning: a toolchain problem costs
-    throughput, never correctness.
-    """
-    impl = _COMPILED_TV_KL["impl"]
-    if impl is not None:
-        return impl
-    if _COMPILED_TV_KL["attempted"]:
-        return _tv_kl
-    _COMPILED_TV_KL["attempted"] = True
-    eager = _tv_kl
-
-    def tv_kl_compiled(student_chunk, teacher_chunk):
-        current = tv_kl_compiled._compiled
-        if current is not None:
-            try:
-                return current(student_chunk, teacher_chunk)
-            except Exception as exc:  # pragma: no cover - toolchain dependent
-                tv_kl_compiled._compiled = None
-                if not tv_kl_compiled._warned:
-                    tv_kl_compiled._warned = True
-                    import warnings
-
-                    warnings.warn(
-                        f"compiled _tv_kl failed ({exc!r}); falling back to the eager path",
-                        RuntimeWarning,
-                        stacklevel=2,
-                    )
-        return eager(student_chunk, teacher_chunk)
-
-    try:
-        tv_kl_compiled._compiled = torch.compile(eager, dynamic=True)
-    except Exception:  # pragma: no cover - depends on the local toolchain
-        return eager
-    tv_kl_compiled._warned = False
-    tv_kl_compiled.__name__ = getattr(eager, "__name__", "_tv_kl")
-    _COMPILED_TV_KL["impl"] = tv_kl_compiled
-    return tv_kl_compiled
+def _compiled_tv_kl(*, precompute=False):
+    """Only the path retaining teacher logits needs an inner checkpoint."""
+    return compiled_chunk(_checkpoint_tv_kl if precompute else _tv_kl)
 
 
 def lk_per_position(
@@ -500,6 +454,21 @@ def lk_per_position(
     return ell_all, accept_all
 
 
+def _chunked_mean(student, width, denom, score, *, checkpoint_chunks, metrics=None):
+    """One split joins disjoint gradients once. Preserve the scalar reduction order."""
+    total = student.new_zeros((), dtype=torch.float32)
+    replay = checkpoint_chunks and torch.is_grad_enabled() and student.requires_grad
+    for start, chunk in zip(range(0, len(student), width), student.split(width)):
+        if replay:
+            loss, metric = checkpoint(score, chunk, start, use_reentrant=False)
+        else:
+            loss, metric = score(chunk, start)
+        total = total + loss
+        if metrics is not None:
+            metrics[start] = metric
+    return total / denom
+
+
 def lk_term(
     student_logits: torch.Tensor,
     teacher_logits: torch.Tensor | None = None,
@@ -510,26 +479,16 @@ def lk_term(
     teacher_chunk_fn=None,
     accept_out: dict | None = None,
     tv_kl_impl=None,
+    precompute: bool = False,
 ) -> torch.Tensor:
     """Weighted-mean LK term over the flat supervised slots.
 
     The teacher distribution arrives either as one full ``[rows, V]`` tensor
     or lazily through ``teacher_chunk_fn(start, stop) -> [rows, V]`` (the
-    trainer's :class:`TeacherLogitsStream`), so the full teacher tensor never
-    has to exist at once. Chunk boundaries are an implementation detail: the
-    result is identical either way.
-
-    Every chunk runs under activation checkpointing (when grad is enabled), so
-    the fp32 softmax/log-softmax activations of a chunk are recomputed in the
-    backward instead of being retained: without it the autocast fp32 copies of
-    the full-vocab rows accumulate across all chunks (~35 GB at the canonical
-    16-sample sanity batch) and OOM a 48 GB card.
-
-    With ``accept_out`` (a dict) the per-chunk analytic acceptance rate is also
-    collected under its chunk-start row index. The key-based write is
-    idempotent under the activation-checkpoint recompute in the backward (the
-    recomputed chunk overwrites its own key with identical values), and rows
-    come out in ascending flat-slot order via ``sorted(accept_out)``.
+    trainer's :class:`TeacherLogitsStream`). The default replays each chunk
+    on demand. With ``precompute`` all projected teacher chunks are retained
+    for backward outside the activation checkpoint.
+    ``accept_out`` collects detached acceptance rates for the confidence head.
 
     ``tv_kl_impl`` overrides the fp32 TV/KL chunk arithmetic (default: the
     eager ``_tv_kl``); the trainer passes the compiled variant for stages that
@@ -537,42 +496,31 @@ def lk_term(
     """
     if (teacher_logits is None) == (teacher_chunk_fn is None):
         raise ValueError("pass exactly one of teacher_logits / teacher_chunk_fn.")
-    rows = student_logits.shape[0]
     flat_w = weights.reshape(-1)
-    total = torch.zeros((), device=student_logits.device, dtype=torch.float32)
-    for start in range(0, rows, LK_CHUNK_ROWS):
-        stop = min(rows, start + LK_CHUNK_ROWS)
-
-        def chunk_term(student_chunk, weight_chunk, start=start, stop=stop):
-            teacher_chunk = (
-                teacher_chunk_fn(start, stop)
-                if teacher_chunk_fn is not None
-                else teacher_logits[start:stop]
-            )
-            if accept_out is None:
-                ell = lk_per_position(
-                    student_chunk, teacher_chunk, loss_type=loss_type, eta=eta, tv_kl_impl=tv_kl_impl
-                )
-            else:
-                ell, accept = lk_per_position(
-                    student_chunk,
-                    teacher_chunk,
-                    loss_type=loss_type,
-                    eta=eta,
-                    return_accept=True,
-                    tv_kl_impl=tv_kl_impl,
-                )
-                accept_out[start] = accept
-            return (ell * weight_chunk).sum()
-
-        student_chunk = student_logits[start:stop]
-        weight_chunk = flat_w[start:stop]
-        if torch.is_grad_enabled() and student_chunk.requires_grad:
-            total = total + checkpoint(chunk_term, student_chunk, weight_chunk, use_reentrant=False)
-        else:
-            total = total + chunk_term(student_chunk, weight_chunk)
     denom = flat_w.sum().clamp_min(1e-6).to(torch.float32)
-    return total / denom
+
+    if precompute and tv_kl_impl is None:
+        tv_kl_impl = _checkpoint_tv_kl
+
+    def score(chunk, start):
+        stop = start + len(chunk)
+        teacher = teacher_chunk_fn(start, stop) if teacher_chunk_fn is not None else teacher_logits[start:stop]
+        result = lk_per_position(
+            chunk, teacher, loss_type=loss_type, eta=eta,
+            return_accept=accept_out is not None, tv_kl_impl=tv_kl_impl,
+        )
+        ell, accept = result if accept_out is not None else (result, None)
+        return (ell * flat_w[start:stop]).sum(), accept
+
+    return _chunked_mean(
+        student_logits, LK_CHUNK_ROWS, denom, score, checkpoint_chunks=not precompute, metrics=accept_out
+    )
+
+
+def _overlap(student, teacher):
+    t = torch.softmax(teacher.float(), dim=-1)
+    s = torch.softmax(student.float(), dim=-1)
+    return torch.minimum(t, s).sum(dim=-1)
 
 
 def e2e_tv_term(
@@ -581,6 +529,7 @@ def e2e_tv_term(
     valid_mask_pb: torch.Tensor | None = None,
     *,
     teacher_chunk_fn=None,
+    precompute: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """End-to-end multi-step TV loss + detached accepted length.
 
@@ -592,10 +541,16 @@ def e2e_tv_term(
     slot rows (``block * S + slot``), which is how the trainer avoids
     materializing the full teacher tensor.
 
-    Like :func:`lk_term`, every chunk is activation-checkpointed when grad is
-    enabled, so the fp32 teacher/student probability slabs are recomputed in
-    the backward instead of being retained across the whole run of chunks.
+    ``precompute`` keeps the teacher projection out of backward.
     """
+    loss, accepted, _ = _block_terms(
+        student_logits_pb, teacher_logits_pb, valid_mask_pb, teacher_chunk_fn, precompute
+    )
+    return loss, accepted
+
+
+def _block_terms(student_logits_pb, teacher_logits_pb, valid_mask_pb, teacher_chunk_fn, precompute, targets=None):
+    """Compute TV and optionally NLL on the same split so their gradients meet per chunk."""
     if (teacher_logits_pb is None) == (teacher_chunk_fn is None):
         raise ValueError("pass exactly one of teacher_logits_pb / teacher_chunk_fn.")
     bsz, nblocks, slots, _ = student_logits_pb.shape
@@ -604,45 +559,45 @@ def e2e_tv_term(
     teacher_flat = None if teacher_chunk_fn is not None else teacher_logits_pb.reshape(blocks, slots, -1)
     mask_flat = valid_mask_pb.reshape(blocks, slots).float()
 
-    loss_sum = torch.zeros((), device=student_flat.device, dtype=torch.float32)
-    accept_sum = torch.zeros((), device=student_flat.device, dtype=torch.float32)
-    valid_blocks = torch.zeros((), device=student_flat.device, dtype=torch.float32)
-    for start in range(0, blocks, E2E_CHUNK_BLOCKS):
-        stop = min(blocks, start + E2E_CHUNK_BLOCKS)
+    counts = mask_flat.sum(dim=-1)
+    valid = (counts > 0).float()
+    denom = valid.sum().clamp_min(1.0)
 
-        def chunk_terms(student_chunk, mask_chunk, start=start, stop=stop):
-            if teacher_chunk_fn is not None:
-                t_chunk = teacher_chunk_fn(start * slots, stop * slots)
-                t = torch.softmax(t_chunk.view(stop - start, slots, -1).float(), dim=-1)
-            else:
-                t = torch.softmax(teacher_flat[start:stop].float(), dim=-1)
-            s = torch.softmax(student_chunk.float(), dim=-1)
-            alpha = torch.minimum(t, s).sum(dim=-1)  # [chunk, slots], grad via student branch
-            alpha_effective = alpha * mask_chunk + (1.0 - mask_chunk)
-            prefix_prod = torch.cumprod(alpha_effective, dim=-1)
-            gamma_valid = mask_chunk.sum(dim=-1).clamp(min=1.0)
-            accept_length_pb = (prefix_prod * mask_chunk).sum(dim=-1)
-            e2e_per_block = 1.0 - accept_length_pb / gamma_valid
-            block_has_valid = (mask_chunk.sum(dim=-1) > 0).float()
-            return (
-                (e2e_per_block * block_has_valid).sum(),
-                (accept_length_pb.detach() * block_has_valid).sum(),
-                block_has_valid.sum(),
-            )
-
-        student_chunk = student_flat[start:stop]
-        mask_chunk = mask_flat[start:stop]
-        if torch.is_grad_enabled() and student_chunk.requires_grad:
-            loss_part, accept_part, valid_part = checkpoint(
-                chunk_terms, student_chunk, mask_chunk, use_reentrant=False
-            )
+    # Interleave the two forwards so autograd can release a chunk's CE
+    # gradient as soon as its TV contribution arrives.
+    overlap = _overlap
+    nll_chunks = []
+    labels = None
+    if precompute and torch.is_grad_enabled() and student_flat.requires_grad:
+        if student_flat.is_cuda:
+            overlap = compact_overlap
+            if targets is not None:
+                labels = targets.flatten(0, 1)
         else:
-            loss_part, accept_part, valid_part = chunk_terms(student_chunk, mask_chunk)
-        loss_sum = loss_sum + loss_part
-        accept_sum = accept_sum + accept_part
-        valid_blocks = valid_blocks + valid_part
-    denom = valid_blocks.clamp_min(1.0)
-    return loss_sum / denom, accept_sum / denom
+            overlap = partial(checkpoint, _overlap, use_reentrant=False)
+
+    def score(chunk, start):
+        stop = start + len(chunk)
+        if labels is not None:
+            nll_chunks.append(TokenNLL.apply(chunk.flatten(0, 1), labels[start:stop].flatten()))
+        if teacher_chunk_fn is not None:
+            teacher = teacher_chunk_fn(start * slots, stop * slots).view_as(chunk)
+        else:
+            teacher = teacher_flat[start:stop]
+        alpha = overlap(chunk, teacher)
+        mask = mask_flat[start:stop]
+        prefix = torch.cumprod(alpha * mask + (1.0 - mask), dim=-1)
+        accepted = (prefix * mask).sum(dim=-1)
+        loss = 1.0 - accepted / counts[start:stop].clamp_min(1.0)
+        keep = valid[start:stop]
+        return (loss * keep).sum(), (accepted.detach() * keep).sum()
+
+    accepted = {}
+    loss = _chunked_mean(
+        student_flat, E2E_CHUNK_BLOCKS, denom, score, checkpoint_chunks=not precompute, metrics=accepted
+    )
+    nll = torch.cat(nll_chunks).view_as(targets) if nll_chunks else None
+    return loss, sum(accepted.values()) / denom, nll
 
 
 def per_slot_nll(
@@ -652,14 +607,10 @@ def per_slot_nll(
     shape = target_ids.shape
     flat_logits = student_logits.reshape(-1, student_logits.size(-1))
     flat_targets = target_ids.reshape(-1)
-    out = []
-    for start in range(0, flat_logits.shape[0], chunk_rows):
-        stop = min(flat_logits.shape[0], start + chunk_rows)
-        out.append(
-            F.cross_entropy(
-                flat_logits[start:stop].float(), flat_targets[start:stop], reduction="none"
-            )
-        )
+    out = [
+        F.cross_entropy(logits.float(), labels, reduction="none")
+        for logits, labels in zip(flat_logits.split(chunk_rows), flat_targets.split(chunk_rows), strict=True)
+    ]
     nll = torch.cat(out, dim=0) if len(out) > 1 else out[0]
     return nll.view(shape)
 
@@ -675,6 +626,7 @@ def recipe_loss(
     loss_decay_gamma: float | None,
     confidence_logits: torch.Tensor | None = None,
     compile_tv_kl: bool = False,
+    precompute: bool = False,
 ) -> tuple[torch.Tensor, dict]:
     """Loss for one recipe stage + logging components.
 
@@ -696,7 +648,8 @@ def recipe_loss(
 
     ``compile_tv_kl`` (opt-in, default off) routes stages that need
     ``_tv_kl`` through its compiled variant; stages whose objective does not
-    use it are unaffected by construction.
+    use it are unaffected by construction. With ``precompute``, the
+    backward reuses teacher information saved during the forward pass.
     """
     if (
         stage.ce_coef <= 0.0
@@ -735,8 +688,16 @@ def recipe_loss(
         raise ValueError("pass exactly one of teacher_logits / teacher_chunk_fn to recipe_loss.")
 
     nll = None
-    if stage.ce_coef > 0.0 or stage.weighting == "dpace":
-        nll = per_slot_nll(student_logits, target_ids)
+    if stage.e2e_tv_coef > 0.0:
+        e2e, accept_len, nll = _block_terms(
+            student_logits, teacher_logits, mask, teacher_chunk_fn, precompute,
+            targets=target_ids if stage.ce_coef > 0 else None,
+        )
+
+    if nll is None and (stage.ce_coef > 0.0 or stage.weighting == "dpace"):
+        # D-PACE only consumes detached confidences. Avoid retaining every
+        # FP32 log-softmax chunk when the stage does not train on CE.
+        nll = per_slot_nll(student_logits if stage.ce_coef > 0 else student_logits.detach(), target_ids)
 
     if stage.weighting == "dpace":
         confidences = torch.exp(-nll.detach())
@@ -767,7 +728,7 @@ def recipe_loss(
         # NPU keeps the eager fp32 arithmetic by default: torch.compile/Inductor
         # coverage for this fused elementwise chain is not assumed on TorchNPU.
         tv_kl_impl = (
-            _compiled_tv_kl()
+            _compiled_tv_kl(precompute=precompute)
             if compile_tv_kl and runtime.compile_supported(student_logits.device)
             else None
         )
@@ -780,6 +741,7 @@ def recipe_loss(
             teacher_chunk_fn=teacher_chunk_fn,
             accept_out=accept_out,
             tv_kl_impl=tv_kl_impl,
+            precompute=precompute,
         )
         total = total + float(stage.lk_coef) * lk
         components["lk_loss"] = float(lk.detach())
@@ -811,9 +773,6 @@ def recipe_loss(
             )
 
     if stage.e2e_tv_coef > 0.0:
-        e2e, accept_len = e2e_tv_term(
-            student_logits, teacher_logits, mask, teacher_chunk_fn=teacher_chunk_fn
-        )
         total = total + float(stage.e2e_tv_coef) * e2e
         components["e2e_tv_loss"] = float(e2e.detach())
         components["e2e_accept_len"] = float(accept_len)
@@ -832,9 +791,8 @@ class TeacherLogitsStream:
 
     Rows are flat ``(B * n) * S + ...`` slots in block-major order: row ``r``
     belongs to block ``r // S`` (batch ``(r // S) // n``) and slot ``r % S``.
-    :meth:`logits` projects a bounded slab on demand, so the full
-    ``[B, n, S, V]`` teacher tensor never materializes (it is 8.7 GB at the
-    canonical 16-sample sanity batch).
+    :meth:`logits` projects a bounded slab on demand. Its consumer determines
+    the lifetime of each chunk. LK can retain all chunks for backward.
 
     ``sample_index`` names the batch sample of every block when the caller's
     blocks are not the dense ``[B, n]`` grid (row compaction keeps an arbitrary
@@ -907,7 +865,6 @@ class TeacherLogitsStream:
         requested = stop - start
         if self._projection_dedup and requested:
             unique, restore = torch.unique(index, sorted=True, return_inverse=True)
-            # No expanded distribution is retained across chunks or steps.
             # At low overlap this avoids an unnecessary gather/allocation.
             if unique.numel() < index.numel():
                 index, inverse = unique, restore

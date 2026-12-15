@@ -137,7 +137,7 @@ def validate_runtime_config(cfg: dict, *, require_devices: bool = False) -> None
         recipe = resolve_recipe(cfg, name)
         if name not in {"dflash", "dflare", "dfly"} or (recipe is not None and recipe.name != "controlled_ce"):
             raise ValueError("drafter.ce_chunk_size supports only controlled CE on DFlash/DFlare/DFly.")
-    if bool(drafter.get("teacher_projection_dedup", False)):
+    if drafter.get("teacher_projection_dedup") or drafter.get("recipe_precompute_grad"):
         from .algorithms.registry import algorithm_name
         from .objectives import resolve_recipe
 
@@ -145,8 +145,8 @@ def validate_runtime_config(cfg: dict, *, require_devices: bool = False) -> None
         recipe = resolve_recipe(cfg, name)
         if name not in {"dflash", "dflare", "dfly", "dspark"} or recipe is None or not recipe.needs_teacher:
             raise ValueError(
-                "drafter.teacher_projection_dedup requires upstream_two_stage on "
-                "DFlash/DFlare/DFly or upstream_dspark on DSpark."
+                "drafter.teacher_projection_dedup and drafter.recipe_precompute_grad require "
+                "upstream_two_stage on DFlash/DFlare/DFly or upstream_dspark on DSpark."
             )
     train_device = train.get("device", "cuda:0")
     target_device = target.get("device")

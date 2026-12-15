@@ -90,7 +90,8 @@ class PEagleAlgorithm(DrafterAlgorithm):
             raise ValueError("P-EAGLE does not support visual routing, chunked CE or compiled draft layers.")
 
         for key in ("attention_memory_budget_gb", "visual_loss_lambda", "teacher_projection_dedup",
-                    "recipe_compile_tv_kl", "recipe_row_compaction", "intermediate_size"):
+                    "recipe_compile_tv_kl", "recipe_precompute_grad", "recipe_row_compaction",
+                    "intermediate_size"):
             if draft.get(key):
                 raise ValueError(f"P-EAGLE does not support drafter.{key}.")
         if draft.get("anchor_layout", "padded") != "padded":
