@@ -138,6 +138,14 @@ def tiny_setup():
     return get_algorithm(cfg["algorithm"]), cfg, contract
 
 
+@pytest.mark.parametrize("entry", [train_dflash, preflight_resume])
+def test_training_rejects_recipe_precompute_grad(tiny_setup, tmp_path, entry):
+    _, cfg, contract = tiny_setup
+    cfg["drafter"]["recipe_precompute_grad"] = True
+    with pytest.raises(ValueError, match="recipe_precompute_grad"):
+        entry(cfg, tmp_path, contract)
+
+
 def test_rejects_incompatible_target_and_teacher(tiny_setup):
     plugin, cfg, contract = tiny_setup
     with pytest.raises(ValueError, match="dense Qwen3-VL"):
