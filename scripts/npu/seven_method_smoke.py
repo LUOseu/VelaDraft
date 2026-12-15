@@ -36,7 +36,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from vlm_dflash import runtime
-from vlm_dflash.algorithms import available_algorithms, get_algorithm
+from vlm_dflash.algorithms import get_algorithm
+from vlm_dflash.npu_reporting import npu_methods
 from vlm_dflash.dflash.features import collate_features
 from vlm_dflash.dflash.mask import create_dflash_sdpa_mask
 from vlm_dflash.dflash.train import run_training_loop
@@ -495,7 +496,7 @@ def main() -> int:
     args = parser.parse_args()
     torch.use_deterministic_algorithms(args.deterministic)
 
-    registered = available_algorithms()
+    registered = npu_methods()
     methods = registered if args.methods == "all" else [item.strip() for item in args.methods.split(",") if item.strip()]
     unknown = sorted(set(methods) - set(registered))
     out_path = Path(args.out).expanduser().resolve()

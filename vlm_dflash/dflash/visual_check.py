@@ -39,6 +39,9 @@ def draft_block_logits(module, input_ids, loss_mask, hidden, position3):
     served distribution (DFly's correction included; identical to the backbone
     for every hook that is the identity, and at correction zero-init).
     """
+    custom = getattr(module, "visual_block_logits", None)
+    if custom is not None:
+        return custom(input_ids, loss_mask, hidden, position3, seed=_ANCHOR_SEED)
     # Superset stores hold more layers than the model consumes; apply the same
     # explicit-id slice the training forward applies before the draft forward.
     hidden = module._select_context_layers(hidden)
@@ -114,9 +117,8 @@ def check_drafter_visual_dependence(
 ) -> dict:
     """Pair-logits/loss sensitivity check against a recorded swap pair.
 
-    ``pair_path`` defaults to ``features/swap_pair.pt`` (staged capture); the
-    online path passes ``online/swap_pair.pt`` so the check uses the live
-    source's own pair instead of a leftover from an earlier staged run.
+    The trainer supplies the pair from the selected feature store or the
+    online source. A standalone check defaults to the staged capture.
     """
     run_dir = Path(run_dir)
     pair_path = Path(pair_path) if pair_path is not None else run_dir / "features" / "swap_pair.pt"
@@ -130,7 +132,7 @@ def check_drafter_visual_dependence(
         write_json(out_path, result)
         return result
 
-    pair = torch.load(pair_path, map_location="cpu", weights_only=False)
+    pair = torch.load(pair_path, map_location="cpu", weights_only=True)
     input_ids = pair["input_ids"].long().unsqueeze(0).to(device)
     loss_mask = pair["loss_mask"].unsqueeze(0).to(device)
     position3 = pair["position3"].unsqueeze(1).to(device)

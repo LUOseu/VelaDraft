@@ -157,6 +157,32 @@ def load_eval_rows(prompt_source: dict | None, run_dir: Path, default_split: str
     raise ValueError(f"Unknown prompt_source type {kind!r} (expected 'run_val' or 'sharegpt_jsonl').")
 
 
+def validate_verification(algorithm, verification: str, parallel_diagnostic_prompts: int | None = None) -> None:
+    """Reject unsupported verifier paths before eval or benchmark loads a model."""
+    if verification not in {"sequential", "parallel", "strict_parallel"}:
+        raise ValueError(
+            "eval.verification must be one of 'sequential', 'parallel' or 'strict_parallel', "
+            f"got {verification!r}"
+        )
+    if ((verification != "sequential" or (parallel_diagnostic_prompts or 0) > 0)
+            and not algorithm.metadata.capabilities.get("parallel_verification", True)):
+        # The benchmark CLI does not expose --parallel-diagnostic.
+        diagnostic = " --parallel-diagnostic 0" if parallel_diagnostic_prompts is not None else ""
+        raise ValueError(f"{algorithm.name} supports sequential verification only. Use --verification sequential{diagnostic}.")
+
+
+def select_eval_rows(algorithm, prompt_source: dict | None, run_dir: Path, num_prompts: int):
+    """Check the requested prompt slice against the drafter's declared layout support."""
+    if num_prompts <= 0:
+        raise ValueError("num_prompts must be positive.")
+    rows, media_dir = load_eval_rows(prompt_source, run_dir)
+    if not rows:
+        raise ValueError("No evaluation prompts found. Check the selected split or prompt source.")
+    rows = rows[:num_prompts]
+    algorithm.validate_prompt_layout(rows)
+    return rows, media_dir
+
+
 def prepare_prompts(
     model,
     processor,
@@ -438,11 +464,11 @@ def evaluate(
     verification = str(eval_cfg.get("verification") or "").strip().lower()
     if not verification:
         verification = "sequential" if bool(eval_cfg.get("sequential_target_verification", True)) else "parallel"
-    if verification not in {"sequential", "parallel", "strict_parallel"}:
-        raise ValueError(
-            "eval.verification must be one of 'sequential', 'parallel' or 'strict_parallel', "
-            f"got {verification!r}"
-        )
+    algorithm = get_algorithm(cfg.get("algorithm"))
+    parallel_diagnostic_prompts = int(eval_cfg.get("parallel_diagnostic_prompts", 0))
+    validate_verification(algorithm, verification, parallel_diagnostic_prompts)
+    algorithm.validate_devices(cfg)
+    algorithm.validate_target(contract)
     adapter = adapter_for_contract(contract)
     require_spec_decode(adapter, "eval")
     # Only strict_parallel promises token-exactness through a crop-and-reverify
@@ -459,11 +485,7 @@ def evaluate(
     verify_backend = str(eval_cfg.get("verify_sdpa_backend", "parity"))
     if verify_backend not in {"parity", "reference"}:
         raise ValueError(f"eval.verify_sdpa_backend must be 'parity' or 'reference', got {verify_backend!r}")
-    parallel_diagnostic_prompts = int(eval_cfg.get("parallel_diagnostic_prompts", 0))
-
-    algorithm = get_algorithm(cfg.get("algorithm"))
-    rows, media_dir = load_eval_rows(prompt_source, run_dir)
-    rows = rows[:num_prompts]
+    rows, media_dir = select_eval_rows(algorithm, prompt_source, run_dir, num_prompts)
     model, processor = load_target(cfg, contract)
     device = next(model.parameters()).device
     target_devices = runtime.accelerator_devices(model) or [device]

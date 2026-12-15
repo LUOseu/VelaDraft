@@ -128,6 +128,8 @@ def test_checkpoint_algorithm_mismatch_is_rejected():
 
 
 TARGET_STATES = {
+    "cpu_tested",
+    "gpu_smoke",
     "stable",
     "validated",
     "reduced_validation",
@@ -346,5 +348,10 @@ def test_support_matrix_separates_capability_from_evidence():
     family = table_rows("## Recorded evidence by family")
     assert family["dflash"][2] == "gpu_smoke", "SmolVLM2 evidence is a smoke, not validated"
     assert family["dflash"][0] == "validated"
+    order = _render_module().FAMILY_ORDER
+    assert len(family["peagle"]) == len(order)
+    assert dict(zip(order, family["peagle"])) == {
+        "qwen25_vl": "gpu_smoke", "qwen3_vl": "gpu_smoke", "smolvlm": "unsupported", "gemma4": "unsupported",
+    }
     assert "no canonical GPU run" not in text
     assert "R-20261014-11" in text

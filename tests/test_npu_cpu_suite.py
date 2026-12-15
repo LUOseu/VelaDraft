@@ -17,7 +17,8 @@ import pytest
 import torch
 from torch.utils.data import Dataset
 
-from vlm_dflash.algorithms import available_algorithms, get_algorithm
+from vlm_dflash.algorithms import get_algorithm
+from vlm_dflash.npu_reporting import npu_methods
 from vlm_dflash.dflash.features import collate_features
 from vlm_dflash.dflash.mask import create_dflash_sdpa_mask
 from vlm_dflash.dflash.train import run_training_loop
@@ -194,7 +195,7 @@ def _manual_batch(env: dict):
     return collate_features([dataset[0], dataset[1]], env["contract"]["tokens"]["image_token_id"])
 
 
-@pytest.mark.parametrize("method", available_algorithms())
+@pytest.mark.parametrize("method", npu_methods())
 def test_all_seven_methods_run_ten_real_optimizer_updates(method: str, method_env):
     module, cfg, _ = _build_module(method, method_env)
     before = {name: parameter.detach().clone() for name, parameter in module.draft_model.named_parameters()}
@@ -244,7 +245,7 @@ METHOD_GRADIENT_SUBSTRINGS = {
 }
 
 
-@pytest.mark.parametrize("method", available_algorithms())
+@pytest.mark.parametrize("method", npu_methods())
 def test_method_specific_modules_receive_nonzero_gradients(method: str, method_env):
     module, _, _ = _build_module(method, method_env)
     module.train()
@@ -301,7 +302,7 @@ def _assert_state_tree_equal(left, right, path: str = "state") -> None:
     assert left == right, path
 
 
-@pytest.mark.parametrize("method", available_algorithms())
+@pytest.mark.parametrize("method", npu_methods())
 def test_twelve_steps_equal_six_plus_exact_resume_plus_six(method: str, method_env):
     cfg = _config_for(method)
     continuous_module, _, _ = _build_module(method, method_env)
@@ -406,7 +407,7 @@ def _write_export_run(env: dict, method: str, module, cfg: dict, draft_config) -
     return run_dir
 
 
-@pytest.mark.parametrize("method", available_algorithms())
+@pytest.mark.parametrize("method", npu_methods())
 def test_every_method_exports_and_reloads_its_draft(method: str, method_env):
     module, cfg, draft_config = _build_module(method, method_env)
     run_training_loop(

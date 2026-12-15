@@ -29,10 +29,11 @@ from ..config import expand_env_text
 from ..eval.run import (
     _stops,
     _target_head_is_tied,
-    load_eval_rows,
     preflight_checkpoints,
     prepare_prompts,
     run_checkpoints,
+    select_eval_rows,
+    validate_verification,
 )
 from ..target.load import load_target, require_single_device_target
 from ..utils import ensure_dir, log, now_iso, write_json
@@ -161,16 +162,30 @@ def run_benchmark(
     name: str | None = None,
 ) -> dict:
     """Measure every runnable workload with one target load; write JSON + MD."""
+    algorithm = get_algorithm(cfg.get("algorithm"))
+    algorithm.validate_devices(cfg)
     require_single_device_target(cfg, "benchmark")
     adapter = adapter_for_contract(contract)
     require_spec_decode(adapter, "benchmark")
     require_cache_crop_rollback(adapter, "benchmark")
     run_dir = Path(run_dir)
-    out_dir = ensure_dir(Path(out_dir))
-    algorithm = get_algorithm(cfg.get("algorithm"))
+    validate_verification(algorithm, verification)
+    algorithm.validate_target(contract)
     if verification == "strict_parallel" and strict_parallel_margin is None:
         strict_parallel_margin = float(cfg.get("eval", {}).get("strict_parallel_margin", 2.0))
 
+    # Check every selected prompt slice before paying for even the first baseline.
+    selected = []
+    for workload in workloads:
+        if workload["status"] == "planned":
+            selected.append((workload, None, None))
+            continue
+        source = resolve_prompt_source(workload.get("prompt_source"))
+        count = int(num_prompts if num_prompts is not None else workload["num_prompts"])
+        rows, media_dir = select_eval_rows(algorithm, source, run_dir, count)
+        selected.append((workload, rows, media_dir))
+
+    out_dir = ensure_dir(Path(out_dir))
     model, processor = load_target(cfg, contract)
     device = next(model.parameters()).device
     target_tied_head = _target_head_is_tied(model)
@@ -180,16 +195,13 @@ def run_benchmark(
     preflight_checkpoints(run_dir, [checkpoint], contract, target_tied_head, algorithm)
 
     results: dict[str, dict] = {}
-    for workload in workloads:
+    for workload, rows, media_dir in selected:
         workload_name = workload["name"]
         if workload["status"] == "planned":
             results[workload_name] = {"status": "planned", "note": workload.get("note")}
             log(f"bench[{workload_name}]: planned workload skipped ({workload.get('note', 'no note')})")
             continue
-        rows, media_dir = load_eval_rows(resolve_prompt_source(workload.get("prompt_source")), run_dir)
-        count = min(int(num_prompts or workload["num_prompts"]), len(rows))
         budget = int(max_new_tokens or workload["max_new_tokens"])
-        rows = rows[:count]
         label = f"bench[{workload_name}]"
         prompts = prepare_prompts(
             model, processor, rows, media_dir, max_new_tokens=budget, device=device, label=label
@@ -218,7 +230,7 @@ def run_benchmark(
         results[workload_name] = {
             "status": "measured",
             "description": workload["description"],
-            "num_prompts": count,
+            "num_prompts": len(rows),
             "max_new_tokens": budget,
             "al": summary["mean_al"],
             "al_draft_tokens_per_round": summary.get("al_draft_tokens_per_round"),

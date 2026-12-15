@@ -15,6 +15,7 @@ from pathlib import Path
 
 import torch
 
+from ..algorithms import get_algorithm
 from ..data.sharegpt import load_sharegpt
 from ..provenance import identity_from_contract, record_stage
 from ..utils import ensure_dir, log, write_json, write_jsonl
@@ -74,6 +75,10 @@ def run_capture(cfg: dict, run_dir: str | Path, contract: dict, limit: int | Non
     )
     if limit is not None:
         rows = rows[:limit]
+    algorithm = get_algorithm(cfg.get("algorithm"))
+    algorithm.validate_devices(cfg)
+    algorithm.validate_target(contract)
+    algorithm.validate_prompt_layout(rows)
     cap_cfg = cfg.get("capture", {})
     seq_length = int(cap_cfg.get("seq_length", 2048))
     shard_size = int(cap_cfg.get("shard_size", 32))
@@ -185,6 +190,10 @@ def run_capture(cfg: dict, run_dir: str | Path, contract: dict, limit: int | Non
             "mean": (sum(r["seq_len"] for r in index_rows) / len(index_rows)) if index_rows else None,
         },
     }
+    # A fresh capture can skip the visual check or produce no usable pair.
+    # Clear the previous capture's evidence before publishing the new manifest.
+    (features_dir / "swap_pair.pt").unlink(missing_ok=True)
+    (run_dir / "capture" / "visual_path_check.json").unlink(missing_ok=True)
     write_json(features_dir / "manifest.json", manifest)
 
     visual_check = None

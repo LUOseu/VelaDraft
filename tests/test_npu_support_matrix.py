@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from vlm_dflash.algorithms import available_algorithms
+from vlm_dflash.npu_reporting import npu_methods
 
 MATRIX = Path(__file__).resolve().parents[1] / "docs" / "npu" / "support_matrix.json"
 NPU_STATES = {"NPU_UNVERIFIED", "NOT_RUN", "NPU_SMOKE_PASSED", "NPU_TRAINING_VALIDATED"}
@@ -18,7 +18,7 @@ def _payload() -> dict:
 
 def test_matrix_covers_every_registered_method_and_stage():
     payload = _payload()
-    assert {entry["name"] for entry in payload["methods"]} == set(available_algorithms())
+    assert {entry["name"] for entry in payload["methods"]} == set(npu_methods())
     for entry in payload["methods"]:
         assert entry["implementation"] == "COMPLETE"
         assert entry["npu_evidence"] in NPU_STATES

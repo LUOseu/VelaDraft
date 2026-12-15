@@ -77,13 +77,14 @@ vlm-dflash train --config configs/qwen3_vl_8b_2k.yaml --run-dir runs/qwen3vl_dfl
 | **[DFlare](https://arxiv.org/abs/2606.02091)** | 逐层目标特征融合 + 独立上下文 KV | [Qwen2.5-VL-3B](configs/dflare/qwen2_5_vl_3b_2k.yaml) / [Qwen3-VL-8B](configs/dflare/qwen3_vl_8b_reduced.yaml) | 行压缩、全词表 EDR/TV |
 | **[JetSpec](https://arxiv.org/abs/2606.18394)** | 块内因果注意力 + Forward KL 蒸馏 | [Qwen2.5-VL-3B](configs/jetspec/qwen2_5_vl_3b_2k.yaml) / [Qwen3-VL-8B](configs/jetspec/qwen3_vl_8b_reduced.yaml) | Forward KL + 块内因果掩码 |
 | **[DFlash2](https://inco.ai/blog/dflash2/)** | 分组动态因果卷积 + 候选选择器 *（实验性）* | [Qwen2.5-VL-3B](configs/dflash2/qwen2_5_vl_3b_2k.yaml) / [Qwen3-VL-8B](configs/dflash2/qwen3_vl_8b_reduced.yaml) | 条件候选选择器 |
+| **[P-EAGLE](docs/algorithms/peagle.md)** | 将错位对齐的 token 和目标模型特征用于并行预测（实验性） | [Qwen2.5-VL-3B](configs/smoke_peagle.yaml) / [Qwen3-VL-8B](configs/smoke_peagle_qwen3_vl_8b.yaml)（[小规模 GPU 验证及局限](docs/algorithms/peagle.md#recorded-gpu-smoke)） | 单图单轮、离线前向 KL 蒸馏、逐 token 贪心验证 |
 
 **支持的目标 VLM 与硬件后端**（可通过 `VLMAdapter` 扩展新模型；完整矩阵见 [SUPPORT_MATRIX.md](SUPPORT_MATRIX.md)）：
 
 | 目标模型家族 | 适配器 | 模态与训练支持 | 评测与推理 | 硬件后端 |
 | --- | --- | --- | --- | --- |
-| **Qwen3-VL-8B** | `qwen3_vl` | 图文、多轮与长上下文视频（V2） | 逐 token 一致 + SGLang / vLLM | CUDA · Ascend NPU |
-| **Qwen2.5-VL-3B** | `qwen25_vl` | 图文与多轮（全内置算法） | 逐 token 一致 + HF / Bridge | CUDA · Ascend NPU |
+| **Qwen3-VL-8B** | `qwen3_vl` | 图文、多轮与长上下文视频（P-EAGLE 仅限单图单轮） | 逐 token 一致 + SGLang / vLLM | CUDA · Ascend NPU |
+| **Qwen2.5-VL-3B** | `qwen25_vl` | 图文与多轮（P-EAGLE 仅限单图单轮） | 逐 token 一致 + HF / Bridge | CUDA · Ascend NPU |
 | **Qwen3.6-35B-A3B（MoE）** | `qwen3_5_moe` | Partial RoPE 捕获、dense 训练与 GDN OPD | 支持导出 *（混合状态回滚开发中）* | CUDA |
 | **SmolVLM2-2.2B** | `smolvlm` | 单图 DFlash smoke | 逐 token 一致 smoke | CUDA |
 | **Gemma 4 E4B-it** | `gemma4` | [单图 DFlash 离线训练](configs/smoke_gemma4_e4b.yaml) | — | CUDA |
@@ -96,7 +97,7 @@ vlm-dflash train --config configs/qwen3_vl_8b_2k.yaml --run-dir runs/qwen3vl_dfl
 
 | 权重集合 | 目标模型 | 覆盖范围 | 入口 |
 | --- | --- | --- | --- |
-| **官方模型库（`zoo-v0.3.*`）** | Qwen3-VL-8B、Qwen2.5-VL-3B | 9 个已验证归档（全内置方法 + DFly 两阶段配方） | [docs/model-zoo.md](docs/model-zoo.md) |
+| **官方模型库（`zoo-v0.3.*`）** | Qwen3-VL-8B、Qwen2.5-VL-3B | 9 个已验证归档（原有七种方法 + DFly 两阶段配方） | [docs/model-zoo.md](docs/model-zoo.md) |
 | **社区 HF — Qwen3.6-35B-A3B（400K）** | Qwen3.6-35B-A3B | [DFlash](https://huggingface.co/khazic/veladraft-qwen36-400k-dflash) · [DFlash2](https://huggingface.co/khazic/veladraft-qwen36-400k-dflash2) · [DSpark](https://huggingface.co/khazic/veladraft-qwen36-400k-dspark) · [DFly](https://huggingface.co/khazic/veladraft-qwen36-400k-dfly) · [DFlare](https://huggingface.co/khazic/veladraft-qwen36-400k-dflare) · [Domino](https://huggingface.co/khazic/veladraft-qwen36-400k-domino) · [JetSpec](https://huggingface.co/khazic/veladraft-qwen36-400k-jetspec) | 由 [@khazic](https://github.com/khazic) 分享 |
 | **社区 HF — Qwen3-VL-8B（200K）** | Qwen3-VL-8B | [DFlash](https://huggingface.co/khazic/veladraft-qwen3vl8b-200k-dflash) · [DFlash2](https://huggingface.co/khazic/veladraft-qwen3vl8b-200k-dflash2) · [DSpark](https://huggingface.co/khazic/veladraft-qwen3vl8b-200k-dspark) · [DFly](https://huggingface.co/khazic/veladraft-qwen3vl8b-200k-dfly) · [DFlare](https://huggingface.co/khazic/veladraft-qwen3vl8b-200k-dflare) · [Domino](https://huggingface.co/khazic/veladraft-qwen3vl8b-200k-domino) · [JetSpec](https://huggingface.co/khazic/veladraft-qwen3vl8b-200k-jetspec) | 由 [@khazic](https://github.com/khazic) 分享 |
 

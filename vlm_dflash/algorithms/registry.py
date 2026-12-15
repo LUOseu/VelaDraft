@@ -52,6 +52,7 @@ def _load_defaults() -> None:
     from . import dflash2 as _dflash2  # noqa: F401  (self-registers DFlash2Algorithm)
     from . import dflare as _dflare  # noqa: F401  (self-registers DFlareAlgorithm)
     from . import dfly as _dfly  # noqa: F401  (self-registers DFlyAlgorithm)
+    from . import peagle as _peagle  # noqa: F401
 
 
 def available_algorithms() -> list[str]:

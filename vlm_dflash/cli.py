@@ -157,6 +157,7 @@ def collect_doctor_report(
     check("python>=3.10", sys.version_info >= (3, 10), report["python"])
 
     report["algorithms"] = {"available": available_algorithms()}
+    selected = None
     if algorithm:
         try:
             selected = get_algorithm(algorithm)
@@ -204,6 +205,15 @@ def collect_doctor_report(
             info = runtime.device_report(device, context="doctor.device")
             report["selected_device"] = info
             check(f"device {device} available", bool(info.get("available")), info.get("error", info.get("name", "ok")))
+            if (
+                selected is not None
+                and runtime.device_type(device) == "npu"
+                and selected.metadata.capabilities.get("npu") is False
+            ):
+                check(
+                    f"algorithm {selected.name!r} device support", False,
+                    "NPU execution is unsupported. Use --device cpu or --device cuda:0.",
+                )
         elif not environment["cuda"]["available"] and not environment["npu"]["available"]:
             report["warnings"].append(
                 "No CUDA or Ascend NPU accelerator is available; CPU-only checks can run, but device "
@@ -222,6 +232,8 @@ def collect_doctor_report(
 
             defaults = {"mask_token_id": mask_token_id} if mask_token_id is not None else {}
             contract = resolve_contract(target, defaults, out_path=None)
+            if selected is not None:
+                selected.validate_target(contract)
             report["contract"] = {
                 "model_type": contract["target"]["model_type"],
                 "model_fingerprint": contract["target"]["model_fingerprint"],
@@ -365,8 +377,8 @@ def build_train_config(args) -> dict:
     cfg = apply_overrides(cfg, args.set_list)
     validate_runtime_config(cfg)
     algorithm = get_algorithm(cfg.get("algorithm"))
-    algorithm.validate_config(cfg)
     feature_mode = resolve_feature_mode(cfg, getattr(args, "feature_mode", None))
+    algorithm.validate_config(cfg)
     run = cfg.setdefault("run", {})
     if not run.get("dir"):
         explicit_name = run.get("name")
@@ -556,6 +568,7 @@ def _preflight_resume(cfg: dict, run_dir: Path, args, feature_mode: str, externa
 
 
 def cmd_train(args) -> int:
+    from .algorithms import get_algorithm
     from .adapters import adapter_for_contract
     from .contract import ensure_contract
     from .utils import log
@@ -604,6 +617,7 @@ def cmd_train(args) -> int:
 
     dump_effective_config(cfg, run_dir / "config.json")
     contract = ensure_contract(cfg, run_dir)
+    get_algorithm(cfg.get("algorithm")).validate_target(contract)
 
     limit = args.limit
     if external_features is not None:

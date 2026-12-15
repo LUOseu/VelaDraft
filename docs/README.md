@@ -23,6 +23,7 @@ Per-method details: [TRAINING_SIGNALS.md](TRAINING_SIGNALS.md) (generated requir
 | [dflash2](algorithms/dflash2.md) | experimental reconstruction (unary KL + selector CE) | none | `configs/dflash2/qwen2_5_vl_3b_2k.yaml` | final hidden | canonical 2K, 3B (experimental objective) | `zoo-v0.3.1` |
 | [dflare](algorithms/dflare.md) | shared block CE | `upstream_two_stage` | `configs/dflare/qwen2_5_vl_3b_2k.yaml` | final hidden only under the recipe | canonical 2K, 3B; 8B reduced | `zoo-v0.3.1` |
 | [dfly](algorithms/dfly.md) | shared block CE | `upstream_two_stage` | `configs/dfly/qwen2_5_vl_3b_2k.yaml` (recipe: `..._2k_recipe.yaml`) | final hidden under the recipe | canonical 2K: CE 1.682 / recipe 1.839; 8B reduced | `zoo-v0.3.1` (CE), `zoo-v0.3.2` (recipe) |
+| [peagle](algorithms/peagle.md) | forward-KL distillation | none | [3B](../configs/smoke_peagle.yaml) / [8B](../configs/smoke_peagle_qwen3_vl_8b.yaml) | final hidden | experimental, offline single-image Qwen2.5-VL and dense Qwen3-VL | none |
 
 "none" in the recipe column means the method has a single default objective - it
 does **not** mean the method lacks a training objective. Configs are recipes:
