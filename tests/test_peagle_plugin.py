@@ -103,6 +103,7 @@ def test_cli_validates_effective_mode_and_plan(tmp_path):
     ("drafter.loss_decay_gamma=0.9", "uniform KL"),
     ("drafter.spatial_rope_enabled=true", "spatial_rope_enabled"),
     ("drafter.attention_memory_budget_gb=1", "attention_memory_budget_gb"),
+    ("drafter.recipe_precompute_grad=true", "recipe_precompute_grad"),
 ])
 def test_cli_rejects_incompatible_settings(override, message):
     with pytest.raises(ValueError, match=message):

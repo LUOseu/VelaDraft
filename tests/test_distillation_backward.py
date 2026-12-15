@@ -3,7 +3,31 @@
 import pytest
 import torch
 
+from tests.test_recipe_row_compaction import _batch, _tiny_module
 from vlm_dflash import objectives as obj
+from vlm_dflash.dflash.trainer_core import DFlashTrainerModule
+
+
+def test_precompute_rejects_variable_prefix_with_teacher_recipe():
+    base = _tiny_module(module_class=DFlashTrainerModule)
+    with pytest.raises(ValueError, match="recipe_precompute_grad.*dflash"):
+        DFlashTrainerModule(
+            base.draft_model, base.lm_head, base.embed_tokens, base.mask_token_id,
+            block_size=8, loss_type="variable_prefix", train_recipe=base.train_recipe,
+            recipe_precompute_grad=True,
+        )
+
+
+def test_positional_teacher_projection_dedup_keeps_its_meaning():
+    base = _tiny_module(module_class=DFlashTrainerModule)
+    # Existing callers pass row compaction, TV/KL compilation and deduplication in this order.
+    module = DFlashTrainerModule(
+        base.draft_model, base.lm_head, base.embed_tokens, base.mask_token_id,
+        8, "sdpa", 16, 7.0, "dflash", 0.9, False, base.train_recipe,
+        None, False, True,
+    )
+    assert module.teacher_projection_dedup
+    assert not module.recipe_precompute_grad
 
 
 @pytest.mark.parametrize("method,stage", [("dfly", 0), ("dflash", 1), ("dspark", 0)])
@@ -107,8 +131,6 @@ def test_cuda_block_terms_share_one_backward_with_arbitrary_scale(monkeypatch, d
 @pytest.mark.parametrize("hooked", [False, True])
 @pytest.mark.parametrize("compact", [False, True])
 def test_student_projection_respects_the_head_layout(hooked, compact):
-    from tests.test_recipe_row_compaction import _batch, _tiny_module
-
     module = _tiny_module(recipe_row_compaction=compact)
     ids, mask, hidden, teacher = _batch()
     if hooked:

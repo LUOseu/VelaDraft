@@ -148,8 +148,9 @@ training loop use different accumulation counts. The recipe still defines all we
   CPU and NPU use native CE and checkpoint the probability overlap.
 * For row-local two-stage training, a plain linear student head can omit
   the unsupervised anchor. The head itself and its backward remain in the
-  model graph. Wrapped heads and heads with forward hooks keep the original
-  layout. DSpark keeps its full blocks for logit correction.
+  model graph. Wrapped heads and heads with locally registered forward
+  hooks or forward pre-hooks keep the original layout. Global hooks may
+  see fewer rows. DSpark keeps its full blocks for logit correction.
 
 Saved state scales with total scored rows and vocabulary size, even though
 FP32 temporaries are chunked. For example, 8,960 rows at vocabulary size

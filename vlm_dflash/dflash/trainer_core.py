@@ -225,7 +225,6 @@ class DFlashTrainerModule(nn.Module):
         train_recipe=None,
         recipe_row_compaction: Optional[bool] = None,
         recipe_compile_tv_kl: bool = False,
-        recipe_precompute_grad: bool = False,
         teacher_projection_dedup: bool = False,
         ce_chunk_size: int = 0,
         ce_backward: str = "checkpoint",
@@ -239,6 +238,7 @@ class DFlashTrainerModule(nn.Module):
         visual_sink_tokens: int | None = None,
         visual_loss_lambda: float = 0.0,
         visual_proxy_quantiles=None,
+        recipe_precompute_grad: bool = False,
     ):
         super().__init__()
         if loss_type not in _DFLASH_LOSS_TYPES:
@@ -332,8 +332,10 @@ class DFlashTrainerModule(nn.Module):
         ):
             raise ValueError("ce_chunk_size supports only the shared fixed-anchor controlled-CE objective.")
         self.recipe_precompute_grad = bool(recipe_precompute_grad)
-        if self.recipe_precompute_grad and not self.recipe_needs_teacher:
-            raise ValueError("recipe_precompute_grad requires a shared teacher distillation recipe.")
+        if self.recipe_precompute_grad and (loss_type != "dflash" or not self.recipe_needs_teacher):
+            raise ValueError(
+                "recipe_precompute_grad requires loss_type='dflash' and a shared teacher distillation recipe."
+            )
         self.teacher_projection_dedup = bool(teacher_projection_dedup)
         if self.teacher_projection_dedup and not self.recipe_needs_teacher:
             raise ValueError(
