@@ -1,13 +1,4 @@
-"""Hand-computed reductions of speculative-decoding stats mappings.
-
-The stats schema and the ``accepted + 1`` per-verify-step advance are pinned
-by ``tests/test_acceptance_path_fixtures.py``. These tests check the reduction
-arithmetic, the zero-denominator behavior, run aggregation, and the exported
-JSON artifact, then pin the ``--export-metrics`` wiring on the real
-``scripts/eval_dflash.py``: with the flag the reduced artifact is written from
-the counters ``vlm_dflash.eval.run.evaluate`` already returns, and without it
-the script's existing output is unchanged and no file is written.
-"""
+"""Speculative acceptance arithmetic and the per-checkpoint CLI export."""
 
 from __future__ import annotations
 
@@ -20,9 +11,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from vlm_dflash.eval.accept import summarize_samples
 from vlm_dflash.eval.metrics import (
     FORMAT_TAG,
-    aggregate_acceptance_stats,
     export_acceptance_metrics,
     summarize_acceptance_stats,
 )
@@ -46,44 +37,32 @@ def _load_eval_script():
     return module
 
 
+def _checkpoint_summary(accepted, widths, new_tokens):
+    events = [
+        {"accepted_tokens": count, "draft_tokens": width}
+        for count, width in zip(accepted, widths)
+    ]
+    return summarize_samples([{**_stats(events), "new_tokens": new_tokens}], block_size=8)
+
+
 def _eval_result():
-    """What ``vlm_dflash.eval.run.evaluate`` returns: an equivalence report
-    plus one ``vlm_dflash.eval.accept.summarize_samples``-style run per
-    evaluated checkpoint. ``ckpt_init.pt`` mirrors summaries that flatten
-    ``acceptance_events`` into ``per_slot_acceptance`` and retain no rows."""
     return {
         "equivalence_check": {"token_exact": True},
         "runs": {
-            "ckpt_final.pt": {
-                "mean_al": 2.0,
-                "acceptance_rate": 0.5,
-                "accepted_tokens": 7,
-                "draft_tokens": 14,
-                "verify_steps": 2,
-                "acceptance_events": [
-                    {"accepted_tokens": 7, "draft_tokens": 7},
-                    {"accepted_tokens": 0, "draft_tokens": 7},
-                ],
-            },
-            "ckpt_init.pt": {
-                "mean_al": 1.0,
-                "acceptance_rate": 0.0,
-                "accepted_tokens": 0,
-                "draft_tokens": 14,
-                "verify_steps": 2,
-            },
+            "ckpt_final.pt": _checkpoint_summary([7, 0], [7, 7], 8),
+            "ckpt_init.pt": _checkpoint_summary([0, 0], [7, 7], 2),
         },
     }
 
 
 _BASELINE_LOGS = [
     "eval_dflash done: token_exact=True",
-    "  ckpt_final.pt: AL=2.000 accept_rate=0.500",
+    "  ckpt_final.pt: AL=4.000 accept_rate=0.500",
     "  ckpt_init.pt: AL=1.000 accept_rate=0.000",
 ]
 
 
-def _run_main(monkeypatch, tmp_path, extra_args):
+def _run_main(monkeypatch, tmp_path, extra_args, result=None):
     """Execute the real script's ``main`` with the pipeline faked, capturing
     every log line and every argument handed to the existing integration
     points (config load/override, run-dir resolution, config dump, contract,
@@ -108,7 +87,7 @@ def _run_main(monkeypatch, tmp_path, extra_args):
     def evaluate(cfg, run_dir, contract, **kwargs):
         captured["cfg"] = cfg
         captured["evaluate_kwargs"] = kwargs
-        return _eval_result()
+        return _eval_result() if result is None else result
 
     monkeypatch.setattr(module, "apply_overrides", apply_overrides)
     monkeypatch.setattr(module, "resolve_run_dir", resolve_run_dir)
@@ -125,7 +104,6 @@ def _run_main(monkeypatch, tmp_path, extra_args):
 
 def test_full_acceptance_summary():
     summary = summarize_acceptance_stats(_stats([{"accepted_tokens": 7, "draft_tokens": 7}]))
-    assert summary["format"] == FORMAT_TAG
     assert summary["accepted_tokens"] == 7
     assert summary["draft_tokens"] == 7
     assert summary["verify_steps"] == 1
@@ -224,27 +202,14 @@ def test_boolean_counters_are_rejected():
         )
 
 
-def test_aggregate_acceptance_stats_merges_runs():
-    first = _stats([{"accepted_tokens": 7, "draft_tokens": 7}])
-    second = _stats([{"accepted_tokens": 0, "draft_tokens": 7}])
-    totals = aggregate_acceptance_stats([first, second])
-    assert totals["accepted_tokens"] == 7
-    assert totals["draft_tokens"] == 14
-    assert totals["verify_steps"] == 2
-    assert [event["draft_tokens"] for event in totals["acceptance_events"]] == [7, 7]
-    summary = summarize_acceptance_stats(totals)
-    assert summary["acceptance_rate"] == 0.5
-    assert summary["committed_tokens"] == 9
-    assert summary["tokens_per_step"] == 4.5
-
-
 def test_export_writes_self_describing_json(tmp_path):
     stats = _stats([{"accepted_tokens": 7, "draft_tokens": 7}, {"accepted_tokens": 0, "draft_tokens": 7}])
     destination = tmp_path / "artifacts" / "run_metrics.json"
-    payload = export_acceptance_metrics(stats, destination)
+    payload = export_acceptance_metrics({'ckpt.pt': stats}, destination)
     on_disk = json.loads(destination.read_text())
     assert on_disk == payload
     assert on_disk["format"] == "vela-acceptance-metrics-v1"
+    on_disk = on_disk["runs"]["ckpt.pt"]
     assert on_disk["accepted_tokens"] == 7
     assert on_disk["draft_tokens"] == 14
     assert on_disk["verify_steps"] == 2
@@ -261,23 +226,38 @@ def test_without_flag_existing_output_is_unchanged(monkeypatch, tmp_path):
     assert not list(tmp_path.rglob("*.json"))
 
 
-def test_export_metrics_flag_writes_reduced_artifact(monkeypatch, tmp_path):
-    destination = tmp_path / "artifacts" / "run_metrics.json"
-    logs, _ = _run_main(monkeypatch, tmp_path, ["--export-metrics", str(destination)])
+def test_export_metrics_preserves_checkpoint_comparison(monkeypatch, tmp_path):
+    destination = tmp_path / "artifacts" / "metrics.json"
+    args = ["--export-metrics", str(destination)]
+    logs, _ = _run_main(monkeypatch, tmp_path, args)
     assert logs[:3] == _BASELINE_LOGS
     assert logs[3] == f"wrote {FORMAT_TAG} metrics to {destination}"
-    on_disk = json.loads(destination.read_text())
-    assert on_disk["format"] == FORMAT_TAG
-    # Both checkpoints' counters aggregated: 7 + 0 accepted, 14 + 14 drafted,
-    # 2 + 2 verify steps; only ckpt_final.pt retained per-event rows.
-    assert on_disk["accepted_tokens"] == 7
-    assert on_disk["draft_tokens"] == 28
-    assert on_disk["verify_steps"] == 4
-    assert on_disk["committed_tokens"] == 11
-    assert on_disk["acceptance_rate"] == pytest.approx(0.25)
-    assert on_disk["mean_accepted_tokens_per_step"] == pytest.approx(1.75)
-    assert on_disk["tokens_per_step"] == pytest.approx(2.75)
-    assert on_disk["draft_length_histogram"] == [[7, 2]]
+    payload = json.loads(destination.read_text())
+    assert payload["format"] == FORMAT_TAG
+    trained = payload["runs"]["ckpt_final.pt"]
+    assert trained["acceptance_rate"] == 0.5
+    assert trained["committed_tokens"] == 8
+    assert trained["tokens_per_step"] == 4.0
+    assert trained["draft_length_histogram"] is None
+    baseline = payload["runs"]["ckpt_init.pt"]
+    assert baseline["acceptance_rate"] == 0.0
+    assert baseline["draft_length_histogram"] is None
+
+    result = _eval_result()
+    del result["runs"]["ckpt_init.pt"]
+    _run_main(monkeypatch, tmp_path, args, result=result)
+    assert json.loads(destination.read_text())["runs"] == {"ckpt_final.pt": trained}
+
+
+def test_export_metrics_logs_and_serializes_undefined_ratios(monkeypatch, tmp_path):
+    destination = tmp_path / "metrics.json"
+    result = _eval_result()
+    result["runs"] = {"ckpt_final.pt": _checkpoint_summary([0], [0], 1)}
+    logs, _ = _run_main(monkeypatch, tmp_path, ["--export-metrics", str(destination)], result)
+    assert logs[1] == "  ckpt_final.pt: AL=1.000 accept_rate=n/a"
+    run = json.loads(destination.read_text())["runs"]["ckpt_final.pt"]
+    assert run["acceptance_rate"] is None
+    assert run["tokens_per_step"] == 1.0
 
 
 def test_original_cli_surface_is_preserved(monkeypatch, tmp_path):
@@ -310,4 +290,3 @@ def test_script_uses_shared_metrics_module():
     module = _load_eval_script()
     # The flag must serialize through the shared metrics module, not a copy.
     assert module.export_acceptance_metrics is export_acceptance_metrics
-    assert module.aggregate_acceptance_stats is aggregate_acceptance_stats
